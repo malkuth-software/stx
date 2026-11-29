@@ -58,6 +58,11 @@
 # Then STXlib main ce44834 (STXlib 1.0.4, PR #13): windows.h's default
 # include set complete, Winsock 2 and AF_UNIX (ws2_32.dll, afunix.h,
 # ws2def.h), and an empty m.lib in the own runtime; layout 13 unchanged.
+# Then STXlib claude/optional-clone 520c06f (integration branch for the
+# 1.0.7 Optional rewrite, not a release): Optional::clone() and
+# stxlib::FallibleCopy (0dfde5e), and the guarded copy of a Value whose copy
+# may throw (520c06f, marked temporary; decision
+# 2026-11-28-optional-guarded-copy); layout 13 unchanged.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "ce4483468a1d7dda817513a12129805960e6e94f"
+commit = "520c06fb700ac13305058935638bd06b3d8bb7c8"
