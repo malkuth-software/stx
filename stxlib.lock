@@ -64,7 +64,9 @@
 # may throw (520c06f, marked temporary; decision
 # 2026-11-28-optional-guarded-copy), then 63165f4: one behaviour with and
 # without exceptions, the guard compiled once in src/core/optional_copy.cpp;
-# layout 13 unchanged.
+# then d9d4826 (claude/optional-clone-integration, the integrator's fix on
+# top: the exception-flag check tests membership in the two-source recorder
+# list); layout 13 unchanged.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "63165f4e9a4c0727f1c76fa38c8fe51c0402fe63"
+commit = "d9d48262655d698bd0a2781052354f770acac14f"
