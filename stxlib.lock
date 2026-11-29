@@ -67,6 +67,9 @@
 # then d9d4826 (claude/optional-clone-integration, the integrator's fix on
 # top: the exception-flag check tests membership in the two-source recorder
 # list); layout 13 unchanged.
+# Then 52d0232 (STXC batch): the GenMC record taken again after the ESBMC
+# guard rename in page.hpp; proofs only, no library change.
+
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "f0fb59db014683e459580dc4d0cd694a04e57c6c"
+commit = "52d0232c60f2938cdfd05b327978a887ba4293d9"
