@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(stx_fontpack VERSION 1.0.0 LANGUAGES CXX)
+    project(stx_fontpack VERSION 1.0.4 LANGUAGES CXX)
     set(CMAKE_CXX_STANDARD 20)
     set(CMAKE_CXX_STANDARD_REQUIRED ON)
     set(CMAKE_CXX_EXTENSIONS OFF)
@@ -11,14 +11,14 @@ include(CMakePackageConfigHelpers)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
     set(STX_FONTPACK_TESTS_DEFAULT ON)
 else()
-    set(STX_FONTPACK_TESTS_DEFAULT ${GUI_FORMS_BUILD_TESTS})
+    set(STX_FONTPACK_TESTS_DEFAULT OFF)
 endif()
 option(STX_FONTPACK_TESTS "Build the font pack tests" ${STX_FONTPACK_TESTS_DEFAULT})
 # Install rules and the CMake package export; a consumer that builds the
-# package as a subdirectory (GUI.Forms) turns them off.
+# package as a subdirectory of its own may turn them off.
 option(STX_FONTPACK_INSTALL "Install stx_fontpack and export its package" ON)
 # A directory of .ttf/.otf files the tests pack as well as their synthetic
-# inputs (GUI.Forms passes assets/fonts). Empty: synthetic inputs only.
+# inputs (for example GUI.Forms' assets/fonts). Empty: synthetic inputs only.
 set(STX_FONTPACK_TEST_FONT_DIR "" CACHE PATH "Fonts the stx_fontpack tests also pack")
 
 # stx_fontpack's only dependency: STXlib's CRC-32C (stxlib/crc32c.hpp, in
@@ -111,7 +111,7 @@ if(STX_FONTPACK_INSTALL)
         ${CMAKE_CURRENT_BINARY_DIR}/stx_fontpackConfig.cmake
         INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stx_fontpack)
     write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/stx_fontpackConfigVersion.cmake
-        VERSION 1.0.0 COMPATIBILITY SameMajorVersion)
+        VERSION 1.0.4 COMPATIBILITY SameMajorVersion)
     install(FILES ${CMAKE_CURRENT_BINARY_DIR}/stx_fontpackConfig.cmake
         ${CMAKE_CURRENT_BINARY_DIR}/stx_fontpackConfigVersion.cmake
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stx_fontpack)

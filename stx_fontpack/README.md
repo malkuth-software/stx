@@ -10,8 +10,10 @@ format and every measurement come from the experiment at
 It depends only on STXlib (`stxlib::algorithms`, for CRC-32C) and
 follows the layout and rules of the stx packages (`stx_png`): it builds and
 installs on its own, includes no GUI.Forms header, and carries no
-third-party types in its headers. It is written in this repository beside
-the stx package until it moves to `malkuth-software/stx` unchanged.
+third-party types in its headers. It was written in GUI.Forms and moved
+here, with its history, on 2026-11-28 (owner: a resource, beside
+`stx_map`). GUI.Forms takes it from the stx package like the other stx
+libraries.
 
 ## Surface
 

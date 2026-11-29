@@ -1,7 +1,7 @@
 # stx_fontpack guardrails
 
-This package follows the stx repository's rules (malkuth-software/stx
-`AGENTS.md`), because it is meant to move there unchanged:
+This package follows the stx repository's rules (`AGENTS.md` at the root;
+it moved here from GUI.Forms on 2026-11-28):
 
 - It is self-contained: no GUI.Forms header and no source outside this
   directory. It depends on STXlib only through the `stxlib::algorithms`
