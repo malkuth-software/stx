@@ -1,8 +1,11 @@
 #include "stx_vorbis/ogg.hpp"
 #include "memory.hpp"
 #include <array>
+#include <cassert>
 #include <cstring>
 #include <limits>
+#include <new>
+#include <stdexcept>
 #include <vector>
 namespace stx_vorbis {
 namespace {
@@ -19,6 +22,22 @@ std::uint64_t little64(const std::uint8_t* const bytes) noexcept {
 }
 struct LogicalStream final {
     explicit LogicalStream(std::pmr::memory_resource* const memory) : assembly(memory) {}
+    LogicalStream(LogicalStream&& other) noexcept = default;
+    // A demuxer's streams all assemble in its one memory resource (asserted
+    // in debug builds), so a move exchanges the assembly buffers and never
+    // copies them: the implicit move would copy across resources, which can
+    // throw (STXC A5).
+    LogicalStream& operator=(LogicalStream&& other) noexcept {
+        assert(assembly.get_allocator() == other.assembly.get_allocator());
+        assembly.swap(other.assembly);
+        serial = other.serial;
+        expected_sequence = other.expected_sequence;
+        packet_index = other.packet_index;
+        beginning = other.beginning;
+        discontinuity = other.discontinuity;
+        skip_continuation = other.skip_continuation;
+        return *this;
+    }
     std::pmr::vector<std::uint8_t> assembly;
     std::uint32_t serial{0};
     std::uint32_t expected_sequence{0};
@@ -84,7 +103,8 @@ struct OggDemuxer::State final {
         if (cursor == 0 || page_size != 0) return;
         const std::size_t remaining = input.size() - cursor;
         if (remaining != 0) std::memmove(input.data(), input.data() + cursor, remaining);
-        input.resize(remaining);
+        // Shrinks only, so nothing is allocated (resize's growth path throws).
+        input.erase(input.begin() + static_cast<std::ptrdiff_t>(remaining), input.end());
         base_offset += cursor;
         cursor = 0;
     }
@@ -280,8 +300,17 @@ FeedResult OggDemuxer::push(const std::span<const std::uint8_t> bytes, const boo
     if (state.final_input) return FeedResult{Status::invalid_argument, 0};
     state.compact();
     const std::size_t count = std::min(bytes.size(), state.limits.input_bytes - state.input.size());
-    // Capacity was acquired at construction, so this insertion cannot allocate.
-    state.input.insert(state.input.end(), bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(count));
+    // Capacity was acquired at construction, so this insertion does not
+    // allocate; the library's growth path is still reachable, and a failure
+    // there is reported as next_packet reports one (STXC A5).
+    try {
+        state.input.insert(state.input.end(), bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(count));
+    } catch (const std::bad_alloc&) {
+        const Status status = state.memory.limited ? Status::resource_limit : Status::allocation_failed;
+        return FeedResult{state.report(status, false), 0};
+    } catch (const std::length_error&) {
+        return FeedResult{state.report(Status::resource_limit, false), 0};
+    }
     if (final && count == bytes.size()) state.final_input = true;
     const Status status = count < bytes.size() ? Status::need_output : Status::ok;
     return FeedResult{status, count};

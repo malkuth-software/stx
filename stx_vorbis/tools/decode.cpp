@@ -1,8 +1,10 @@
 #include "stx_vorbis/source.hpp"
 #include <cstdio>
 #include <cstring>
+#include <exception>
 #include <vector>
-int main(const int argc, char** const argv) {
+namespace {
+int run_program(const int argc, char** const argv) {
     if (argc != 3 && argc != 4) return 2;
     stx_vorbis::Synthesis synthesis = stx_vorbis::Synthesis::automatic;
     if (argc == 4) {
@@ -45,4 +47,16 @@ int main(const int argc, char** const argv) {
     }
     std::fclose(output);
     std::fprintf(stderr, "decoded %llu frames\n", static_cast<unsigned long long>(frames));
+    return 0;
+}
+}
+// A standard exception the run lets out (an allocation) is reported and
+// the tool exits with failure, never std::terminate (STXC A5).
+int main(const int argc, char** const argv) {
+    try {
+        return run_program(argc, argv);
+    } catch (const std::exception& error) {
+        std::fprintf(stderr, "decode: %s\n", error.what());
+        return 1;
+    }
 }
