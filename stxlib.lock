@@ -70,6 +70,9 @@
 # Then 52d0232 (STXC batch): the GenMC record taken again after the ESBMC
 # guard rename in page.hpp; proofs only, no library change.
 
+# Then 0597e1f (STXC batch): the allocator's per-process tag value drawn
+# with a constinit atomic, not a magic static (macOS TSan false race).
+
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "52d0232c60f2938cdfd05b327978a887ba4293d9"
+commit = "0597e1fcf89312063925909be653573395c012e1"
