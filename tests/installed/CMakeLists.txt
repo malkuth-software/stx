@@ -2,7 +2,7 @@ cmake_minimum_required(VERSION 3.24)
 project(stx_fontpack_installed_consumer LANGUAGES CXX)
 
 # This fixture has no source-tree include path or library fallback; the
-# package config finds stx_zlib by itself.
+# package config finds STXlib by itself.
 find_package(stx_fontpack 1.0 CONFIG REQUIRED)
 add_executable(stx_fontpack_installed_consumer main.cpp)
 set_target_properties(stx_fontpack_installed_consumer PROPERTIES CXX_STANDARD 20 CXX_STANDARD_REQUIRED ON)

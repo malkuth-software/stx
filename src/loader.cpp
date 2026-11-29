@@ -11,7 +11,7 @@
 //   2. decode every other stream;
 //   3. rebuild the fonts: one job per font, plus one job per chunk of CFF
 //      charstrings;
-//   4. check every rebuilt font against its stored CRC-32, in pieces of
+//   4. check every rebuilt font against its stored CRC-32C, in pieces of
 //      kCheckPieceBytes so a large font is checked on several workers.
 // All of this is per group: a group's body is a complete set of streams,
 // and pack_load_group decodes exactly one group.
@@ -34,11 +34,10 @@
 #include "stx_fontpack/loader.hpp"
 
 #include "detail/codec.hpp"
-#include "detail/crc_combine.hpp"
 #include "detail/glyph.hpp"
 #include "detail/owned_array.hpp"
 
-#include <stx_zlib/checksum.hpp>
+#include <stxlib/crc32c.hpp>
 
 #include <atomic>
 #include <new>
@@ -224,7 +223,7 @@ struct Loader {
     std::uint8_t pair_count[kCffPairCount];
     std::atomic<bool> failed;
     std::atomic<bool> no_memory;       // an allocation failed (set with failed)
-    // Step 4: piece p of font f has its CRC-32 at piece_crc[piece_first[f] + p].
+    // Step 4: piece p of font f has its CRC-32C at piece_crc[piece_first[f] + p].
     OwnedArray<std::uint32_t> piece_first;   // font_count + 1 entries
     OwnedArray<std::uint32_t> piece_crc;
     std::atomic<std::size_t> scratch_now;
@@ -1537,7 +1536,7 @@ void job_cff_chunk(Loader& loader, const Job& job, Worker& worker) {
 
 enum : std::uint32_t { kCheckPieceBytes = 1u << 20 };
 
-// a: font, b: piece. CRC-32 of one piece of a rebuilt font.
+// a: font, b: piece. CRC-32C of one piece of a rebuilt font.
 void job_check_piece(Loader& loader, const Job& job, Worker& worker) {
     static_cast<void>(worker);
     const FontEntry& font = loader.fonts[job.a];
@@ -1546,8 +1545,8 @@ void job_check_piece(Loader& loader, const Job& job, Worker& worker) {
     if (length > kCheckPieceBytes) {
         length = kCheckPieceBytes;
     }
-    const std::span<const std::byte> piece(reinterpret_cast<const std::byte*>(font.out + start), length);
-    loader.piece_crc.data[loader.piece_first.data[job.a] + job.b] = stx_zlib::crc32(piece);
+    const stxlib::View<stxlib::Byte> piece(font.out + start, length);
+    loader.piece_crc.data[loader.piece_first.data[job.a] + job.b] = stxlib::crc32c::checksum(piece);
 }
 
 void loader_release(Loader& loader) {
@@ -1676,6 +1675,20 @@ const char* refusal_name(GroupRefusal refusal) noexcept {
 
 // ---- container ---------------------------------------------------------------
 
+PackFormat pack_format(std::span<const std::byte> pack) noexcept {
+    if (pack.size() < kPackMagicBytes) {
+        return kPackNotAPack;
+    }
+    const std::uint8_t* bytes = reinterpret_cast<const std::uint8_t*>(pack.data());
+    if (bytes[0] != 'F' || bytes[1] != 'P' || bytes[2] != 'K') {
+        return kPackNotAPack;
+    }
+    if (std::memcmp(bytes, kPackMagic, kPackMagicBytes) != 0) {
+        return kPackOtherVersion;
+    }
+    return kPackCurrent;
+}
+
 bool pack_open(std::span<const std::byte> pack_bytes, PackIndex& index) noexcept {
     index.pack = nullptr;
     index.pack_size = 0;
@@ -1685,7 +1698,7 @@ bool pack_open(std::span<const std::byte> pack_bytes, PackIndex& index) noexcept
     const std::size_t pack_size = pack_bytes.size();
     Reader reader = reader_make(pack, pack_size);
     const std::uint8_t* magic = get_span(reader, 4);
-    if (reader.failed || std::memcmp(magic, "FPK2", 4) != 0) {
+    if (reader.failed || std::memcmp(magic, kPackMagic, kPackMagicBytes) != 0) {
         return false;
     }
     const std::uint64_t group_count = get_varint(reader);
@@ -2118,7 +2131,7 @@ bool pack_load_group(const PackIndex& index, std::uint32_t group_index, const Al
                 // Every piece but the last is full; the last holds the remainder.
                 const std::uint32_t length =
                     p + 1 < count ? static_cast<std::uint32_t>(kCheckPieceBytes) : font.size - p * kCheckPieceBytes;
-                crc = crc32_combine(crc, loader.piece_crc.data[first + p], length);
+                crc = stxlib::crc32c::combine(crc, loader.piece_crc.data[first + p], length);
             }
             ok = crc == font.crc;
             refuse(refusal, ok, kGroupBadCheck);

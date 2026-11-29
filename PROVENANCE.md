@@ -7,7 +7,8 @@ experiment (`notes:experiments/font-pack` on the notes `gui_forms` branch, at
 
 - the loader's memory comes from a caller's `Allocator`;
 - its work runs on a caller's `Executor`, and the package starts no threads;
-- CRC-32 comes from `stx_zlib::crc32`;
+- the check value is CRC-32C from STXlib (`stxlib::crc32c`, format version 3;
+  version 2 used `stx_zlib::crc32`);
 - the bit scans use `<bit>`, with no compiler builtins.
 
 The ideas the transforms follow are public format descriptions, not code:
@@ -21,13 +22,12 @@ The ideas the transforms follow are public format descriptions, not code:
 - CFF charstrings are tokenised according to Adobe Technical Notes 5176 and
   5177.
 
-`src/detail/crc_combine.hpp` joins two CRC-32 values. It uses zlib's
-method (zlib 1.2.12, `multmodp` and `x2nmodp`, Copyright (C) 1995-2022 Jean-loup
-Gailly and Mark Adler, zlib licence): polynomial multiplication modulo the
-CRC polynomial, and a table of x^(2^k). It is rewritten in this package's
-style, with the table computed at compile time. stx_zlib provides `crc32`
-but no combine, so the loader carries this one. It is used to join the
-1 MiB pieces of a large font that several workers check.
+Until format version 3, `src/detail/crc_combine.hpp` joined two CRC-32
+values with zlib's method (zlib 1.2.12, `multmodp` and `x2nmodp`, Copyright
+(C) 1995-2022 Jean-loup Gailly and Mark Adler, zlib licence). It was removed
+on 2026-11-28 (STXC audit J7): `stxlib::crc32c::combine` now joins the 1 MiB
+pieces of a large font that several workers check, by the same method with
+the Castagnoli polynomial, and its provenance is recorded in STXlib.
 
 No font data is part of this package. The tests generate their inputs, or
 read a directory the build names.

@@ -21,11 +21,12 @@ option(STX_FONTPACK_INSTALL "Install stx_fontpack and export its package" ON)
 # inputs (GUI.Forms passes assets/fonts). Empty: synthetic inputs only.
 set(STX_FONTPACK_TEST_FONT_DIR "" CACHE PATH "Fonts the stx_fontpack tests also pack")
 
-# stx_fontpack's only dependency (stx_zlib::crc32). Inside a build that
-# already has the sibling target it is used as is; a standalone build finds
-# an installed stx_zlib.
-if(NOT TARGET stx_zlib::stx_zlib)
-    find_package(stx_zlib 1.0 CONFIG REQUIRED)
+# stx_fontpack's only dependency: STXlib's CRC-32C (stxlib/crc32c.hpp, in
+# stxlib::algorithms; format version 3). Inside a build that already has the
+# target (GUI.Forms finds it in the stx package) it is used as is; a
+# standalone build finds an installed STXlib.
+if(NOT TARGET stxlib::algorithms)
+    find_package(stxlib CONFIG REQUIRED)
 endif()
 
 set(_stx_fontpack_warnings "")
@@ -45,7 +46,7 @@ target_include_directories(stx_fontpack
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(stx_fontpack PRIVATE stx_zlib::stx_zlib)
+target_link_libraries(stx_fontpack PRIVATE stxlib::algorithms)
 target_compile_options(stx_fontpack PRIVATE ${_stx_fontpack_warnings})
 
 # The loader's objects again, for a consumer that compiles them into its own
@@ -57,7 +58,7 @@ set_target_properties(stx_fontpack_objects PROPERTIES POSITION_INDEPENDENT_CODE 
 target_include_directories(stx_fontpack_objects
     PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(stx_fontpack_objects PRIVATE stx_zlib::stx_zlib)
+target_link_libraries(stx_fontpack_objects PRIVATE stxlib::algorithms)
 target_compile_options(stx_fontpack_objects PRIVATE ${_stx_fontpack_warnings})
 
 # The packer: build-time coding, for the tool and the tests.
@@ -65,7 +66,7 @@ add_library(stx_fontpack_packer STATIC src/codec_encode.cpp src/packer.cpp)
 add_library(stx_fontpack::packer ALIAS stx_fontpack_packer)
 set_target_properties(stx_fontpack_packer PROPERTIES POSITION_INDEPENDENT_CODE ON EXPORT_NAME packer)
 target_include_directories(stx_fontpack_packer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(stx_fontpack_packer PUBLIC stx_fontpack PRIVATE stx_zlib::stx_zlib)
+target_link_libraries(stx_fontpack_packer PUBLIC stx_fontpack PRIVATE stxlib::algorithms)
 target_compile_options(stx_fontpack_packer PRIVATE ${_stx_fontpack_warnings})
 
 # The tool a build runs to pack its fonts (README.md). It lends the packer
@@ -82,7 +83,7 @@ if(STX_FONTPACK_TESTS)
     add_executable(stx_fontpack_tests tests/fontpack_tests.cpp)
     target_include_directories(stx_fontpack_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src
         ${CMAKE_CURRENT_SOURCE_DIR}/tools)
-    target_link_libraries(stx_fontpack_tests PRIVATE stx_fontpack_packer stx_zlib::stx_zlib Threads::Threads)
+    target_link_libraries(stx_fontpack_tests PRIVATE stx_fontpack_packer stxlib::algorithms Threads::Threads)
     target_compile_options(stx_fontpack_tests PRIVATE ${_stx_fontpack_warnings})
     add_test(NAME stx_fontpack_tests COMMAND stx_fontpack_tests)
     # The loader's timings (tools/fontpack_bench.cpp, driven by

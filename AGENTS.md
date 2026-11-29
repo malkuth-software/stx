@@ -4,8 +4,8 @@ This package follows the stx repository's rules (malkuth-software/stx
 `AGENTS.md`), because it is meant to move there unchanged:
 
 - It is self-contained: no GUI.Forms header and no source outside this
-  directory. It depends on stx_zlib only through the `stx_zlib::stx_zlib`
-  target, either the sibling's or an installed config.
+  directory. It depends on STXlib only through the `stxlib::algorithms`
+  target (for CRC-32C), either the build's or an installed config.
 - C++20 only. Public headers carry no third-party types.
 - LICENSE and PROVENANCE.md stay current. A change derived from other work
   names it in PROVENANCE.md.

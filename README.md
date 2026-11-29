@@ -7,7 +7,7 @@ format and every measurement come from the experiment at
 `notes:experiments/font-pack` (5bf77f9): on the 37 faces of GUI.Forms'
 `assets/fonts`, the pack is 42.5% of the font bytes.
 
-It depends only on `stx_zlib` (for CRC-32) and
+It depends only on STXlib (`stxlib::algorithms`, for CRC-32C) and
 follows the layout and rules of the stx packages (`stx_png`): it builds and
 installs on its own, includes no GUI.Forms header, and carries no
 third-party types in its headers. It is written in this repository beside
@@ -23,11 +23,14 @@ the stx package until it moves to `malkuth-software/stx` unchanged.
     The package starts no threads; `serial_executor()` runs every worker in
     turn on the calling thread.
 - `stx_fontpack/loader.hpp`: the loader (`stx_fontpack::stx_fontpack`).
+  - `pack_format` says whether a pack is this format's version (3, "FPK3"),
+    another version, or not a pack. Version 3 checks each font with CRC-32C;
+    a version-2 pack (IEEE CRC-32) is refused by version: rebuild it.
   - `pack_open` checks the container against the limits in
     `stx_fontpack/limits.hpp` and fills a fixed-capacity index. It allocates
     nothing.
   - `pack_load_group` decodes one group into storage it takes from the
-    allocator. It checks every font against its stored CRC-32, and a refusal
+    allocator. It checks every font against its stored CRC-32C, and a refusal
     says why (`GroupRefusal`, `refusal_name`).
   - `LoadedSet` decodes the eager groups when it opens and a lazy group the
     first time one of its fonts is asked for. A refused group is never
@@ -77,8 +80,7 @@ and check that the loader refuses it before asking for font storage.
 ## Build, test and install
 
 ```text
-cmake -S stx_zlib -B build/stx_zlib -DCMAKE_INSTALL_PREFIX=<prefix>
-cmake --build build/stx_zlib && cmake --install build/stx_zlib
+# an installed STXlib (malkuth-software/stxlib) at <prefix> first
 cmake -S stx_fontpack -B build/stx_fontpack -DCMAKE_PREFIX_PATH=<prefix> -DCMAKE_INSTALL_PREFIX=<prefix>
 cmake --build build/stx_fontpack
 ctest --test-dir build/stx_fontpack --output-on-failure

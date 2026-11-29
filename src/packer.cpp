@@ -6,7 +6,7 @@
 #include "detail/codec.hpp"
 #include "detail/glyph.hpp"
 
-#include <stx_zlib/checksum.hpp>
+#include <stxlib/crc32c.hpp>
 
 #include <algorithm>
 #include <memory>
@@ -1408,8 +1408,7 @@ void pack_group_body(const std::vector<PackInput>& fonts, const PackGroupSpec& s
         ContainerFont entry;
         entry.name = font.name;
         entry.size = font.data.size();
-        const std::span<const std::byte> file(reinterpret_cast<const std::byte*>(font.data.data()), font.data.size());
-        entry.crc = stx_zlib::crc32(file);
+        entry.crc = stxlib::crc32c::checksum(stxlib::View<stxlib::Byte>(font.data.data(), font.data.size()));
         group.fonts.push_back(entry);
         group.font_bytes += font.data.size();
     }
@@ -1693,10 +1692,9 @@ bool manifest_groups(const std::string& text, const std::vector<PackInput>& font
 
 void container_write(const std::vector<ContainerGroup>& groups, Bytes& out) {
     out.clear();
-    out.push_back('F');
-    out.push_back('P');
-    out.push_back('K');
-    out.push_back('2');
+    for (const char letter : kPackMagic) {
+        out.push_back(static_cast<std::uint8_t>(letter));
+    }
     put_varint(out, groups.size());
     for (std::size_t g = 0; g < groups.size(); g += 1) {
         const ContainerGroup& group = groups[g];

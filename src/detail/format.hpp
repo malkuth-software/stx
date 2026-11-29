@@ -15,7 +15,7 @@ namespace stx_fontpack {
 // reaches from one group into another, so any group decodes alone and a
 // later group's decode never touches an earlier one.
 //
-//   "FPK2"
+//   "FPK3"                                  kPackMagic; "FPK" and any other version is refused (pack_format)
 //   varint group count                      1..kMaxGroups
 //   per group:
 //     varint name length, name bytes        1..kMaxNameBytes
@@ -27,13 +27,20 @@ namespace stx_fontpack {
 //     per font:
 //       varint name length, name bytes      1..kMaxNameBytes
 //       varint size                         1..kMaxFontBytes
-//       u32 little-endian CRC-32 of the font (stx_zlib::crc32)
+//       u32 little-endian CRC-32C of the font (stxlib::crc32c::checksum)
 //   per group, in the same order: body, then kStreamPadding bytes
 //
 // A body is, for the group's fonts in order, kStreamCount varints each (the
 // font's start in every stream), then kStreamCount varints (each stream's
 // coded size), then the coded streams.
 //
+// Version 3 (2026-11-28, STXC audit J7) changed the check value from the
+// IEEE CRC-32 of version 2 to CRC-32C, which ARMv8 and x86-64 compute in
+// hardware. Nothing else changed, but a version-2 pack's check values would
+// all fail, so the loader refuses it by version before reading further.
+inline constexpr std::size_t kPackMagicBytes = 4;
+inline constexpr char kPackMagic[kPackMagicBytes] = {'F', 'P', 'K', '3'};
+
 // The limits a loader enforces before it allocates anything for a group are
 // in stx_fontpack/limits.hpp; the packer enforces each of them too, so every
 // pack the packer writes loads.

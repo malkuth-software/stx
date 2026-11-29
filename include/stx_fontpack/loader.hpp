@@ -31,7 +31,7 @@ struct PackFont {
     const char* name;            // not terminated
     std::uint32_t name_length;
     std::uint32_t size;
-    std::uint32_t crc;           // CRC-32 of the original file (stx_zlib::crc32)
+    std::uint32_t crc;           // CRC-32C of the original file (stxlib::crc32c::checksum)
     std::uint32_t group;
 };
 
@@ -58,6 +58,17 @@ struct PackIndex {
     std::uint32_t font_count;
 };
 
+// Which version of the format a pack's first bytes claim. pack_open opens
+// only the current one (version 3, "FPK3"); a pack of another version is
+// refused whole, so a program can say "rebuild the pack" instead of
+// "damaged". Version 2 differs only in its check value (the IEEE CRC-32).
+enum PackFormat : std::uint32_t {
+    kPackCurrent = 0,
+    kPackOtherVersion,           // "FPK" and another version letter: rebuild it with this packer
+    kPackNotAPack                // too short, or not "FPK" at all
+};
+[[nodiscard]] PackFormat pack_format(std::span<const std::byte> pack) noexcept;
+
 // Reads and checks the container. On failure the index is empty (both
 // counts 0) and nothing else changed.
 [[nodiscard]] bool pack_open(std::span<const std::byte> pack, PackIndex& index) noexcept;
@@ -75,7 +86,7 @@ enum GroupRefusal : std::uint32_t {
     kGroupBadIndex,              // no such group, or an index that did not come from pack_open
     kGroupBadClaims,             // a size in the body disagrees with the container's claims or limits
     kGroupBadStreams,            // a stream or rebuild step found damage
-    kGroupBadCheck,              // a rebuilt font's CRC-32 differs from the stored one
+    kGroupBadCheck,              // a rebuilt font's CRC-32C differs from the stored one
     kGroupNoMemory               // the allocator returned null
 };
 

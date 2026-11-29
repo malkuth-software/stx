@@ -13,11 +13,10 @@
 #include "stx_fontpack/loader.hpp"
 #include "stx_fontpack/packer.hpp"
 #include "detail/codec.hpp"
-#include "detail/crc_combine.hpp"
 #include "detail/format.hpp"
 #include "thread_executor.hpp"
 
-#include <stx_zlib/checksum.hpp>
+#include <stxlib/crc32c.hpp>
 
 #include <algorithm>
 #include <atomic>
@@ -292,15 +291,20 @@ void container_from_index(const stx_fontpack::PackIndex& index, std::vector<stx_
 
 // ---- tests -----------------------------------------------------------------------
 
-void test_crc_combine() {
+// CRC-32C through STXlib, and the piecewise check the loader does with it.
+stxlib::View<stxlib::Byte> as_view(std::span<const std::byte> bytes) {
+    return stxlib::View<stxlib::Byte>(reinterpret_cast<const stxlib::Byte*>(bytes.data()), bytes.size());
+}
+
+void test_crc32c_combine() {
     static const std::uint8_t text[9] = {'1', '2', '3', '4', '5', '6', '7', '8', '9'};
     const std::span<const std::byte> all(reinterpret_cast<const std::byte*>(text), 9);
-    const std::uint32_t whole = stx_zlib::crc32(all);
-    check(whole == 0xCBF43926u, "stx_zlib::crc32 check value");
+    const std::uint32_t whole = stxlib::crc32c::checksum(as_view(all));
+    check(whole == 0xE3069283u, "CRC-32C check value");
     for (std::size_t split = 0; split <= 9; split += 1) {
-        const std::uint32_t a = stx_zlib::crc32(all.first(split));
-        const std::uint32_t b = stx_zlib::crc32(all.subspan(split));
-        check(stx_fontpack::crc32_combine(a, b, 9 - split) == whole, "crc32_combine joins any split");
+        const std::uint32_t a = stxlib::crc32c::checksum(as_view(all.first(split)));
+        const std::uint32_t b = stxlib::crc32c::checksum(as_view(all.subspan(split)));
+        check(stxlib::crc32c::combine(a, b, 9 - split) == whole, "combine joins any split");
     }
     Bytes large(3u << 20);
     std::uint64_t state = 7;
@@ -309,10 +313,30 @@ void test_crc_combine() {
     }
     const std::span<const std::byte> bytes = as_bytes(large);
     const std::size_t piece = std::size_t(1) << 20;
-    std::uint32_t joined = stx_zlib::crc32(bytes.first(piece));
-    joined = stx_fontpack::crc32_combine(joined, stx_zlib::crc32(bytes.subspan(piece, piece)), piece);
-    joined = stx_fontpack::crc32_combine(joined, stx_zlib::crc32(bytes.subspan(2 * piece)), bytes.size() - 2 * piece);
-    check(joined == stx_zlib::crc32(bytes), "crc32_combine over 1 MiB pieces");
+    std::uint32_t joined = stxlib::crc32c::checksum(as_view(bytes.first(piece)));
+    joined = stxlib::crc32c::combine(joined, stxlib::crc32c::checksum(as_view(bytes.subspan(piece, piece))), piece);
+    joined = stxlib::crc32c::combine(joined, stxlib::crc32c::checksum(as_view(bytes.subspan(2 * piece))),
+                                     bytes.size() - 2 * piece);
+    check(joined == stxlib::crc32c::checksum(as_view(bytes)), "combine over 1 MiB pieces");
+}
+
+// A pack of another format version is refused by version, before anything
+// else is read; the version-2 pack (IEEE CRC-32 check values) is the case
+// that matters.
+void test_pack_format(const Bytes& pack) {
+    check(stx_fontpack::pack_format(as_bytes(pack)) == stx_fontpack::kPackCurrent, "the packer writes version 3");
+    check(pack.size() >= 4 && pack[0] == 'F' && pack[1] == 'P' && pack[2] == 'K' && pack[3] == '3', "the magic is FPK3");
+    const std::unique_ptr<stx_fontpack::PackIndex> index(new stx_fontpack::PackIndex);
+    Bytes older = pack;
+    older[3] = '2';
+    check(stx_fontpack::pack_format(as_bytes(older)) == stx_fontpack::kPackOtherVersion, "an FPK2 pack is another version");
+    check(!stx_fontpack::pack_open(as_bytes(older), *index) && (*index).font_count == 0 && (*index).group_count == 0,
+          "an FPK2 pack is refused and the index stays empty");
+    Bytes foreign = pack;
+    foreign[0] = 'X';
+    check(stx_fontpack::pack_format(as_bytes(foreign)) == stx_fontpack::kPackNotAPack, "a foreign file is not a pack");
+    const Bytes short_pack(pack.begin(), pack.begin() + 3);
+    check(stx_fontpack::pack_format(as_bytes(short_pack)) == stx_fontpack::kPackNotAPack, "three bytes are not a pack");
 }
 
 void test_manifest() {
@@ -982,7 +1006,7 @@ void test_number_correction_codes() {
 }  // namespace
 
 int main(int argc, char** argv) {
-    test_crc_combine();
+    test_crc32c_combine();
     test_manifest();
     test_number_correction_codes();
     test_table_counts();
@@ -1008,6 +1032,7 @@ int main(int argc, char** argv) {
         if (synthetic_only) {
             test_no_memory(pack);
         }
+        test_pack_format(pack);
         test_claims(pack);
         test_damage(pack, synthetic_only ? 200 : 60);
     }
