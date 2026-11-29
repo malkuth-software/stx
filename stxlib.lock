@@ -69,4 +69,4 @@
 # list); layout 13 unchanged.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "eb0640f55726a3688c945e379447d9abc14913c3"
+commit = "a7a13abd8dcee56e479dd7494b122806c2d7c0d4"
