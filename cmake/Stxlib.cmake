@@ -105,7 +105,7 @@ endif()
 # here rather than at GUI.Forms' compile.
 if(NOT EXISTS "${_stx_stxlib_source}/include/stxlib/xml.hpp")
     message(FATAL_ERROR "the STXlib source at ${_stx_stxlib_source} has no XML reader "
-                        "(include/stxlib/xml.hpp, STXlib a508bcf or later)")
+                        "(include/stxlib/xml.hpp, STXlib ce2e0dd or later)")
 endif()
 
 # STXlib installs nothing itself; its three libraries go into one export set
