@@ -58,6 +58,14 @@
 # Then STXlib main ce44834 (STXlib 1.0.4, PR #13): windows.h's default
 # include set complete, Winsock 2 and AF_UNIX (ws2_32.dll, afunix.h,
 # ws2def.h), and an empty m.lib in the own runtime; layout 13 unchanged.
+# Then a508bcf (STXC audit J8, on ce44834): stxlib::xml, the bounded XML
+# reader and writer moved from GUI.Forms (include/stxlib/xml.hpp, in
+# stxlib::algorithms), with a bounded lenient mode for SVG (internal
+# entities expanded without nesting under an expansion budget, version 1.1
+# read as 1.0) and the compact
+# mixed-content writer; GUI.Forms' read_xml and write_xml and Plan Paint's
+# SVG import call it. Layout 13 unchanged. The integrator repins this to
+# the merged main commit.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "ce4483468a1d7dda817513a12129805960e6e94f"
+commit = "a508bcfa6a8f67c8e2ad7ef3c716654286c74a13"

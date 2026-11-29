@@ -100,6 +100,13 @@ if(NOT EXISTS "${_stx_stxlib_source}/include/stxlib/glyph_face.hpp")
     message(FATAL_ERROR "the STXlib source at ${_stx_stxlib_source} has no glyph face "
                         "(include/stxlib/glyph_face.hpp, STXlib 23a0025 or later)")
 endif()
+# The XML reader and writer (STXC audit J8): GUI.Forms' read_xml and
+# write_xml are adapters over stxlib::xml, so an older STXlib is refused
+# here rather than at GUI.Forms' compile.
+if(NOT EXISTS "${_stx_stxlib_source}/include/stxlib/xml.hpp")
+    message(FATAL_ERROR "the STXlib source at ${_stx_stxlib_source} has no XML reader "
+                        "(include/stxlib/xml.hpp, STXlib a508bcf or later)")
+endif()
 
 # STXlib installs nothing itself; its three libraries go into one export set
 # here. The shared state installs as lib/libstxlib_state.dylib (install name
