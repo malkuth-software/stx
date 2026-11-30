@@ -107,6 +107,9 @@ checks = ["cppcoreguidelines-init-variables"]
 fix = true
 what = "every variable is initialised where it is declared"
 exempt = ["generated"]
+# NAN, the floating-point zero it writes, from <cmath> (not <math.h>).
+[pass.options]
+"cppcoreguidelines-init-variables.MathHeader" = "<cmath>"
 
 [[pass]]
 id = "implicit-bool"
