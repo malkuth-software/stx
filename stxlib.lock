@@ -58,6 +58,21 @@
 # Then STXlib main ce44834 (STXlib 1.0.4, PR #13): windows.h's default
 # include set complete, Winsock 2 and AF_UNIX (ws2_32.dll, afunix.h,
 # ws2def.h), and an empty m.lib in the own runtime; layout 13 unchanged.
+# Then STXlib claude/optional-clone 63165f4 (integration branch for the
+# 1.0.7 Optional rewrite, not a release): Optional::clone() and
+# stxlib::FallibleCopy (0dfde5e), and the guarded copy of a Value whose copy
+# may throw (520c06f, marked temporary; decision
+# 2026-11-28-optional-guarded-copy), then 63165f4: one behaviour with and
+# without exceptions, the guard compiled once in src/core/optional_copy.cpp;
+# then d9d4826 (claude/optional-clone-integration, the integrator's fix on
+# top: the exception-flag check tests membership in the two-source recorder
+# list); layout 13 unchanged.
+# Then 52d0232 (STXC batch): the GenMC record taken again after the ESBMC
+# guard rename in page.hpp; proofs only, no library change.
+
+# Then 0597e1f (STXC batch): the allocator's per-process tag value drawn
+# with a constinit atomic, not a magic static (macOS TSan false race).
+
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "ce4483468a1d7dda817513a12129805960e6e94f"
+commit = "0597e1fcf89312063925909be653573395c012e1"
