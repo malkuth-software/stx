@@ -35,7 +35,8 @@ Status FileSource::attach(std::FILE* const file, const bool take_ownership) noex
     return Status::ok;
 }
 void FileSource::close() noexcept {
-    if (file_ != nullptr && owned_) std::fclose(file_);
+    // The file is only read: a failed close loses nothing.
+    if (file_ != nullptr && owned_) static_cast<void>(std::fclose(file_));
     file_ = nullptr; owned_ = false; origin_ = 0;
 }
 Status FileSource::read(const std::span<std::uint8_t> destination, std::size_t& count) noexcept {
