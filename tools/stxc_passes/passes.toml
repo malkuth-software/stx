@@ -159,3 +159,14 @@ checks = ["bugprone-narrowing-conversions", "clang-diagnostic-shorten-64-to-32",
 warnings = ["-Wconversion", "-Wsign-conversion", "-Wdouble-promotion"]
 what = "no implicit narrowing or sign change"
 exempt = ["host", "generated"]
+
+[[pass]]
+id = "special-members"
+item = "D1"
+kind = "tidy"
+checks = ["cppcoreguidelines-special-member-functions"]
+what = "special member functions: all or none (AUTOSAR A12-0-1)"
+exempt = ["generated"]
+[pass.options]
+"cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor" = false
+"cppcoreguidelines-special-member-functions.AllowMissingMoveFunctions" = false
