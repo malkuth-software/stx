@@ -55,3 +55,11 @@ kind = "text"
 rules = ["virtual-default-argument"]
 what = "no default argument on a virtual function or an overrider; a non-virtual overload supplies the default"
 exempt = ["generated"]
+
+[[pass]]
+id = "macro"
+item = "D1"
+kind = "text"
+rules = ["macro"]
+what = "constexpr instead of #define constants and function-like macros; what must stay a macro has a verdict"
+exempt = ["host", "generated"]
