@@ -2,7 +2,7 @@
 
 #include <stx_raster3d/picking.hpp>
 
-#include <stx_conv/surface.hpp>
+#include <stxlib/conv.hpp>
 
 #include <array>
 #include <cmath>
@@ -24,7 +24,7 @@ double determinant(Vec3 a, Vec3 b, Vec3 c) noexcept {
 
 } // namespace
 
-Status refine_surface_pick(const stx_conv::surface::Surface& surface, const View& view, double x, double y, double& u,
+Status refine_surface_pick(const stxlib::conv::Surface& surface, const View& view, double x, double y, double& u,
                            double& v, Vec3& point) noexcept {
     if (!surface.ready() || surface.shape().channels < 3U) return Status::invalid_argument;
     if (!std::isfinite(x) || !std::isfinite(y) || !std::isfinite(u) || !std::isfinite(v)) return Status::nonfinite_input;
@@ -34,8 +34,8 @@ Status refine_surface_pick(const stx_conv::surface::Surface& surface, const View
     const bool periodic = surface.shape().periodic_u;
     const double extent_u = static_cast<double>(surface.cells_u());
     const double extent_v = static_cast<double>(surface.cells_v());
-    stx_conv::surface::SurfaceSample sample;
-    if (surface.evaluate_with_derivatives(u, v, sample) != stx_conv::Status::ok) return Status::invalid_argument;
+    stxlib::conv::SurfaceSample sample;
+    if (surface.evaluate_with_derivatives(u, v, sample).failed()) return Status::invalid_argument;
     Vec3 at{sample.value[0], sample.value[1], sample.value[2]};
     if (!finite(at)) return Status::nonfinite_input;
     const double scale = 1.0 + length(at);
@@ -62,7 +62,7 @@ Status refine_surface_pick(const stx_conv::surface::Surface& surface, const View
         if (std::fabs(current_u - u) > neighbourhood || std::fabs(current_v - v) > neighbourhood) return Status::too_large;
         if (current_v < 0.0 || current_v > extent_v) return Status::too_large;
         if (!periodic && (current_u < 0.0 || current_u > extent_u)) return Status::too_large;
-        if (surface.evaluate_with_derivatives(current_u, current_v, sample) != stx_conv::Status::ok) {
+        if (surface.evaluate_with_derivatives(current_u, current_v, sample).failed()) {
             return Status::too_large;
         }
         at = Vec3{sample.value[0], sample.value[1], sample.value[2]};

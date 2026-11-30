@@ -7,7 +7,7 @@
 #include <stx_raster3d/geometry.hpp>
 #include <stx_raster3d/memory.hpp>
 
-namespace stx_conv::surface {
+namespace stxlib::conv {
 class Surface;
 }
 
@@ -20,7 +20,7 @@ namespace stx_raster3d {
 // for an unprepared or narrow surface, nonfinite_input for a non-finite
 // seed or position, too_large when Newton does not converge within twelve
 // steps or leaves the seed's neighbourhood) they are unchanged.
-[[nodiscard]] Status refine_surface_pick(const stx_conv::surface::Surface& surface, const View& view, double x,
+[[nodiscard]] Status refine_surface_pick(const stxlib::conv::Surface& surface, const View& view, double x,
                                          double y, double& u, double& v, Vec3& point) noexcept;
 
 } // namespace stx_raster3d

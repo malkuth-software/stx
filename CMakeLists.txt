@@ -49,8 +49,10 @@ endif()
 add_subdirectory(stx_zlib)
 add_subdirectory(stx_png)
 add_subdirectory(stx_conv)
-# stx_raster3d finds stx_conv's target when it already exists.
-add_subdirectory(stx_raster3d)
+# stx_raster3d draws through stxlib::conv::Surface (stxlib::algorithms).
+if(STX_WITH_STXLIB)
+    add_subdirectory(stx_raster3d)
+endif()
 add_subdirectory(stx_map)
 # stx_fontpack checks its fonts with STXlib's CRC-32C (stxlib::algorithms).
 if(STX_WITH_STXLIB)

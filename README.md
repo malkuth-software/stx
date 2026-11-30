@@ -8,7 +8,7 @@ and usable without it.
 | `stx_zlib` | DEFLATE and zlib streams (inflate, deflate, checksums) |
 | `stx_png` | PNG decoding and encoding (through `stx_zlib`) |
 | `stx_conv` | one- and two-dimensional resampling |
-| `stx_raster3d` | deterministic CPU rendering of 3D plots (through `stx_conv` surfaces) |
+| `stx_raster3d` | deterministic CPU rendering of 3D plots (through `stxlib::conv::Surface`) |
 | `stx_map` | a small built-in world map (Natural Earth 1:50m, TMAP 2) and its integer decoder |
 | `stx_fontpack` | the font pack: packs font files into one compressed container (FPK3) and loads them back byte for byte (through STXlib's CRC-32C; needs `STX_WITH_STXLIB`) |
 | `stx_rtf2md` | rich text: RTF and Markdown reading and writing |
