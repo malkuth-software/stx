@@ -484,9 +484,14 @@ def term_is_float(term: str, scope: str, names: FloatNames) -> bool:
     return names.is_float(last)
 
 
+def is_enumerator(side: str) -> bool:
+    # A qualified lower-case name that is not called (Mode::wide, not Index::height(...)).
+    return bool(re.search(r'\b[A-Z]\w*::[a-z_]\w*\b(?!\s*[(<])', side)) and not FLOAT_LITERAL.search(side)
+
+
 def side_is_float(side: str, scope: str, names: FloatNames) -> bool:
-    if re.search(r'\b[A-Z]\w*::[a-z_]\w*\b', side) and not FLOAT_LITERAL.search(side):
-        return False  # an enumerator
+    if is_enumerator(side):
+        return False
     return any(term_is_float(term, scope, names) for term in terms(side))
 
 
@@ -557,6 +562,8 @@ def float_equalities(source: Source, names: FloatNames) -> list[tuple[int, str]]
         scope = head[head.rfind('('):] + shown[body:start] if head else shown[max(0, start - 2000):start]
         if any(POINTER_OR_CLASS.match(side) for side in (left, right)):
             continue  # a pointer test, or a class value's operator== (Point{})
+        if any(is_enumerator(side) for side in (left, right)):
+            continue  # an enumerator compare: the other side is the enum, whatever its name says elsewhere
         if not (side_is_float(left, scope, names) or side_is_float(right, scope, names)):
             continue
         reason = ''
