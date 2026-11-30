@@ -147,3 +147,15 @@ checks = ["clang-diagnostic-shadow", "clang-diagnostic-shadow-field", "clang-dia
 warnings = ["-Wshadow-all"]
 what = "no declaration shadows another (-Wshadow-all)"
 exempt = ["generated"]
+
+[[pass]]
+id = "narrowing"
+item = "D1"
+kind = "tidy"
+checks = ["bugprone-narrowing-conversions", "clang-diagnostic-shorten-64-to-32", "clang-diagnostic-sign-conversion",
+          "clang-diagnostic-implicit-int-conversion", "clang-diagnostic-implicit-float-conversion",
+          "clang-diagnostic-float-conversion", "clang-diagnostic-implicit-int-float-conversion",
+          "clang-diagnostic-double-promotion"]
+warnings = ["-Wconversion", "-Wsign-conversion", "-Wdouble-promotion"]
+what = "no implicit narrowing or sign change"
+exempt = ["host", "generated"]
