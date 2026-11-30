@@ -43,6 +43,14 @@ jobs:
       - uses: ./.github/actions/harness-checkout
         with:
           product-path: .
+      # STXC group E: the smell triggers (tools/check_stxc_smells.py, GUI.Forms'
+      # script; scope and reviewed verdicts in tools/stxc_smells/). Only a new
+      # smell, a TODO verdict or a stale line fails. Lexical, so one runner.
+      - name: STXC smell triggers
+        if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          python3 -B -m unittest discover -s tools -p test_check_stxc_smells.py
+          python3 -B tools/check_stxc_smells.py
       - name: Install macOS tools
         if: runner.os == 'macOS'
         run: |

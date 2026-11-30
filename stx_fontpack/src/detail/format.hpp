@@ -293,7 +293,6 @@ inline void triplet_decode(std::uint32_t flag, const std::uint8_t* in, std::int3
     std::int32_t x;
     std::int32_t y;
     if (f < 10) {
-        x = 0;
         y = static_cast<std::int32_t>(((f & 14u) << 7) + in[0]);
         dx = 0;
         dy = (f & 1u) != 0 ? y : -y;

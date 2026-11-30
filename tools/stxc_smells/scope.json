@@ -1,0 +1,8 @@
+{
+  "repository": "stx",
+  "roots": ["stx_conv", "stx_fontpack", "stx_map", "stx_png", "stx_raster3d", "stx_rtf2md", "stx_skia",
+            "stx_vorbis", "stx_zlib"],
+  "skipped_parts": ["/third_party/", "/stx_skia/skia/"],
+  "owners": ["sk_sp"],
+  "detectors": ["raw_new", "implicit_ctor", "dynamic_cast"]
+}
