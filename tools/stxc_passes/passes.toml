@@ -107,3 +107,15 @@ checks = ["cppcoreguidelines-init-variables"]
 fix = true
 what = "every variable is initialised where it is declared"
 exempt = ["generated"]
+
+[[pass]]
+id = "implicit-bool"
+item = "D1"
+kind = "tidy"
+checks = ["readability-implicit-bool-conversion"]
+fix = true
+what = "no implicit conversion to or from bool (ledger M2)"
+exempt = ["host", "generated", "c_language"]
+[pass.options]
+"readability-implicit-bool-conversion.AllowIntegerConditions" = false
+"readability-implicit-bool-conversion.AllowPointerConditions" = false
