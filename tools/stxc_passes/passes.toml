@@ -47,3 +47,11 @@ kind = "text"
 rules = ["cctype"]
 what = "no <cctype>: its functions follow the C locale and are undefined for a negative char; use stxlib/ascii.hpp"
 exempt = ["generated"]
+
+[[pass]]
+id = "virtual-default-argument"
+item = "D1"
+kind = "text"
+rules = ["virtual-default-argument"]
+what = "no default argument on a virtual function or an overrider; a non-virtual overload supplies the default"
+exempt = ["generated"]
