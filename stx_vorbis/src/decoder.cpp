@@ -340,7 +340,9 @@ std::string_view Decoder::tag(const std::string_view key, const std::size_t occu
             if (ascii_upper(static_cast<unsigned char>(value[index])) != ascii_upper(static_cast<unsigned char>(key[index]))) { equal = false; break; }
         }
         if (!equal) continue;
-        if (found == occurrence) return std::string_view(value).substr(key.size() + 1);
+        // value.size() > key.size() above, so the view stays in range and
+        // nothing throws (substr's std::out_of_range; STXC A5).
+        if (found == occurrence) return std::string_view(value.data() + key.size() + 1, value.size() - key.size() - 1);
         ++found;
     }
     return {};
