@@ -80,3 +80,12 @@ checks = ["bugprone-switch-missing-default-case", "clang-diagnostic-switch"]
 warnings = ["-Wswitch"]
 what = "every switch has a default or names every enumerator (house style, section 2)"
 exempt = ["generated"]
+
+[[pass]]
+id = "one-declarator"
+item = "D1"
+kind = "tidy"
+checks = ["readability-isolate-declaration"]
+fix = true
+what = "one declarator per declaration"
+exempt = ["generated"]
