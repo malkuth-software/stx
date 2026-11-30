@@ -98,3 +98,12 @@ checks = ["google-readability-casting"]
 fix = true
 what = "no C-style casts: the named cast says which conversion is meant"
 exempt = ["host", "generated", "c_language"]
+
+[[pass]]
+id = "initialised"
+item = "D1"
+kind = "tidy"
+checks = ["cppcoreguidelines-init-variables"]
+fix = true
+what = "every variable is initialised where it is declared"
+exempt = ["generated"]
