@@ -7,7 +7,7 @@ and usable without it.
 |---|---|
 | `stx_zlib` | DEFLATE and zlib streams (inflate, deflate, checksums) |
 | `stx_png` | PNG decoding and encoding (through `stx_zlib`) |
-| `stx_conv` | one- and two-dimensional resampling |
+| `stx_conv` | the CONV surface (its 1-D and image resampling moved to deprecated_code, replaced by `stxlib::conv`) |
 | `stx_raster3d` | deterministic CPU rendering of 3D plots (through `stxlib::conv::Surface`) |
 | `stx_map` | a small built-in world map (Natural Earth 1:50m, TMAP 2) and its integer decoder |
 | `stx_fontpack` | the font pack: packs font files into one compressed container (FPK3) and loads them back byte for byte (through STXlib's CRC-32C; needs `STX_WITH_STXLIB`) |
@@ -34,8 +34,7 @@ out `stx_vorbis`, `-DSTX_WITH_SKIA=OFF` leaves out `stx_skia`, and
 own profiles (the reference comparison, the instruction-set comparisons and
 the recorded timings) are `.github/workflows/stx-skia.yml`; its README,
 PROVENANCE.md and AGENTS.md describe it, and its house-style allowance is
-checked by `tools/check_stx_skia_style.py`. `tools/resampler_face_study` is `stx_conv`'s image-face
-study, built on its own (`.github/workflows/stx-conv.yml`). The codecs'
+checked by `tools/check_stx_skia_style.py`. The codecs'
 oracle, fuzz and benchmark scripts are in `tools/` (`tools/CODEC_EXPERIMENTS.md`);
 `codec-differential.yml` runs the oracle comparisons weekly and on dispatch.
 

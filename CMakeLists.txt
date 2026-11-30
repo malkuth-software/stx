@@ -37,10 +37,11 @@ endif()
 
 include(GNUInstallDirs)
 # STXlib (stxlib.lock, cmake/Stxlib.cmake): stxlib::algorithms holds the
-# process-wide SIMD level stx_conv selects its lane variants by (without it
-# only the v128 variant is built). It is installed beside the packages, so
-# stx_conv's config finds it, and GUI.Forms takes STXlib from there.
-option(STX_WITH_STXLIB "Build STXlib and stx_conv's lane selection over stxlib::simd" ON)
+# CONV surface stx_raster3d draws (stxlib::conv::Surface) and the CRC-32C
+# stx_fontpack checks with; without it neither is built. It is installed
+# beside the packages, so their configs find it, and GUI.Forms takes STXlib
+# from there.
+option(STX_WITH_STXLIB "Build STXlib, and stx_raster3d and stx_fontpack over it" ON)
 if(STX_WITH_STXLIB)
     include(cmake/Stxlib.cmake)
 endif()
