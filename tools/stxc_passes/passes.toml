@@ -119,3 +119,11 @@ exempt = ["host", "generated", "c_language"]
 [pass.options]
 "readability-implicit-bool-conversion.AllowIntegerConditions" = false
 "readability-implicit-bool-conversion.AllowPointerConditions" = false
+
+[[pass]]
+id = "comma"
+item = "D1"
+kind = "tool"
+rules = ["comma"]
+what = "no comma operator"
+exempt = ["generated"]
