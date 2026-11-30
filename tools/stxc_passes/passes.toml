@@ -127,3 +127,12 @@ kind = "tool"
 rules = ["comma"]
 what = "no comma operator"
 exempt = ["generated"]
+
+[[pass]]
+id = "public-data-struct"
+item = "D1"
+kind = "tool"
+rules = ["public-data"]
+fix = true
+what = "a class with public data is a struct (JSF AV 67)"
+exempt = ["host", "generated", "c_language"]
