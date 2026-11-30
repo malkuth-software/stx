@@ -1,6 +1,7 @@
 #pragma once
 #include "stx_vorbis/types.hpp"
 #include <algorithm>
+#include <exception>
 #include <memory_resource>
 #include <new>
 #include <stdexcept>
@@ -30,7 +31,16 @@ private:
     const std::size_t limit_;
     std::pmr::memory_resource* const upstream_;
 };
-struct DecodeFailure final { Status status; std::size_t bit; };
+// What require() throws; the decoder catches it by this type. It derives from
+// std::exception (STXC D1, thrown types) so that a handler for every
+// exception sees it too.
+struct DecodeFailure final : std::exception {
+    DecodeFailure(const Status failure_status, const std::size_t failure_bit) noexcept
+        : status(failure_status), bit(failure_bit) {}
+    const char* what() const noexcept override { return "stx_vorbis: the stream could not be decoded"; }
+    Status status;
+    std::size_t bit;
+};
 inline void require(const bool condition, const Status status = Status::invalid_header, const std::size_t bit = 0) {
     if (!condition) throw DecodeFailure{status, bit};
 }

@@ -63,3 +63,11 @@ kind = "text"
 rules = ["macro"]
 what = "constexpr instead of #define constants and function-like macros; what must stay a macro has a verdict"
 exempt = ["host", "generated"]
+
+[[pass]]
+id = "thrown-type"
+item = "D1"
+kind = "tidy"
+checks = ["hicpp-exception-baseclass"]
+what = "every thrown type derives from std::exception"
+exempt = ["generated"]
