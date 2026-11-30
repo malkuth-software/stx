@@ -2,7 +2,7 @@ name: stx packages standalone
 # Each package builds and tests on its own, installs, is relocated, and is
 # consumed through find_package alone: stx_zlib and stx_conv by themselves,
 # stx_rtf2md by itself, stx_png through its config's dependency on stx_zlib.
-# stx_conv's oracle, sanitizer and face-study checks run in stx-conv.yml.
+# stx_conv's surface tests and sanitizer run in stx-conv.yml.
 on:
   # The whole repository is stx: every change runs every package, so the
   # required checks always report.
