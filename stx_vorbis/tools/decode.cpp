@@ -22,17 +22,21 @@ int main(const int argc, char** const argv) {
         if (status == stx_vorbis::Status::end) break;
         if (status == stx_vorbis::Status::event) {
             const stx_vorbis::Event event = decoder.event();
-            std::fprintf(stderr, "event=%u chain=%u rate=%u channels=%u frames=%llu memory=%zu\n",
+            // Nowhere to report a failed write to standard error.
+            static_cast<void>(std::fprintf(stderr, "event=%u chain=%u rate=%u channels=%u frames=%llu memory=%zu\n",
                 static_cast<unsigned int>(event.kind), event.stream.chain_index, event.stream.sample_rate, event.stream.channels,
-                static_cast<unsigned long long>(event.stream.emitted_frames), event.stream.memory.current_bytes);
+                static_cast<unsigned long long>(event.stream.emitted_frames), event.stream.memory.current_bytes));
             decoder.acknowledge_event(); continue;
         }
         if (status != stx_vorbis::Status::pcm) {
             const stx_vorbis::Diagnostic error = decoder.diagnostic();
-            std::fprintf(stderr, "%s at byte=%llu packet=%llu bit=%zu frames=%llu\n", stx_vorbis::status_name(status),
-                static_cast<unsigned long long>(error.byte_offset), static_cast<unsigned long long>(error.packet_index),
-                error.bit_offset, static_cast<unsigned long long>(frames));
-            std::fclose(output); return 1;
+            // Nowhere to report a failed write to standard error; the run fails
+            // anyway, so a failed close of the partial output changes nothing.
+            static_cast<void>(std::fprintf(stderr, "%s at byte=%llu packet=%llu bit=%zu frames=%llu\n",
+                stx_vorbis::status_name(status), static_cast<unsigned long long>(error.byte_offset),
+                static_cast<unsigned long long>(error.packet_index), error.bit_offset,
+                static_cast<unsigned long long>(frames)));
+            static_cast<void>(std::fclose(output)); return 1;
         }
         const stx_vorbis::PcmView pcm = decoder.output();
         const stx_vorbis::Status copied = stx_vorbis::copy_interleaved(pcm, interleaved);
@@ -43,6 +47,8 @@ int main(const int argc, char** const argv) {
         const stx_vorbis::Status consumed = decoder.consume(pcm.frames);
         if (consumed != stx_vorbis::Status::ok) return 1;
     }
-    std::fclose(output);
-    std::fprintf(stderr, "decoded %llu frames\n", static_cast<unsigned long long>(frames));
+    // A failed close can lose buffered samples: the run fails.
+    if (std::fclose(output) != 0) return 1;
+    // Nowhere to report a failed write to standard error.
+    static_cast<void>(std::fprintf(stderr, "decoded %llu frames\n", static_cast<unsigned long long>(frames)));
 }
