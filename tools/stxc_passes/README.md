@@ -1,0 +1,134 @@
+# stxc_passes: the STXC sweeping passes (audit D1 and D2)
+
+Each line of the STXC audit's D1 list that wave 1 left open, and the D2
+integer rewrite, is one **pass** here: a gate (a CI check that fails on a
+violation) and, where the rule can be applied mechanically, a fixer. The
+passes touch nearly every file, and rollup 2 merges several branches, so
+every fixer is a script that can be run again on any tree: on a tree it has
+fixed, it changes nothing; after a merge, it fixes what the merge brought.
+
+The same `stxc_passes.py`, `rewrite/` and tests are in GUI.Forms, STXlib and
+stx (`tools/stxc_passes/`), each with its own `passes.toml` and baselines.
+GUI.Forms holds the master copy; copy the three files over when they change.
+
+## The passes
+
+In apply order (`passes.toml`):
+
+| pass | item | kind | fixer | rule |
+|---|---|---|---|---|
+| `cctype` | D1 | text | by hand | no `<cctype>`; STXlib `ascii.hpp` |
+| `virtual-default-argument` | D1 | text | by hand | no default argument on a virtual function or overrider (the painter's 7) |
+| `macro` | D1 | text | verdicts | `constexpr` instead of `#define` constants and function-like macros |
+| `thrown-type` | D1 | tidy | by hand | thrown types derive from `std::exception` (`hicpp-exception-baseclass`) |
+| `switch-default` | D1 | tidy | by hand | a default, or every enumerator named (`bugprone-switch-missing-default-case`, `-Wswitch`) |
+| `one-declarator` | D1 | tidy | fix-its | one declarator per declaration (`readability-isolate-declaration`) |
+| `c-style-cast` | D1 | tidy | fix-its | no C-style casts (`google-readability-casting`) |
+| `initialised` | D1 | tidy | fix-its | every variable initialised at declaration (`cppcoreguidelines-init-variables`) |
+| `implicit-bool` | D1 | tidy | fix-its | no implicit bool conversion (`readability-implicit-bool-conversion`, strict) |
+| `comma` | D1 | tool | verdicts | no comma operator |
+| `public-data-struct` | D1 | tool | rewrite | a class with public data is a struct |
+| `shadow` | D1 | tidy | verdicts | `-Wshadow-all` |
+| `narrowing` | D1 | tidy | verdicts | implicit narrowing and sign changes (`-Wconversion -Wsign-conversion -Wdouble-promotion`, `bugprone-narrowing-conversions`) |
+| `special-members` | D1 | tidy | verdicts | special members all or none (`cppcoreguidelines-special-member-functions`) |
+| `unused` | D1 | tidy | verdicts | no unused variable, parameter or function (`-Wunused*`) |
+| `integer-types` | D2 | tool | rewrite | fixed-width integers; container loop counters `std::size_t` |
+
+Kinds: **text** passes read source text with comments and literals blanked
+and need no build. **tidy** passes run clang-tidy (the build compiler's
+own, LLVM 22) over the build's `compile_commands.json`; compiler warnings
+are read through clang-tidy as `clang-diagnostic-*`, so a warning gate has a
+baseline instead of breaking the build before its sites are fixed. **tool**
+passes run `rewrite/stxc_rewrite`, a Clang 22 LibTooling program
+(`stxc_rewrite.cpp` says what each rule matches and changes).
+
+A fixer writes clang-apply-replacements YAML per unit and the fixes are
+applied once each, so a header included by many units is edited once.
+
+### What the rewrites keep
+
+- **public-data-struct**: every declaration of the class changes keyword
+  (two phases: the classes are collected from every unit, then each unit
+  rewrites the declarations it sees, forward and friend declarations
+  included); members before the first access specifier get `private:`;
+  bases without an access get `private`. Templates are reported, not
+  rewritten. After the rewrite, `apply` lists `class Name` declarations
+  left in files no unit compiled (another platform's host) or namesakes.
+  MSVC mangles `class` and `struct` differently, so those must agree.
+- **integer-types**: a spelling replaces a type only where it names the
+  same type on the target (checked per unit against the target's integer
+  widths): `int` is `std::int32_t`, `unsigned` `std::uint32_t`, `short`
+  `std::int16_t`, `unsigned short` `std::uint16_t` in GUI.Forms and stx;
+  STXlib uses its own `i32`, `u32`, `i16`, `u16`, `i64`, `u64` and `usize`
+  (`stxlib/types.hpp`, bare inside `namespace stxlib`, qualified outside).
+  `long` and `unsigned long` differ between LP64 and LLP64 and stay as
+  smells; so does `long long` outside STXlib (`std::int64_t` is `long` on
+  Linux). A container loop counter (compared with a `std::size_t` bound,
+  starting at a literal, stepping by one, used only as an index, a
+  size-typed argument or in comparisons) becomes the size type; count-down
+  loops, other steps and counters that are subtracted, stored or passed as
+  an `int` are smells, left as written. `main`, `extern "C"`, macro text,
+  C headers (`*.h`) and the host surface are left alone. Afterwards each
+  changed file includes `<cstdint>` or `<cstddef>` itself.
+
+### Scope and exemptions
+
+`passes.toml` names the scanned directories and the excluded ones (vendored
+code, and the development programs written against LLVM's API). Zones:
+
+- `host`: the host surface (the platform hosts and the C ABI), which speaks
+  foreign interfaces in their own types; exempt from the cast, bool,
+  narrowing, struct and integer passes and from the macro gate.
+- `generated`: generated directories, and every file whose first lines say
+  it is generated; regenerate these from their generators, never by hand.
+- `kernels` (STXlib): the FFT kernels that C1 (the generator's extent
+  proof) and C2 (the checked-lane proof) cover; exempt from
+  `one-declarator` and `initialised` as D1 says.
+- `c_language`: C headers and sources (`*.h`, `*.c`).
+
+## Baselines
+
+What no fixer can change safely is accepted only from the pass's baseline,
+`baselines/<pass>.txt`, one site per line:
+
+    path<TAB>rule<TAB>the site's source line, spaces collapsed<TAB>verdict
+
+A site is keyed by file, rule and source text, not line number. A baseline
+only shrinks: `check` fails on a finding missing from it and on an entry no
+finding matches (the site was fixed: remove the line). `record` writes the
+first baseline of a pass (state `pending` until then), keeps the verdicts
+of sites already recorded, and refuses to add a site to a recorded
+baseline. New entries carry `unreviewed: <message>` until a person writes
+the verdict.
+
+## Running
+
+Without a build (CI's checks job runs this):
+
+    python3 -B -m unittest discover -s tools/stxc_passes -p test_stxc_passes.py
+    python3 -B tools/stxc_passes/stxc_passes.py check --text-only
+
+With a build (configure with `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` and build
+first, so generated headers exist), on the M4 or Linux:
+
+    python3 -B tools/stxc_passes/stxc_passes.py build-tool        # once; --llvm-dir if not found
+    python3 -B tools/stxc_passes/stxc_passes.py check --build <build>
+
+### The integrator's rerun (rollup 2)
+
+After merging the rollup's other branches, in each of stxlib, stx and
+gui_forms, on a fresh build of the merged tree:
+
+    python3 -B tools/stxc_passes/stxc_passes.py build-tool
+    python3 -B tools/stxc_passes/stxc_passes.py apply --build <build> --commit
+    # rebuild (the fixes change sources), then:
+    python3 -B tools/stxc_passes/stxc_passes.py record --build <build> --pass <each pending pass>
+    python3 -B tools/stxc_passes/stxc_passes.py check --build <build>
+
+`apply --commit` makes one commit per pass that changed something. `record`
+is for a baseline still `pending` (the first run) or to drop fixed sites;
+it never grows a recorded baseline. Run `apply` again on the result: it
+must change nothing. Then the full build and test suite.
+
+Exit status of every command: 0 clean, 1 findings or stale entries, 2 the
+passes could not run (no build, no clang-tidy, a unit that did not parse).
