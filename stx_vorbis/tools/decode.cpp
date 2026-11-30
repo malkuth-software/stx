@@ -42,12 +42,24 @@ int run_program(const int argc, char** const argv) {
         }
         const stx_vorbis::PcmView pcm = decoder.output();
         const stx_vorbis::Status copied = stx_vorbis::copy_interleaved(pcm, interleaved);
-        if (copied != stx_vorbis::Status::ok) return 1;
+        if (copied != stx_vorbis::Status::ok) {
+            // The run fails anyway; the close only releases the stream (STXC F6).
+            static_cast<void>(std::fclose(output));
+            return 1;
+        }
         const std::size_t count = std::size_t{pcm.frames} * pcm.channels;
-        if (std::fwrite(interleaved.data(), sizeof(float), count, output) != count) return 1;
+        if (std::fwrite(interleaved.data(), sizeof(float), count, output) != count) {
+            // The run fails anyway; the close only releases the stream (STXC F6).
+            static_cast<void>(std::fclose(output));
+            return 1;
+        }
         frames += pcm.frames;
         const stx_vorbis::Status consumed = decoder.consume(pcm.frames);
-        if (consumed != stx_vorbis::Status::ok) return 1;
+        if (consumed != stx_vorbis::Status::ok) {
+            // The run fails anyway; the close only releases the stream (STXC F6).
+            static_cast<void>(std::fclose(output));
+            return 1;
+        }
     }
     // A failed close can lose buffered samples: the run fails.
     if (std::fclose(output) != 0) return 1;

@@ -1,0 +1,3 @@
+# STXC E6 baseline: dynamic_cast (tools/check_stxc_smells.py dynamic_cast). `dispatch:` a polymorphic
+# downcast at a dispatch boundary. <path> | <key> | <verdict>; a TODO verdict still fails.
+stx_skia/tests/installed/main.cpp | ConsumerDerived* recovered = dynamic_cast<ConsumerDerived*>(base); | dispatch: the installed-package test proves Skia's private no-RTTI build leaves RTTI on for the application's own types
