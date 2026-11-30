@@ -89,3 +89,12 @@ checks = ["readability-isolate-declaration"]
 fix = true
 what = "one declarator per declaration"
 exempt = ["generated"]
+
+[[pass]]
+id = "c-style-cast"
+item = "D1"
+kind = "tidy"
+checks = ["google-readability-casting"]
+fix = true
+what = "no C-style casts: the named cast says which conversion is meant"
+exempt = ["host", "generated", "c_language"]
