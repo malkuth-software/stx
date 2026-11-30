@@ -1,0 +1,49 @@
+# The STXC sweeping passes' configuration for stx (audit D1 and D2;
+# tools/stxc_passes/README.md). stxc_passes.py, rewrite/ and the tests are
+# GUI.Forms' tools/stxc_passes, the same files; this configuration and the
+# baselines are stx's own. .github/workflows/stx-stxc-passes.yml runs them.
+format = 1
+root = "../.."
+# Each package's library and tool sources; tests, fuzzers and benchmarks
+# are outside the D1 scope, as in GUI.Forms and STXlib.
+scanned = [
+    "stx_conv/include", "stx_conv/src", "stx_conv/tools",
+    "stx_fontpack/include", "stx_fontpack/src", "stx_fontpack/tools",
+    "stx_map/include", "stx_map/src", "stx_map/tools",
+    "stx_png/include", "stx_png/src",
+    "stx_raster3d/include", "stx_raster3d/src",
+    "stx_rtf2md/include", "stx_rtf2md/src",
+    "stx_skia/include", "stx_skia/src", "stx_skia/tools",
+    "stx_vorbis/include", "stx_vorbis/src", "stx_vorbis/tools",
+    "stx_zlib/include", "stx_zlib/src",
+    "tools",
+]
+# Vendored code; the Skia files still being converted (stx_skia/AGENTS.md,
+# with their own shrink-only allowance); recorded experiment output.
+excluded = ["third_party", "stx_vorbis/third_party", "stx_skia/skia", "tools/stxc_passes",
+            "stx_conv/results", "stx_skia/results", "tools/resampler_face_study"]
+tool_build = ".build/stxc-rewrite"
+
+[zones]
+# The host surface: stb_vorbis's C interface, which speaks C's types.
+host = ["stx_vorbis/src/c_adapter.cpp", "stx_vorbis/include/stx_vorbis/stb_compatible.h"]
+# Generated files (those whose first lines say so, as heading_table.inc).
+generated = []
+c_language = ["*.h", "*.c", "*.m"]
+
+# D2: std's fixed-width names (stx's public headers already use them).
+[spelling]
+"int" = "std::int32_t"
+"unsigned int" = "std::uint32_t"
+"short" = "std::int16_t"
+"unsigned short" = "std::uint16_t"
+"size" = "std::size_t"
+
+
+[[pass]]
+id = "cctype"
+item = "D1"
+kind = "text"
+rules = ["cctype"]
+what = "no <cctype>: its functions follow the C locale and are undefined for a negative char; use stxlib/ascii.hpp"
+exempt = ["generated"]
