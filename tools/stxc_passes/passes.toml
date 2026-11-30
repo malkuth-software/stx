@@ -71,3 +71,12 @@ kind = "tidy"
 checks = ["hicpp-exception-baseclass"]
 what = "every thrown type derives from std::exception"
 exempt = ["generated"]
+
+[[pass]]
+id = "switch-default"
+item = "D1"
+kind = "tidy"
+checks = ["bugprone-switch-missing-default-case", "clang-diagnostic-switch"]
+warnings = ["-Wswitch"]
+what = "every switch has a default or names every enumerator (house style, section 2)"
+exempt = ["generated"]
