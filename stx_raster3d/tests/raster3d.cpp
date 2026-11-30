@@ -14,7 +14,7 @@
 #include <stx_raster3d/picking.hpp>
 #include <stx_raster3d/raster.hpp>
 
-#include <stx_conv/surface.hpp>
+#include <stxlib/conv.hpp>
 
 #include <array>
 #include <cmath>
@@ -30,12 +30,29 @@
 namespace {
 
 namespace r3 = stx_raster3d;
-namespace cs = stx_conv::surface;
+namespace cs = stxlib::conv;
 
 void require(bool condition, const char* message) {
     if (condition) return;
     std::fprintf(stderr, "FAIL: %s\n", message);
     std::exit(1);
+}
+
+// A surface of `shape` (stxlib::conv::Surface, the surface GUI.Forms' 3D plots draw).
+cs::Surface made_surface(const cs::SurfaceShape& shape) {
+    stxlib::OperationResult<cs::Surface> made = cs::Surface::make(shape);
+    require(made.succeeded(), "the surface is made");
+    return std::move(made).take_value();
+}
+
+bool compiled(cs::Surface& surface, const std::vector<double>& nodes) {
+    return surface.compile(stxlib::View<double>(nodes.data(), nodes.size()), stxlib::View<stxlib::u8>(),
+                           stxlib::View<stxlib::u8>())
+        .succeeded();
+}
+
+bool evaluated(const cs::Surface& surface, double u, double v, std::array<double, 4>& values) {
+    return surface.evaluate(u, v, stxlib::MutableView<double>(values.data(), values.size())).succeeded();
 }
 
 bool near_value(double a, double b, double tolerance) { return std::fabs(a - b) <= tolerance; }
@@ -129,7 +146,7 @@ cs::Surface bump_surface(std::size_t nodes_u, std::size_t nodes_v) {
     shape.nodes_u = nodes_u;
     shape.nodes_v = nodes_v;
     shape.channels = 3U;
-    cs::Surface surface(shape);
+    cs::Surface surface = made_surface(shape);
     std::vector<double> nodes;
     for (std::size_t v = 0U; v < nodes_v; ++v) {
         for (std::size_t u = 0U; u < nodes_u; ++u) {
@@ -140,7 +157,7 @@ cs::Surface bump_surface(std::size_t nodes_u, std::size_t nodes_v) {
             nodes.push_back(0.4 * std::sin(0.9 * x) * std::cos(0.7 * y));
         }
     }
-    require(surface.compile(nodes, {}, {}) == stx_conv::Status::ok, "the bump surface compiles");
+    require(compiled(surface, nodes), "the bump surface compiles");
     return surface;
 }
 
@@ -152,7 +169,7 @@ cs::Surface twist_surface(std::size_t nodes_u, std::size_t nodes_v) {
     shape.nodes_u = nodes_u;
     shape.nodes_v = nodes_v;
     shape.channels = 3U;
-    cs::Surface surface(shape);
+    cs::Surface surface = made_surface(shape);
     std::vector<double> nodes;
     for (std::size_t v = 0U; v < nodes_v; ++v) {
         for (std::size_t u = 0U; u < nodes_u; ++u) {
@@ -163,7 +180,7 @@ cs::Surface twist_surface(std::size_t nodes_u, std::size_t nodes_v) {
             nodes.push_back(0.25 * x * y);
         }
     }
-    require(surface.compile(nodes, {}, {}) == stx_conv::Status::ok, "the twist surface compiles");
+    require(compiled(surface, nodes), "the twist surface compiles");
     return surface;
 }
 
@@ -172,7 +189,7 @@ cs::Surface plane_surface(std::size_t nodes_u, std::size_t nodes_v) {
     shape.nodes_u = nodes_u;
     shape.nodes_v = nodes_v;
     shape.channels = 3U;
-    cs::Surface surface(shape);
+    cs::Surface surface = made_surface(shape);
     std::vector<double> nodes;
     for (std::size_t v = 0U; v < nodes_v; ++v) {
         for (std::size_t u = 0U; u < nodes_u; ++u) {
@@ -181,7 +198,7 @@ cs::Surface plane_surface(std::size_t nodes_u, std::size_t nodes_v) {
             nodes.push_back(0.0);
         }
     }
-    require(surface.compile(nodes, {}, {}) == stx_conv::Status::ok, "the plane compiles");
+    require(compiled(surface, nodes), "the plane compiles");
     return surface;
 }
 
@@ -402,7 +419,7 @@ double centroid_deviation(const cs::Surface& surface, const r3::Mesh& mesh) {
         const r3::MeshVertex& b = vertices[indices[t * 3U + 1U]];
         const r3::MeshVertex& c = vertices[indices[t * 3U + 2U]];
         std::array<double, 4> values{};
-        require(surface.evaluate((a.u + b.u + c.u) / 3.0, (a.v + b.v + c.v) / 3.0, values) == stx_conv::Status::ok,
+        require(evaluated(surface, (a.u + b.u + c.u) / 3.0, (a.v + b.v + c.v) / 3.0, values),
                 "the centroid evaluates");
         const r3::Vec3 flat_centre = (a.position + b.position + c.position) * (1.0 / 3.0);
         const r3::Vec3 surface_point{values[0], values[1], values[2]};
@@ -647,7 +664,7 @@ void test_picking() {
     r3::Vec3 point{};
     require(r3::refine_surface_pick(bump, view, 32.5, 32.5, u, v, point) == r3::Status::ok, "the pick refines");
     std::array<double, 4> values{};
-    require(bump.evaluate(u, v, values) == stx_conv::Status::ok, "the refined parameters evaluate");
+    require(evaluated(bump, u, v, values), "the refined parameters evaluate");
     require(near_value(values[0], point.x, 1e-9) && near_value(values[2], point.z, 1e-9), "the hit is on the surface");
     r3::Vec3 origin{};
     r3::Vec3 direction{};

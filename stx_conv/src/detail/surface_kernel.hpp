@@ -7,7 +7,7 @@
 // five currents are admitted into the unsigned neighbour box and the mass is
 // restored by one capped common shift (preclipped box admission with the
 // five-capacity threshold), and a bubble term may be added. The formulas are
-// those of the stream kernels (docs/KERNELS.md) restated for seams with
+// those of the stream kernels (deprecated_code J9, docs/KERNELS.md) restated for seams with
 // cubic-exact end stencils and for a bubble bound that is continuous in the
 // data; both come from the conv-teapot study (PROVENANCE.md).
 //

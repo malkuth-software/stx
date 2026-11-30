@@ -3,7 +3,7 @@
 
 #include <stx_raster3d/mesh.hpp>
 
-#include <stx_conv/surface.hpp>
+#include <stxlib/conv.hpp>
 
 #include <algorithm>
 #include <array>
@@ -319,7 +319,7 @@ std::size_t key_index(std::span<const std::uint64_t> keys, std::uint64_t key) no
 
 class Tessellator final {
 public:
-    Tessellator(const stx_conv::surface::Surface& surface, const TessellationOptions& options,
+    Tessellator(const stxlib::conv::Surface& surface, const TessellationOptions& options,
                 const Allocator& scratch) noexcept
         : surface_(surface), options_(options), pieces_(scratch), stack_(scratch), rows_(scratch), columns_(scratch),
           vertex_keys_(scratch), ring_(scratch), ring_sizes_(scratch) {
@@ -352,7 +352,7 @@ private:
         std::array<double, 4> values{};
         const double pu = static_cast<double>(u) / static_cast<double>(resolution);
         const double pv = static_cast<double>(v) / static_cast<double>(resolution);
-        static_cast<void>(surface_.evaluate(pu, pv, values));
+        static_cast<void>(surface_.evaluate(pu, pv, stxlib::MutableView<double>(values.data(), values.size())));
         const Vec3 point{values[0], values[1], values[2]};
         return point;
     }
@@ -360,7 +360,7 @@ private:
     // The unit normal at integer parameters; at a pole (where every u is
     // one point) the mean of the normals a little way along v all round.
     [[nodiscard]] Vec3 normal_at(double u, double v) const noexcept {
-        stx_conv::surface::SurfaceSample sample;
+        stxlib::conv::SurfaceSample sample;
         static_cast<void>(surface_.evaluate_with_derivatives(u, v, sample));
         const Vec3 along_u{sample.along_u[0], sample.along_u[1], sample.along_u[2]};
         const Vec3 along_v{sample.along_v[0], sample.along_v[1], sample.along_v[2]};
@@ -569,7 +569,7 @@ private:
         const double u = static_cast<double>(iu) / static_cast<double>(resolution);
         const double v = static_cast<double>(iv) / static_cast<double>(resolution);
         std::array<double, 4> values{};
-        static_cast<void>(surface_.evaluate(u, v, values));
+        static_cast<void>(surface_.evaluate(u, v, stxlib::MutableView<double>(values.data(), values.size())));
         MeshVertex vertex;
         vertex.position = Vec3{values[0], values[1], values[2]};
         vertex.normal = normal_at(u, v);
@@ -637,7 +637,7 @@ private:
         return Status::ok;
     }
 
-    const stx_conv::surface::Surface& surface_;
+    const stxlib::conv::Surface& surface_;
     const TessellationOptions& options_;
     Buffer<Piece> pieces_;
     Buffer<Piece> stack_;
@@ -660,7 +660,7 @@ private:
 
 } // namespace
 
-Status tessellate_surface(const stx_conv::surface::Surface& surface, const TessellationOptions& options,
+Status tessellate_surface(const stxlib::conv::Surface& surface, const TessellationOptions& options,
                           const Allocator& scratch, Mesh& mesh) noexcept {
     if (!surface.ready() || surface.shape().channels < 3U) return Status::invalid_argument;
     if (!(options.tolerance > 0.0) || !std::isfinite(options.tolerance)) return Status::invalid_argument;

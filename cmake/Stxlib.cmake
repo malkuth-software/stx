@@ -2,8 +2,8 @@
 # CMake build makes stxlib::state, stxlib::boundary and stxlib::algorithms
 # (tests off), and this file installs them beside the stx packages as the
 # package `stxlib` (find_package(stxlib CONFIG) gives the three targets).
-# stx_conv links stxlib::algorithms for the process's SIMD level
-# (include/stxlib/simd.hpp); GUI.Forms links it for the row height index and
+# stx_raster3d links stxlib::algorithms for its CONV surfaces
+# (stxlib::conv::Surface) and stx_fontpack for CRC-32C; GUI.Forms links it for the row height index and
 # for the glyph face its text rasterizers draw with (stxlib::glyphs,
 # include/stxlib/glyph_face.hpp, compiled into stxlib::algorithms).
 #
