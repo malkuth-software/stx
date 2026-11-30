@@ -136,3 +136,14 @@ rules = ["public-data"]
 fix = true
 what = "a class with public data is a struct (JSF AV 67)"
 exempt = ["host", "generated", "c_language"]
+
+[[pass]]
+id = "shadow"
+item = "D1"
+kind = "tidy"
+checks = ["clang-diagnostic-shadow", "clang-diagnostic-shadow-field", "clang-diagnostic-shadow-field-in-constructor",
+          "clang-diagnostic-shadow-field-in-constructor-modified", "clang-diagnostic-shadow-uncaptured-local",
+          "clang-diagnostic-shadow-ivar"]
+warnings = ["-Wshadow-all"]
+what = "no declaration shadows another (-Wshadow-all)"
+exempt = ["generated"]
