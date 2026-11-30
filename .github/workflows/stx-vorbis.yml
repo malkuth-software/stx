@@ -18,8 +18,55 @@ concurrency:
   group: stx-vorbis-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # The push to main repeats nothing the merged pull request's run did (owner,
+  # 2026-11-30: "it runs once on the actual merge and once on the pr. so it is
+  # actually excess work"). A pull request or merge group run records the tree
+  # it checked out (tools/ci_main_coverage.py write); a push to main whose tree
+  # an older such run of this workflow built, when that whole run completed
+  # with success (never a cancelled, failed or unfinished one), skips the
+  # native job below: this workflow publishes nothing, so the pull request's
+  # run stays the gate and main needs no build of its own. Any other event,
+  # and any failed lookup, runs in full.
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      covered: ${{ steps.lookup.outputs.covered }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the coverage lookup
+        run: python3 -B -m unittest discover -s tools -p test_ci_main_coverage.py
+      - name: Record the tree this run checks
+        id: record
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        continue-on-error: true
+        run: python3 -B tools/ci_main_coverage.py write --kind stx-vorbis --out .ci/tree-receipt
+      - uses: actions/upload-artifact@v4
+        if: steps.record.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: ${{ steps.record.outputs.artifact }}
+          path: .ci/tree-receipt/receipt.json
+          include-hidden-files: true
+          retention-days: 30
+      - name: Find the merged pull request's run of this tree
+        id: lookup
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -B tools/ci_main_coverage.py lookup --kind stx-vorbis --workflow .github/workflows/stx-vorbis.yml
+          --job "vorbis (macos-15)"
+          --job "vorbis (ubuntu-24.04)"
+          --job "vorbis (ubuntu-24.04-arm)"
+          --job "vorbis (windows-2022)"
   native:
     name: vorbis (${{ matrix.runner }})
+    needs: coverage
+    if: ${{ !cancelled() && needs.coverage.outputs.covered != 'true' }}
     strategy:
       fail-fast: false
       matrix:
