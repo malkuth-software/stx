@@ -1,0 +1,3 @@
+# STXC D2 integer-types: fixed-width integer types; container loop counters are std::size_t (JSF AV 209, AUTOSAR A3-9-1)
+# Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
+# state: pending

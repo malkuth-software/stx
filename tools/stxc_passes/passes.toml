@@ -183,3 +183,12 @@ checks = ["clang-diagnostic-unused-variable", "clang-diagnostic-unused-but-set-v
 warnings = ["-Wunused", "-Wunused-parameter", "-Wunused-member-function", "-Wunused-template"]
 what = "no unused variable, parameter or function"
 exempt = ["generated"]
+
+[[pass]]
+id = "integer-types"
+item = "D2"
+kind = "tool"
+rules = ["integer"]
+fix = true
+what = "fixed-width integer types; container loop counters are std::size_t (JSF AV 209, AUTOSAR A3-9-1)"
+exempt = ["host", "generated", "c_language"]
