@@ -123,8 +123,13 @@ class ScopeTests(unittest.TestCase):
 class FloatEqualityTests(unittest.TestCase):
     def check(self, text: str) -> list[int]:
         found = source(text)
-        names = smells.FloatNames([found.shown])
-        return lines(smells.find_float_equality(found, names))
+        return lines(smells.find_float_equality(found, smells.TypeIndex([found])))
+
+    def tree(self, files: dict[str, str]) -> dict[str, list[int]]:
+        """Each file's float findings, the index read from all of files."""
+        loaded = [source(text, path) for path, text in files.items()]
+        index = smells.TypeIndex(loaded)
+        return {found.path: lines(smells.find_float_equality(found, index)) for found in loaded}
 
     def test_computed_compare_is_a_smell(self) -> None:
         self.assertEqual(self.check('bool f(double a, double b) {\n    return a * 2.0 == b;\n}\n'), [2])
@@ -151,9 +156,64 @@ class FloatEqualityTests(unittest.TestCase):
                 '    return m == Mode::wide;\n}\n')
         self.assertEqual(self.check(text), [])
 
+    def test_an_enumerator_clears_a_member_named_like_a_float(self) -> None:
+        text = ('struct R { double maximum; };\nstruct T { double maximum; };\n'
+                'bool f(const F& function) {\n    return function.maximum == Breadth::fixed;\n}\n')
+        self.assertEqual(self.check(text), [])
+        called = 'struct I { double height; };\nbool g(double estimate) {\n    return I::height(2.0) * 2.0 == estimate;\n}\n'
+        self.assertEqual(self.check(called), [3])
+
     def test_a_local_declaration_wins_over_other_files(self) -> None:
         text = 'struct S { double count; };\nbool f(int count) {\n    return count == 4;\n}\n'
         self.assertEqual(self.check(text), [])
+
+    NOISE = ''.join(f'struct Pixel{number} {{ std::uint32_t y; std::uint32_t level; std::uint32_t scale_; }};\n'
+                    f'std::uint32_t level = {number}U;\n' for number in range(6))
+
+    def test_a_name_resolves_per_file_not_by_tree_majority(self) -> None:
+        floating = ('struct Box { double y; };\ndouble level = 1.0;\ndouble other_level = 2.0;\n'
+                    'bool f(Box box, Box other) {\n    return box.y == other.y;\n}\n'
+                    'bool g() {\n    return level == other_level;\n}\n')
+        integral = ('struct Pixel { std::uint32_t y; };\nbool h(Pixel p, Pixel q) {\n    return p.y == q.y;\n}\n')
+        found = self.tree({'src/box.cpp': floating, 'src/pixel.cpp': integral,
+                           **{f'src/noise{number}.cpp': self.NOISE for number in range(4)}})
+        self.assertEqual(found['src/box.cpp'], [5, 8])
+        self.assertEqual(found['src/pixel.cpp'], [])
+
+    def test_a_member_resolves_from_its_class_header(self) -> None:
+        header = ('class Widget {\npublic:\n    bool matches(const Widget& other) const;\n'
+                  '    double scale() const noexcept;\nprivate:\n    double scale_{1.0};\n    std::uint32_t count_{};\n};\n')
+        body = ('bool Widget::matches(const Widget& other) const {\n'
+                '    if (count_ != other.count_) return false;\n'
+                '    return scale_ == other.scale_ && scale() == other.scale();\n}\n')
+        found = self.tree({'include/gui_forms/widget.hpp': header, 'src/widget.cpp': body,
+                           **{f'src/noise{number}.cpp': self.NOISE for number in range(4)}})
+        self.assertEqual(found['src/widget.cpp'], [3, 3])
+
+    def test_pointers_iterators_durations_and_enums_are_not_floating(self) -> None:
+        text = ('enum class Level { low, high };\n'
+                'bool f(const double* p, const double* end) {\n    return p == end;\n}\n'
+                'bool g(std::vector<double>::const_iterator it, std::vector<double>::const_iterator last) {\n'
+                '    return it != last;\n}\n'
+                'bool h(std::chrono::steady_clock::duration elapsed, std::chrono::duration<double> budget) {\n'
+                '    return elapsed == budget;\n}\n'
+                'bool k(Level level, Level wanted) {\n    return level == wanted;\n}\n'
+                'bool m(const double* p, const double* end) {\n    return *p == *end;\n}\n')
+        self.assertEqual(self.check(text), [15])
+
+    def test_arithmetic_is_not_a_pointer_declaration(self) -> None:
+        text = 'double f(double a, double b) {\n    const double c = a * b;\n    return c == b * 0.5;\n}\n'
+        self.assertEqual(self.check(text), [3])
+
+    def test_unrelated_declarations_elsewhere_do_not_change_a_file(self) -> None:
+        code = ('struct Box { double y; double height; };\nstruct Cell { std::uint32_t y; };\n'
+                'bool f(Box a, Box b, Cell c, Cell d, std::uint32_t height) {\n'
+                '    const bool row = a.y == b.y || c.y == d.y;\n    return row && a.height == b.height && height == 4U;\n}\n')
+        alone = self.tree({'src/code.cpp': code})['src/code.cpp']
+        floating = ''.join(f'double y{number};\ndouble y = {number}.5;\ndouble height = 1.0;\n' for number in range(8))
+        crowded = self.tree({'src/code.cpp': code, 'src/noise.cpp': self.NOISE, 'src/floating.cpp': floating})
+        self.assertEqual(alone, [4, 5])
+        self.assertEqual(crowded['src/code.cpp'], alone)
 
 
 class RecursionTests(unittest.TestCase):
