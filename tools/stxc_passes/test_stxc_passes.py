@@ -539,7 +539,7 @@ class FixFileTests(unittest.TestCase):
             ]
             (fixes / '2.yaml').write_text('\n'.join(mixed) + '\n', encoding='utf-8')
             kept: str = (fixes / '1.yaml').read_text(encoding='utf-8')
-            self.assertEqual(passes.drop_vendored_fixes(fixes, root), 2)
+            self.assertEqual(passes.drop_exempt_fixes(fixes, lambda path: passes.vendored(path, root)), 2)
             first: str = (fixes / '0.yaml').read_text(encoding='utf-8')
             self.assertNotIn('- FilePath:', first)
             self.assertIn('      Replacements:    []\n', first)
@@ -552,7 +552,7 @@ class FixFileTests(unittest.TestCase):
             self.assertIn("ReplacementText: 'c'\n    Level:", third)
             self.assertEqual(passes.normalise_fix_files(fixes), {own})
             # Idempotent.
-            self.assertEqual(passes.drop_vendored_fixes(fixes, root), 0)
+            self.assertEqual(passes.drop_exempt_fixes(fixes, lambda path: passes.vendored(path, root)), 0)
 
     def test_third_party_is_judged_below_the_root(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -585,6 +585,103 @@ class TidyCommandTests(unittest.TestCase):
             self.assertIsNone(re.search(filters[0], f'{tree.root}/src/third_party_notes/k.hpp'))
         finally:
             tree.close()
+
+
+# The fixture tree's headers, each reached by an #include from a unit the
+# fixers run on, and the alias header.
+EXEMPT_HEADER_FILES: dict[str, str] = {
+    'include/lib/types.hpp': '#pragma once\nnamespace lib {\nusing i32 = int;\n}\n',
+    'include/lib/require.hpp': '#pragma once\nnamespace lib::detail {\nvoid failed(int line) noexcept;\n}\n',
+    'src/host/signals.hpp': '#pragma once\nint blocked_count();\n',
+    'src/host_mac/shapes.mm': 'int shapes_count() { int count; count = 0; return count; }\n',
+    'src/core/plain.hpp': '#pragma once\ninline int plain() { int value; value = 0; return value; }\n',
+    'src/core/unit.cpp': '#include "plain.hpp"\n#include "../host/signals.hpp"\n#include "../host_mac/shapes.mm"\n',
+}
+
+
+class ExemptHeaderTests(unittest.TestCase):
+    """Every exemption holds for a header reached through an #include, not
+    only for the units: the alias header the integer rewrite once made name
+    itself (`using i32 = i32;`, rollup 2), the host zone and Objective-C."""
+
+    def setUp(self) -> None:
+        self.tree: Tree = Tree(EXEMPT_HEADER_FILES, FIXER_CONFIG_TEXT)
+        self.root: Path = self.tree.root
+
+    def tearDown(self) -> None:
+        self.tree.close()
+
+    def fix_files(self, targets: list[str]) -> Path:
+        fixes: Path = self.root / 'fixes'
+        fixes.mkdir()
+        index: int
+        target: str
+        for index, target in enumerate(targets):
+            (fixes / f'{index}.yaml').write_text(fix_file(f'{self.root}/src/core/unit.cpp', str(self.root / target),
+                                                          0, 'x'), encoding='utf-8')
+        return fixes
+
+    def test_alias_header_is_exempt_from_the_integer_rewrite_only(self) -> None:
+        integer: passes.Pass = self.tree.config.pass_named('integer-types')
+        initialised: passes.Pass = self.tree.config.pass_named('initialised')
+        self.assertTrue(self.tree.scope.exempt('include/lib/types.hpp', integer))
+        self.assertFalse(self.tree.scope.exempt('include/lib/require.hpp', integer))
+        self.assertFalse(self.tree.scope.exempt('include/lib/types.hpp', initialised))
+        self.assertNotIn('include/lib/types.hpp', self.tree.scope.files(integer))
+        self.assertEqual(passes.alias_header_files(self.tree.scope), ['include/lib/types.hpp'])
+
+    def test_alias_header_is_in_the_exclude_filter_and_the_scope_file(self) -> None:
+        integer: passes.Pass = self.tree.config.pass_named('integer-types')
+        filters: list[str] = passes.exempt_patterns(self.tree.scope, [integer.fixer()])
+        joined: str = '|'.join(filters)
+        self.assertIsNotNone(re.search(joined, f'{self.root}/include/lib/types.hpp'))
+        self.assertIsNone(re.search(joined, f'{self.root}/include/lib/require.hpp'))
+        # Not for a pass that does not rewrite integers.
+        initialised: passes.Pass = self.tree.config.pass_named('initialised')
+        self.assertIsNone(re.search('|'.join(passes.exempt_patterns(self.tree.scope, [initialised.fixer()])),
+                                    f'{self.root}/include/lib/types.hpp'))
+        with tempfile.TemporaryDirectory() as directory:
+            scope_file: Path = passes.write_paths_file(self.tree.scope, [integer.fixer()], Path(directory))
+            lines: list[str] = scope_file.read_text(encoding='utf-8').splitlines()
+        self.assertIn('exempt include/lib/types.hpp', lines)
+        self.assertIn('exempt src/host', lines)
+        self.assertNotIn('exempt include/lib/require.hpp', lines)
+
+    def test_fix_aimed_at_the_alias_header_is_dropped(self) -> None:
+        integer: passes.Pass = self.tree.config.pass_named('integer-types').fixer()
+        fixes: Path = self.fix_files(['include/lib/types.hpp', 'include/lib/require.hpp'])
+        kept: str = (fixes / '1.yaml').read_text(encoding='utf-8')
+        self.assertEqual(passes.drop_exempt_fixes(fixes, lambda path: not passes.fixable(self.tree.scope, integer,
+                                                                                          path)), 1)
+        self.assertNotIn('- FilePath:', (fixes / '0.yaml').read_text(encoding='utf-8'))
+        self.assertEqual((fixes / '1.yaml').read_text(encoding='utf-8'), kept)
+
+    def test_host_and_objc_files_reached_by_include_are_dropped(self) -> None:
+        # initialised: host is fix_exempt, objc exempt; the filters judge a
+        # header the way they judge a unit.
+        initialised: passes.Pass = self.tree.config.pass_named('initialised').fixer()
+        self.assertTrue(self.tree.scope.exempt('src/host/signals.hpp', initialised))
+        self.assertTrue(self.tree.scope.exempt('src/host_mac/shapes.mm', initialised))
+        joined: str = '|'.join(passes.exempt_patterns(self.tree.scope, [initialised]))
+        self.assertIsNotNone(re.search(joined, f'{self.root}/src/host/signals.hpp'))
+        self.assertIsNotNone(re.search(joined, f'{self.root}/src/host_mac/shapes.mm'))
+        self.assertIsNone(re.search(joined, f'{self.root}/src/core/plain.hpp'))
+        fixes: Path = self.fix_files(['src/host/signals.hpp', 'src/host_mac/shapes.mm', 'src/core/plain.hpp',
+                                      'src/core/../host/signals.hpp'])
+        kept: str = (fixes / '2.yaml').read_text(encoding='utf-8')
+        self.assertEqual(passes.drop_exempt_fixes(
+            fixes, lambda path: not passes.fixable(self.tree.scope, initialised, path)), 3)
+        self.assertEqual((fixes / '2.yaml').read_text(encoding='utf-8'), kept)
+        # The gate reads the host zone; only the fixer leaves it alone.
+        gated: passes.Pass = self.tree.config.pass_named('initialised')
+        self.assertTrue(passes.fixable(self.tree.scope, gated, str(self.root / 'src/host/signals.hpp')))
+        self.assertFalse(passes.fixable(self.tree.scope, gated, str(self.root / 'src/host_mac/shapes.mm')))
+
+    def test_files_outside_the_repository_or_vendored_are_not_fixable(self) -> None:
+        integer: passes.Pass = self.tree.config.pass_named('integer-types').fixer()
+        self.assertFalse(passes.fixable(self.tree.scope, integer, '/usr/include/stdio.h'))
+        self.assertFalse(passes.fixable(self.tree.scope, integer, str(self.root / 'src/third_party/k.hpp')))
+        self.assertTrue(passes.fixable(self.tree.scope, integer, str(self.root / 'src/core/plain.hpp')))
 
 
 class ResidueTests(unittest.TestCase):
@@ -927,6 +1024,41 @@ class FixtureTests(unittest.TestCase):
         # Idempotent: a second apply changes nothing.
         self.apply(chosen)
         self.assertEqual(self.snapshot(), after)
+
+    def test_rewrite_never_touches_a_spellings_definition(self) -> None:
+        # stxc_rewrite on its own, with a scope file that does not exempt the
+        # alias header: an alias named for a spelling (i32, in any
+        # namespace) keeps its definition; another alias is rewritten.
+        if self.tool is None:
+            self.skipTest('needs a built stxc_rewrite (STXC_REWRITE)')
+        unit: Path = self.tree.root / 'src' / 'aliases.cpp'
+        unit.write_text('#include "lib/types.hpp"\n\nnamespace other {\ntypedef unsigned int u32;\n}\n\n'
+                        'namespace lib {\nusing count = int;\n}\n', encoding='utf-8')
+        database: list[dict[str, object]] = json.loads((self.build / 'compile_commands.json').read_text())
+        database.append({'directory': str(self.build), 'file': str(unit),
+                         'arguments': self.compile_arguments('src/aliases.cpp') + ['-c', str(unit), '-o', 'a.o']})
+        (self.build / 'compile_commands.json').write_text(json.dumps(database, indent=1), encoding='utf-8')
+        scope_file: Path = self.build / 'scope.txt'
+        scope_file.write_text(f'root {self.tree.root}\nscope include\nscope src\n', encoding='utf-8')
+        fixes: Path = self.build / 'aliases.yaml'
+        saved: str | None = os.environ.get('STXC_REWRITE')
+        os.environ['STXC_REWRITE'] = str(self.tool)
+        try:
+            command: list[str] = passes.tool_command(self.tree.config, self.build, ['integer'], 'fix', scope_file,
+                                                     passes.tool_extra_arguments(database), fixes)
+        finally:
+            if saved is None:
+                os.environ.pop('STXC_REWRITE', None)
+            else:
+                os.environ['STXC_REWRITE'] = saved
+        completed: subprocess.CompletedProcess[str] = subprocess.run(command + [str(unit)], capture_output=True,
+                                                                     text=True)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        written: str = fixes.read_text(encoding='utf-8')
+        self.assertNotIn('types.hpp', written)
+        self.assertIn('aliases.cpp', written)
+        self.assertEqual(written.count('- FilePath:'), 1, written)
+        self.assertIn("ReplacementText: i32", written.replace("'", ''))
 
 
 if __name__ == '__main__':

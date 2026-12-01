@@ -24,7 +24,10 @@
 //   size type when every use in the body is an index, a size-typed argument
 //   or a comparison; a counter used otherwise (subtracted, stored, passed as
 //   an int) and every count-down loop are reported as smells and left as
-//   written.
+//   written. A typedef or alias declaration whose name is a spelling's own
+//   (i32, int32_t) is that spelling's definition and is never rewritten:
+//   `using i32 = int;` became `using i32 = i32;` when a unit reached the
+//   alias header through an include (rollup 2).
 //
 // Modes:
 //   check    print each finding: path:line:column: warning: message [stxc-rule]
@@ -325,6 +328,33 @@ public:
         return result;
     }
 
+    // An alias declaring one of the spellings' own names: its underlying
+    // type is the definition the spelling stands for, so the integer rule
+    // leaves every type written in it alone.
+    bool TraverseTypedefDecl(clang::TypedefDecl* declaration) {
+        const bool definition = settings_.integer && defines_spelling((*declaration).getName());
+        if (definition) {
+            ++spelling_definition_depth_;
+        }
+        const bool result = clang::RecursiveASTVisitor<Visitor>::TraverseTypedefDecl(declaration);
+        if (definition) {
+            --spelling_definition_depth_;
+        }
+        return result;
+    }
+
+    bool TraverseTypeAliasDecl(clang::TypeAliasDecl* declaration) {
+        const bool definition = settings_.integer && defines_spelling((*declaration).getName());
+        if (definition) {
+            ++spelling_definition_depth_;
+        }
+        const bool result = clang::RecursiveASTVisitor<Visitor>::TraverseTypeAliasDecl(declaration);
+        if (definition) {
+            --spelling_definition_depth_;
+        }
+        return result;
+    }
+
     bool VisitBinaryOperator(clang::BinaryOperator* expression) {
         if (settings_.comma && (*expression).getOpcode() == clang::BO_Comma) {
             report((*expression).getOperatorLoc(), "comma", "the comma operator");
@@ -466,7 +496,8 @@ public:
         if (name.empty() || start.isInvalid() || start.isMacroID() || !writable(start)) {
             return true;
         }
-        if (handled_.count(start.getRawEncoding()) != 0U || c_linkage_depth_ > 0 || in_skipped_range(start)) {
+        if (handled_.count(start.getRawEncoding()) != 0U || c_linkage_depth_ > 0 || spelling_definition_depth_ > 0
+            || in_skipped_range(start)) {
             return true;
         }
         rewrite_integer(type_location, name, "a basic integer type");
@@ -481,6 +512,7 @@ private:
     bool spellings_valid_ = false;
     int c_linkage_depth_ = 0;
     int alias_depth_ = 0;
+    int spelling_definition_depth_ = 0;
     std::set<clang::SourceLocation::UIntTy> handled_;
     std::vector<std::pair<clang::SourceLocation, clang::SourceLocation>> skipped_ranges_;
     std::map<clang::FileID, std::string> file_paths_;
@@ -824,6 +856,24 @@ private:
             }
         }
         return true;
+    }
+
+    // Whether `name` is a spelling's own name, its last component: i32 for
+    // "i32", int32_t for "std::int32_t".
+    [[nodiscard]] bool defines_spelling(llvm::StringRef name) const {
+        if (name.empty()) {
+            return false;
+        }
+        for (const std::pair<const std::string, std::string>& entry : settings_.spellings) {
+            const llvm::StringRef spelling(entry.second);
+            const std::size_t separator = spelling.rfind("::");
+            const llvm::StringRef last =
+                separator == llvm::StringRef::npos ? spelling : spelling.drop_front(separator + 2U);
+            if (last == name) {
+                return true;
+            }
+        }
+        return false;
     }
 
     // The spelling of `name` here: bare inside the alias namespace,
