@@ -40,6 +40,10 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tools/stxc_passes -p test_stxc_passes.py
           python3 -B tools/stxc_passes/stxc_passes.py check --text-only
+      # The std:: weak-spots S1 rules with their shrink-only allowance
+      # (tools/std_rules.toml).
+      - name: Check the standard-library rules
+        run: python3 -I tools/check_std_rules.py --config tools/std_rules.toml
       - name: Configure (compile_commands.json)
         run: cmake -S . -B .build/stxc -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
       - name: Clang passes
