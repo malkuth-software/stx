@@ -14,6 +14,7 @@ paths = ["stx_conv/include", "stx_conv/src", "stx_fontpack/include", "stx_fontpa
 exclude = ["*/tests/*", "tests/*", "*/test/*", "test/*", "*_test.cpp", "*_tests.cpp", "*/fuzz/*", "*/bench/*", "*/benchmarks/*", "*/tools/*", "tools/*", "incoming/*", "experiments/*", "third_party/*"]
 allowance = "tools/std_rules_allowance.txt"
 disable = ["regex", "rand", "strtok", "strerror", "broken-down-time", "clock", "setjmp", "qsort", "ato", "random-engines", "tmpnam", "system", "locale-change", "locale-text", "fenv", "execution-policy", "special-functions", "valarray", "unbounded-copy", "c-threads", "pthread", "wide-text"]
-# numeric-text: std::sto* and to_string of a floating value (integer
-# to_string stays allowed); the replacement is stxlib/numeric_text.hpp, and
+# numeric-text: std::sto*, and to_string of any value the type reader
+# (TypeIndex in tools/check_stxc_smells.py) does not read as an integer or
+# an enum: a floating value, or one whose type it cannot tell; the replacement is stxlib/numeric_text.hpp, and
 # each display site needs the format a person should see.
