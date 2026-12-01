@@ -8,7 +8,7 @@
 namespace stx_vorbis::detail {
 // Counts exact allocator requests, excluding the upstream allocator's bookkeeping.
 // No global allocator, shared scratch, or synchronization is introduced.
-class Memory final : public std::pmr::memory_resource {
+struct Memory final : public std::pmr::memory_resource {
 public:
     explicit Memory(const std::size_t limit, std::pmr::memory_resource* const upstream)
         : limit_(limit), upstream_(upstream == nullptr ? std::pmr::new_delete_resource() : upstream) {}
