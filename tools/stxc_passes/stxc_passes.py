@@ -109,6 +109,14 @@ class Pass:
     fix: bool
     fix_checks: tuple[str, ...]
     exempt: tuple[str, ...]
+    # Zones the gate reads but the fixer leaves alone: what a fix-it there
+    # would get wrong is written by hand, with the baseline's verdict until then.
+    fix_exempt: tuple[str, ...] = ()
+
+    def fixer(self) -> 'Pass':
+        """This pass as its fixer sees it: its exemptions with the fixer's own."""
+        return dataclasses.replace(self, exempt=self.exempt + tuple(zone for zone in self.fix_exempt
+                                                                    if zone not in self.exempt))
 
 
 @dataclasses.dataclass(frozen=True)
@@ -121,6 +129,9 @@ class Config:
     zones: dict[str, tuple[str, ...]]
     spelling: dict[str, str]
     alias_namespace: str
+    # The header that declares the alias spellings (STXlib's
+    # "stxlib/types.hpp"): a file the integer rewrite changes includes it.
+    alias_header: str
     tool_build: str
     passes: tuple[Pass, ...]
 
@@ -163,6 +174,9 @@ def load_config(path: Path) -> Config:
         raise PassError(f'{path}: [spelling] must map names to strings')
     spelling: dict[str, str] = dict(spelling_data)
     alias_namespace: str = spelling.pop('alias_namespace', '')
+    alias_header: str = spelling.pop('alias_header', '')
+    if alias_namespace and not alias_header:
+        raise PassError(f'{path}: [spelling] alias_namespace needs alias_header, the header declaring the aliases')
     passes: list[Pass] = []
     seen: set[str] = set()
     entries: object = data.get('pass', [])
@@ -183,7 +197,8 @@ def load_config(path: Path) -> Config:
         if not isinstance(options, dict):
             raise PassError(f'{path}: pass {identifier}: options must be a table')
         exempt: tuple[str, ...] = strings(entry.get('exempt'), f'pass {identifier} exempt')
-        for zone in exempt:
+        fix_exempt: tuple[str, ...] = strings(entry.get('fix_exempt'), f'pass {identifier} fix_exempt')
+        for zone in exempt + fix_exempt:
             if not zone.startswith(('/', '.')) and '/' not in zone and '*' not in zone and zone not in zones:
                 raise PassError(f'{path}: pass {identifier}: unknown zone {zone!r}')
         rules: tuple[str, ...] = strings(entry.get('rules'), f'pass {identifier} rules')
@@ -199,10 +214,10 @@ def load_config(path: Path) -> Config:
                            warnings=strings(entry.get('warnings'), f'pass {identifier} warnings'),
                            options=dict(options), fix=bool(entry.get('fix', False)),
                            fix_checks=strings(entry.get('fix_checks'), f'pass {identifier} fix_checks') or checks,
-                           exempt=exempt))
+                           exempt=exempt, fix_exempt=fix_exempt))
     return Config(path=path, root=(path.parent / str(data.get('root', '../..'))).resolve(),
                   scanned=strings(data.get('scanned'), 'scanned'), excluded=strings(data.get('excluded'), 'excluded'),
-                  zones=zones, spelling=spelling, alias_namespace=alias_namespace,
+                  zones=zones, spelling=spelling, alias_namespace=alias_namespace, alias_header=alias_header,
                   tool_build=str(data.get('tool_build', '.build/stxc-rewrite')), passes=tuple(passes))
 
 
@@ -1125,9 +1140,11 @@ def changed_selection(config: Config, scope: Scope, context: BuildContext, refer
 # Fixers
 
 
-def apply_fixes(config: Config, scope: Scope, chosen: Pass, context: BuildContext) -> int:
+def apply_fixes(config: Config, scope: Scope, gated: Pass, context: BuildContext) -> int:
     """Runs one pass's fixer over every unit and applies the fixes once each.
     Returns the number of fix files written."""
+    # The fixer leaves out the gate's exemptions and its own (fix_exempt).
+    chosen: Pass = gated.fixer()
     with tempfile.TemporaryDirectory(prefix='stxc-fixes-') as temporary:
         directory: Path = Path(temporary)
         converted_names: list[str] = []
@@ -1179,31 +1196,67 @@ def apply_fixes(config: Config, scope: Scope, chosen: Pass, context: BuildContex
             return 0
         if not context.apply_replacements:
             raise PassError('no clang-apply-replacements beside the build\'s compiler or on PATH')
+        changed: set[Path] = normalise_fix_files(directory)
         completed: subprocess.CompletedProcess[str] = subprocess.run(
             [context.apply_replacements, '--ignore-insert-conflict', str(directory)], capture_output=True, text=True)
         if completed.returncode != 0:
             raise PassError(f'clang-apply-replacements failed:\n{completed.stdout}{completed.stderr}')
         if chosen.kind == 'tool' and 'integer' in chosen.rules:
             add_integer_includes(config, scope, chosen)
+            add_alias_includes(config, scope, chosen, changed)
         if converted_names:
             residue: list[str] = forward_declaration_residue(config, scope, converted_names)
             if residue:
-                print(f'{chosen.identifier}: these `class` declarations name a converted class in a file no unit '
-                      f'of this build compiled (or a namesake): check each by hand')
+                print(f'{chosen.identifier}: these `class` declarations, in the namespace of a converted class, '
+                      f'name it in a file no unit of this build compiled, or a namesake: check each by hand '
+                      f'(the same class: make it `struct`; another class: leave it)')
                 print('  ' + '\n  '.join(residue))
         return len(written)
 
 
+# A namespace opening, a brace, or a `class Name` declaration (in blanked text).
+RESIDUE_EVENT: re.Pattern[str] = re.compile(
+    r'\b(?P<inline>inline\s+)?namespace\s+(?P<namespace>[\w:]*)\s*\{|(?P<open>\{)|(?P<close>\})'
+    r'|\bclass\s+(?P<class>\w+)(?=\s*(?:;|final\b|:|\{))')
+
+
+def namespaces_at(stack: list[tuple[tuple[str, ...], bool] | None]) -> set[str]:
+    """The qualified names the namespace stack may print as: with and without
+    its inline namespaces."""
+    full: list[str] = []
+    shown: list[str] = []
+    entry: tuple[tuple[str, ...], bool] | None
+    for entry in stack:
+        if entry is None:
+            continue
+        full.extend(entry[0])
+        if not entry[1]:
+            shown.extend(entry[0])
+    return {'::'.join(full), '::'.join(shown)}
+
+
+def may_name(namespaces: set[str], qualified: str) -> bool:
+    """Whether `class Name` written in one of `namespaces` may declare the
+    class `qualified`: its namespace is the one written in, or lies inside it
+    (a class nested in a class); the global namespace may name any."""
+    parent: str = qualified.rsplit('::', 1)[0] if '::' in qualified else ''
+    return any(current == '' or parent == current or parent.startswith(current + '::') for current in namespaces)
+
+
 def forward_declaration_residue(config: Config, scope: Scope, qualified_names: list[str]) -> list[str]:
-    """The `class Name;` and `friend class Name;` lines left after the class
-    to struct rewrite that name one of the converted classes' last
-    components: a declaration in a file this build did not compile (another
-    platform's host), or a namesake in another namespace."""
-    short_names: set[str] = {name.rsplit('::', 1)[-1] for name in qualified_names if name}
-    if not short_names:
+    """The `class Name` declarations left after the class to struct rewrite
+    that may name one of the converted classes: a declaration in a file this
+    build did not compile (another platform's host), or a namesake. A
+    declaration in a namespace no converted class of that name lives in (or
+    inside) names another class, so it is not listed (STXlib's
+    syntax::Document and xml::Document beside markdown::Document)."""
+    by_name: dict[str, list[str]] = collections.defaultdict(list)
+    name: str
+    for name in qualified_names:
+        if name:
+            by_name[name.rsplit('::', 1)[-1]].append(name)
+    if not by_name:
         return []
-    pattern: re.Pattern[str] = re.compile(r'\bclass\s+(' + '|'.join(sorted(map(re.escape, short_names))) +
-                                          r')\s*(;|final\b|:|\{)')
     found: list[str] = []
     directory: str
     for directory in config.scanned:
@@ -1216,9 +1269,24 @@ def forward_declaration_residue(config: Config, scope: Scope, qualified_names: l
             if candidate.suffix not in SOURCE_SUFFIXES or relative is None or not scope.scanned(relative):
                 continue
             text: str = blank_source(candidate.read_text(encoding='utf-8', errors='replace'))
+            stack: list[tuple[tuple[str, ...], bool] | None] = []
             match: re.Match[str]
-            for match in pattern.finditer(text):
-                found.append(f'{relative}:{text.count(chr(10), 0, match.start()) + 1}: class {match.group(1)}')
+            for match in RESIDUE_EVENT.finditer(text):
+                if match.group('namespace') is not None:
+                    names: tuple[str, ...] = tuple(part for part in match.group('namespace').split('::') if part) \
+                        or ('(anonymous namespace)',)
+                    stack.append((names, bool(match.group('inline'))))
+                elif match.group('open'):
+                    stack.append(None)
+                elif match.group('close'):
+                    if stack:
+                        stack.pop()
+                else:
+                    short: str = match.group('class')
+                    if short not in by_name or re.search(r'\benum\s*$', text[max(0, match.start() - 32):match.start()]):
+                        continue
+                    if any(may_name(namespaces_at(stack), qualified) for qualified in by_name[short]):
+                        found.append(f'{relative}:{text.count(chr(10), 0, match.start()) + 1}: class {short}')
     return found
 
 
@@ -1238,27 +1306,39 @@ def report_broken(results: list[tuple[Path, int, str]]) -> None:
 INCLUDE_LINE: re.Pattern[str] = re.compile(r'^[ \t]*#[ \t]*include[ \t]*([<"])([^>"]+)[>"]', re.MULTILINE)
 
 
-def ensure_include(text: str, header: str) -> str:
-    """`text` with `#include <header>` among its system includes, in order;
-    unchanged when it is there already (idempotent)."""
+def ensure_include(text: str, header: str, quoted: bool = False) -> str:
+    """`text` with `#include <header>` among its system includes (or, quoted,
+    `#include "header"` among its project includes, beside those of the same
+    directory), in order; unchanged when it is there already (idempotent)."""
     includes: list[re.Match[str]] = list(INCLUDE_LINE.finditer(text))
     if any(match.group(2) == header for match in includes):
         return text
-    system: list[re.Match[str]] = [match for match in includes if match.group(1) == '<'
-                                   and '/' not in match.group(2) and '.' not in match.group(2)]
-    line: str = f'#include <{header}>\n'
-    if system:
+    if quoted:
+        group: list[re.Match[str]] = [match for match in includes if match.group(1) == '"']
+        family: str = header.split('/', 1)[0] + '/' if '/' in header else ''
+        same: list[re.Match[str]] = [match for match in group if family and match.group(2).startswith(family)]
+        group = same or group
+        line: str = f'#include "{header}"\n'
+    else:
+        group = [match for match in includes if match.group(1) == '<'
+                 and '/' not in match.group(2) and '.' not in match.group(2)]
+        line = f'#include <{header}>\n'
+    if group:
         after: re.Match[str] | None = None
         match: re.Match[str]
-        for match in system:
+        for match in group:
             if match.group(2) < header:
                 after = match
         if after is None:
-            position: int = system[0].start()
+            position: int = group[0].start()
             return text[:position] + line + text[position:]
         end: int = text.find('\n', after.end())
         end = len(text) if end < 0 else end + 1
         return text[:end] + line + text[end:]
+    if includes and quoted:
+        # Project includes come before the system ones.
+        position = includes[0].start()
+        return text[:position] + line + '\n' + text[position:]
     if includes:
         end = text.find('\n', includes[-1].end())
         end = len(text) if end < 0 else end + 1
@@ -1290,6 +1370,84 @@ def add_integer_includes(config: Config, scope: Scope, chosen: Pass) -> list[str
         if updated != text:
             path.write_text(updated, encoding='utf-8')
             changed.append(relative)
+    return changed
+
+
+def add_alias_includes(config: Config, scope: Scope, chosen: Pass, changed: set[Path]) -> list[str]:
+    """After the integer rewrite with alias spellings (STXlib's i32, usize):
+    each file the rewrite changed that names an alias includes the header
+    declaring them (alias_header) itself, so the alias is declared wherever
+    the file is included; a header the aliases reached only through what
+    one unit included before it broke every other unit (require.hpp's i32,
+    rollup 2). .inc fragments are left to the file that includes them.
+    Returns the files changed."""
+    if not config.alias_namespace or not config.alias_header:
+        return []
+    aliases: list[str] = sorted({spelling for spelling in config.spelling.values() if re.fullmatch(r'\w+', spelling)})
+    if not aliases:
+        return []
+    named: re.Pattern[str] = re.compile(r'\b(?:' + '|'.join(map(re.escape, aliases)) + r')\b')
+    updated_files: list[str] = []
+    path: Path
+    for path in sorted(changed):
+        relative: str | None = scope.relative(path)
+        if relative is None or not scope.in_scope(relative, chosen) or relative.endswith(('.inc', '.c', '.h')):
+            continue
+        if relative == config.alias_header or relative.endswith('/' + config.alias_header):
+            continue
+        text: str = path.read_text(encoding='utf-8')
+        if not named.search(blank_source(text)):
+            continue
+        updated: str = ensure_include(text, config.alias_header, quoted=True)
+        if updated != text:
+            path.write_text(updated, encoding='utf-8')
+            updated_files.append(relative)
+    return updated_files
+
+
+# A path in a fix file: a replacement's (`- FilePath:`), a diagnostic's or the unit's.
+FIX_FILE_PATH: re.Pattern[str] = re.compile(
+    r'^(?P<lead>[ \t]*(?P<item>-[ \t]+)?(?:FilePath|MainSourceFile):[ \t]*)(?P<value>\S.*?)[ \t]*$', re.MULTILINE)
+
+
+def yaml_scalar(value: str) -> str:
+    """The text of a YAML scalar as LLVM's YAML writer prints a path: plain,
+    single-quoted ('' for ') or double-quoted (backslash escapes)."""
+    if len(value) >= 2 and value[0] == "'" and value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
+        return re.sub(r'\\(.)', lambda escaped: escaped.group(1), value[1:-1])
+    return value
+
+
+def normalise_fix_files(directory: Path) -> set[Path]:
+    """Spells every absolute path in the fix files as its real path, and
+    returns the files the fixes change.
+
+    clang-tidy names a header by the spelling of the #include that reached
+    it (`lifecycle/../accelerator/x.hpp` from one unit, `accelerator/x.hpp`
+    from another), and clang-apply-replacements merges the same fix from
+    several units only when the spellings agree; two spellings applied it
+    twice: `connected_ && window_` became `((window_ != nullptr) != nullptr)`
+    (accelerator_attachment.hpp, rollup 2). stxc_rewrite already writes real
+    paths."""
+    changed: set[Path] = set()
+
+    def respell(match: re.Match[str]) -> str:
+        raw: str = yaml_scalar(match.group('value'))
+        if not os.path.isabs(raw):
+            return match.group(0)
+        real: str = os.path.realpath(raw)
+        if match.group('item'):
+            changed.add(Path(real))
+        return match.group('lead') + "'" + real.replace("'", "''") + "'"
+
+    fix_file: Path
+    for fix_file in sorted(directory.glob('*.yaml')):
+        text: str = fix_file.read_text(encoding='utf-8')
+        updated: str = FIX_FILE_PATH.sub(respell, text)
+        if updated != text:
+            fix_file.write_text(updated, encoding='utf-8')
     return changed
 
 
@@ -1372,10 +1530,23 @@ def command_apply(config: Config, arguments: argparse.Namespace) -> int:
         return 0
     context: BuildContext = BuildContext.open(arguments.build, arguments.jobs)
     scope: Scope = Scope(config)
+    changed_by: list[str] = []
     chosen: Pass
     for chosen in chosen_passes:
-        written: int = apply_fixes(config, scope, chosen, context)
-        print(f'{chosen.identifier}: {written} unit(s) had fixes')
+        try:
+            written: int = apply_fixes(config, scope, chosen, context)
+        except PassError as error:
+            if changed_by:
+                # A unit that parsed before this run and not now was broken
+                # by a pass of this run: name them, so the cause is not
+                # sought in the build's flags.
+                raise PassError(f'{chosen.identifier}: {error}\n(this run already applied '
+                                f'{", ".join(changed_by)}; a unit those fixes broke fails here)') from error
+            raise
+        # Flushed: a later error goes to stderr, and the log keeps the order.
+        print(f'{chosen.identifier}: {written} unit(s) had fixes', flush=True)
+        if written:
+            changed_by.append(chosen.identifier)
         if arguments.commit:
             commit_pass(config, chosen)
     return 0

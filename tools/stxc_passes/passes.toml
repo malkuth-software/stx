@@ -25,11 +25,19 @@ excluded = ["third_party", "stx_vorbis/third_party", "stx_skia/skia", "tools/stx
 tool_build = ".build/stxc-rewrite"
 
 [zones]
-# The host surface: stb_vorbis's C interface, which speaks C's types.
+# The host surface: stb_vorbis's C interface, which speaks C's types. stx
+# has no other platform code (no operating-system or framework header in
+# the scanned sources at rollup 2); platform code added later joins here.
 host = ["stx_vorbis/src/c_adapter.cpp", "stx_vorbis/include/stx_vorbis/stb_compatible.h"]
 # Generated files (those whose first lines say so, as heading_table.inc).
 generated = []
 c_language = ["*.h", "*.c", "*.m"]
+# Objective-C and Objective-C++: clang-tidy's fix-its do not model them
+# (init-variables takes a fast-enumeration variable for an uninitialised
+# one; implicit-bool reads BOOL differently by target; README, "Scope and
+# exemptions"). stx has no such file at rollup 2; the zone keeps one out of
+# those fixers if it comes.
+objc = ["*.mm", "*.m"]
 
 # D2: std's fixed-width names (stx's public headers already use them).
 [spelling]
@@ -106,7 +114,10 @@ kind = "tidy"
 checks = ["cppcoreguidelines-init-variables"]
 fix = true
 what = "every variable is initialised where it is declared"
-exempt = ["generated"]
+exempt = ["generated", "objc"]
+# The gate reads the host surface; the fixer leaves it to hand fixes: the
+# value a fix-it writes follows the platform type on the target it ran on.
+fix_exempt = ["host"]
 # NAN, the floating-point zero it writes, from <cmath> (not <math.h>).
 [pass.options]
 "cppcoreguidelines-init-variables.MathHeader" = "<cmath>"
@@ -118,7 +129,7 @@ kind = "tidy"
 checks = ["readability-implicit-bool-conversion"]
 fix = true
 what = "no implicit conversion to or from bool (ledger M2)"
-exempt = ["host", "generated", "c_language"]
+exempt = ["host", "generated", "c_language", "objc"]
 [pass.options]
 "readability-implicit-bool-conversion.AllowIntegerConditions" = false
 "readability-implicit-bool-conversion.AllowPointerConditions" = false

@@ -44,6 +44,18 @@ passes run `rewrite/stxc_rewrite`, a Clang 22 LibTooling program
 
 A fixer writes clang-apply-replacements YAML per unit and the fixes are
 applied once each, so a header included by many units is edited once.
+Before they are applied, every path in the YAML is respelled as its real
+path: clang-tidy names a header as the `#include` that reached it spelled
+it (`lifecycle/../accelerator/x.hpp` and `accelerator/x.hpp`), and
+clang-apply-replacements merges one fix from several units only when the
+spellings agree. The first sweep (rollup 2) applied an implicit-bool fix
+twice that way: `connected_ && window_` became
+`connected_ && ((window_ != nullptr) != nullptr)`, which broke the three
+units including it, and the next pass reported them as not parsing.
+
+A pass's `fix_exempt` zones are read by its gate but left alone by its
+fixer: the sites there need a hand fix, and carry the baseline's verdict
+until they have one.
 
 ### What the rewrites keep
 
@@ -69,7 +81,19 @@ applied once each, so a header included by many units is edited once.
   loops, other steps and counters that are subtracted, stored or passed as
   an `int` are smells, left as written. `main`, `extern "C"`, macro text,
   C headers (`*.h`) and the host surface are left alone. Afterwards each
-  changed file includes `<cstdint>` or `<cstddef>` itself.
+  changed file includes `<cstdint>` or `<cstddef>` itself; with alias
+  spellings, each file the rewrite changed that names an alias includes the
+  header declaring them (`[spelling] alias_header`, STXlib's
+  `"stxlib/types.hpp"`), beside the includes of its directory. A header
+  that saw the alias only through what one unit included before it broke
+  every other unit (rollup 2: `require.hpp`'s `i32`, and through
+  `STXLIB_REQUIRE` every `View` constructor: about forty units).
+- **public-data-struct** residue: the `class Name` declarations `apply`
+  lists are in a namespace where a converted class of that name lives (or
+  inside it): a declaration of the converted class in a file no unit
+  compiled (make it `struct`: MSVC mangles the keyword), or a namesake
+  (leave it). A `class Name` in another namespace is another class and is
+  not listed.
 
 ### Scope and exemptions
 
@@ -85,6 +109,21 @@ code, and the development programs written against LLVM's API). Zones:
   proof) and C2 (the checked-lane proof) cover; exempt from
   `one-declarator` and `initialised` as D1 says.
 - `c_language`: C headers and sources (`*.h`, `*.c`).
+- `objc`: Objective-C and Objective-C++ (`*.mm`, `*.m`), exempt from
+  `initialised` and `implicit-bool`. These passes run clang-tidy's own
+  checks, which do not model Objective-C: init-variables takes a fast
+  enumeration variable (`for (NSURL* url in urls)`, assigned by the loop)
+  for an uninitialised one and inserts ` = nullptr` before the next `,` or
+  `;`, inside the loop's first statement (rollup 2: assignments to message
+  sends, readonly properties, a `const` variable and `continue`, in six
+  `.mm` files); implicit-bool reads `BOOL` as `bool` on arm64 and as
+  `signed char` on x86-64, so its fixes differ by target. Every such file
+  is platform host code.
+- `initialised` lists `host` under `fix_exempt`: a fix-it there writes the
+  value of the platform type on the target it ran on (`pthread_t` is a
+  pointer on macOS and an integer on glibc, `sigset_t` an integer on macOS
+  and a struct on glibc), so the `= NULL` and `= 0` written on the M4
+  broke Linux.
 
 ## Baselines
 
@@ -132,3 +171,9 @@ must change nothing. Then the full build and test suite.
 
 Exit status of every command: 0 clean, 1 findings or stale entries, 2 the
 passes could not run (no build, no clang-tidy, a unit that did not parse).
+When a unit stops parsing during `apply`, the error names the passes the
+run had already applied: an earlier fix broke it, not the build's flags.
+
+The tests' `FixtureTests` run the fixers on a small tree holding each shape
+the first sweep broke and compile the result (LLVM 22 needed; set
+`STXC_FIXTURES=0` on a machine that must not run a compiler).

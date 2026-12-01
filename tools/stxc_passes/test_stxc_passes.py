@@ -3,15 +3,27 @@
 
     python3 -B -m unittest discover -s tools/stxc_passes -p test_stxc_passes.py
 
-The tidy and tool passes need a build and LLVM; these tests cover what runs
-without one: the text rules, the baselines, the scope and zones, the
-parsing of clang-tidy's and stxc_rewrite's findings, the include step of
-the integer rewrite, and that the repository's own configuration loads and
-its text passes are clean.
+The tidy and tool passes need a build and LLVM; most of these tests cover
+what runs without one: the text rules, the baselines, the scope and zones,
+the parsing of clang-tidy's and stxc_rewrite's findings, the fix files'
+paths, the include steps of the integer rewrite, the class residue, and
+that the repository's own configuration loads and its text passes are
+clean. FixtureTests run the fixers on a small tree holding each shape the
+first sweep broke (rollup 2) and compile the result; they need LLVM 22
+(STXC_LLVM_BIN, or Homebrew's or Debian's llvm-22) and, for the integer
+rewrite, a built stxc_rewrite (STXC_REWRITE, or `build-tool`'s), and are
+skipped without them or under STXC_FIXTURES=0.
 """
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import os
 from pathlib import Path
+import platform
+import shutil
+import subprocess
 import sys
 import tempfile
 import textwrap
@@ -79,14 +91,70 @@ CONFIG_TEXT: str = textwrap.dedent('''\
     ''')
 
 
+# The fixers' configuration for the alias spellings (STXlib's shape), with
+# the zones the rollup-2 failures need.
+FIXER_CONFIG_TEXT: str = textwrap.dedent('''\
+    format = 1
+    root = ".."
+    scanned = ["include", "src"]
+    excluded = []
+
+    [zones]
+    host = ["src/host"]
+    generated = ["src/generated"]
+    c_language = ["*.h", "*.c", "*.m"]
+    objc = ["*.mm", "*.m"]
+
+    [spelling]
+    "int" = "i32"
+    "unsigned int" = "u32"
+    "size" = "usize"
+    alias_namespace = "lib"
+    alias_header = "lib/types.hpp"
+
+    [[pass]]
+    id = "initialised"
+    item = "D1"
+    kind = "tidy"
+    checks = ["cppcoreguidelines-init-variables"]
+    fix = true
+    what = "initialised"
+    exempt = ["generated", "objc"]
+    fix_exempt = ["host"]
+    [pass.options]
+    "cppcoreguidelines-init-variables.MathHeader" = "<cmath>"
+
+    [[pass]]
+    id = "implicit-bool"
+    item = "D1"
+    kind = "tidy"
+    checks = ["readability-implicit-bool-conversion"]
+    fix = true
+    what = "no implicit bool"
+    exempt = ["host", "generated", "c_language", "objc"]
+    [pass.options]
+    "readability-implicit-bool-conversion.AllowIntegerConditions" = false
+    "readability-implicit-bool-conversion.AllowPointerConditions" = false
+
+    [[pass]]
+    id = "integer-types"
+    item = "D2"
+    kind = "tool"
+    rules = ["integer"]
+    fix = true
+    what = "fixed width"
+    exempt = ["host", "generated", "c_language"]
+    ''')
+
+
 class Tree:
     """A repository in a temporary directory, with its configuration in tools/."""
 
-    def __init__(self, files: dict[str, str]) -> None:
+    def __init__(self, files: dict[str, str], config_text: str = CONFIG_TEXT) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
         self.root: Path = Path(self.directory.name).resolve()
         (self.root / 'tools').mkdir()
-        (self.root / 'tools' / 'passes.toml').write_text(CONFIG_TEXT, encoding='utf-8')
+        (self.root / 'tools' / 'passes.toml').write_text(config_text, encoding='utf-8')
         relative: str
         text: str
         for relative, text in files.items():
@@ -207,6 +275,26 @@ class ScopeTests(unittest.TestCase):
         finally:
             tree.close()
 
+    def test_fix_exempt_zones_are_gated_but_not_fixed(self) -> None:
+        tree: Tree = Tree({'src/plain.cpp': 'int a;\n', 'src/host/signals.cpp': 'int b;\n',
+                           'src/host_mac/view.mm': 'int c;\n'}, FIXER_CONFIG_TEXT)
+        try:
+            initialised: passes.Pass = tree.config.pass_named('initialised')
+            self.assertEqual(initialised.fix_exempt, ('host',))
+            self.assertEqual(tree.scope.files(initialised), ['src/host/signals.cpp', 'src/plain.cpp'])
+            self.assertEqual(tree.scope.files(initialised.fixer()), ['src/plain.cpp'])
+            implicit: passes.Pass = tree.config.pass_named('implicit-bool')
+            self.assertEqual(tree.scope.files(implicit.fixer()), ['src/plain.cpp'])
+        finally:
+            tree.close()
+
+    def test_alias_namespace_needs_its_header(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            path: Path = Path(directory) / 'passes.toml'
+            path.write_text(FIXER_CONFIG_TEXT.replace('alias_header = "lib/types.hpp"\n', ''), encoding='utf-8')
+            with self.assertRaises(passes.PassError):
+                passes.load_config(path)
+
     def test_unknown_zone_is_refused(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             path: Path = Path(directory) / 'passes.toml'
@@ -304,6 +392,131 @@ class IncludeTests(unittest.TestCase):
                          '#pragma once\n\n#include <cstdint>\nint x;\n')
 
 
+    def test_quoted_include_joins_its_directory_or_follows_pragma_once(self) -> None:
+        header: str = '#pragma once\n\n// Preconditions.\n\nnamespace lib::detail {\nvoid f(i32 line);\n}\n'
+        once: str = passes.ensure_include(header, 'lib/types.hpp', quoted=True)
+        self.assertEqual(once, '#pragma once\n\n#include "lib/types.hpp"\n\n// Preconditions.\n\n'
+                               'namespace lib::detail {\nvoid f(i32 line);\n}\n')
+        self.assertEqual(passes.ensure_include(once, 'lib/types.hpp', quoted=True), once)
+        grouped: str = '#include "other/a.hpp"\n#include "lib/require.hpp"\n#include "lib/view.hpp"\n\n#include <new>\n'
+        self.assertEqual(passes.ensure_include(grouped, 'lib/types.hpp', quoted=True),
+                         '#include "other/a.hpp"\n#include "lib/require.hpp"\n#include "lib/types.hpp"\n'
+                         '#include "lib/view.hpp"\n\n#include <new>\n')
+        self.assertEqual(passes.ensure_include('#include <new>\nint x;\n', 'lib/types.hpp', quoted=True),
+                         '#include "lib/types.hpp"\n\n#include <new>\nint x;\n')
+
+
+class AliasIncludeTests(unittest.TestCase):
+    def test_changed_files_naming_an_alias_include_its_header(self) -> None:
+        tree: Tree = Tree({
+            'include/lib/types.hpp': '#pragma once\nnamespace lib {\nusing i32 = int;\n}\n',
+            # The rewrite wrote i32 where only another unit's includes declared it (require.hpp, rollup 2).
+            'include/lib/require.hpp': '#pragma once\n\nnamespace lib::detail {\n'
+                                       'void failed(const char* file, i32 line) noexcept;\n}\n',
+            'src/count.cpp': '#include "lib/require.hpp"\n\nnamespace lib {\nusize count();\n}\n',
+            'src/fragment.inc': 'i32 table[2];\n',
+            'src/untouched.cpp': 'namespace lib {\ni32 value();\n}\n',
+            'src/host/h.cpp': 'namespace lib {\ni32 host();\n}\n',
+            'src/words.cpp': '// i32 in a comment\nint words();\n',
+        }, FIXER_CONFIG_TEXT)
+        try:
+            integer: passes.Pass = tree.config.pass_named('integer-types')
+            changed: set[Path] = {tree.root / name for name in ('include/lib/types.hpp', 'include/lib/require.hpp',
+                                                                 'src/count.cpp', 'src/fragment.inc', 'src/host/h.cpp',
+                                                                 'src/words.cpp')}
+            updated: list[str] = passes.add_alias_includes(tree.config, tree.scope, integer, changed)
+            self.assertEqual(updated, ['include/lib/require.hpp', 'src/count.cpp'])
+            self.assertIn('#include "lib/types.hpp"\n', (tree.root / 'include/lib/require.hpp').read_text())
+            self.assertEqual((tree.root / 'src/count.cpp').read_text(),
+                             '#include "lib/require.hpp"\n#include "lib/types.hpp"\n\nnamespace lib {\nusize count();\n}\n')
+            self.assertNotIn('#include', (tree.root / 'src/untouched.cpp').read_text())
+            # Idempotent: a second run changes nothing.
+            self.assertEqual(passes.add_alias_includes(tree.config, tree.scope, integer, changed), [])
+        finally:
+            tree.close()
+
+
+def fix_file(main: str, path: str, offset: int, text: str, quote: str = "'") -> str:
+    """A clang-tidy export-fixes file holding one insertion."""
+    lines: list[str] = [
+        '---',
+        f'MainSourceFile:  {quote}{main}{quote}',
+        'Diagnostics:',
+        '  - DiagnosticName:  readability-implicit-bool-conversion',
+        '    DiagnosticMessage:',
+        "      Message:         'implicit conversion ''Window *'' -> ''bool'''",
+        f'      FilePath:        {quote}{path}{quote}',
+        f'      FileOffset:      {offset}',
+        '      Replacements:',
+        f'        - FilePath:        {quote}{path}{quote}',
+        f'          Offset:          {offset}',
+        '          Length:          0',
+        f"          ReplacementText: '{text}'",
+        '    Level:           Warning',
+        "    BuildDirectory:  '/build'",
+        '...',
+    ]
+    return '\n'.join(lines) + '\n'
+
+
+class FixFileTests(unittest.TestCase):
+    def test_two_spellings_of_one_header_become_one(self) -> None:
+        # accelerator_attachment.hpp, rollup 2: reached as accelerator/x.hpp
+        # and as lifecycle/../accelerator/x.hpp, its fix was applied twice.
+        with tempfile.TemporaryDirectory() as directory:
+            root: Path = Path(directory).resolve()
+            header: Path = root / 'src' / 'accelerator' / 'attachment.hpp'
+            header.parent.mkdir(parents=True)
+            (root / 'src' / 'lifecycle').mkdir()
+            header.write_text('if (connected_ && window_) {}\n', encoding='utf-8')
+            fixes: Path = root / 'fixes'
+            fixes.mkdir()
+            (fixes / '0.yaml').write_text(fix_file(f'{root}/src/accelerator/token.cpp', str(header), 24,
+                                                   ' != nullptr'), encoding='utf-8')
+            (fixes / '1.yaml').write_text(fix_file(f'{root}/src/lifecycle/lifecycle.cpp',
+                                                   f'{root}/src/lifecycle/../accelerator/attachment.hpp', 24,
+                                                   ' != nullptr', quote=''), encoding='utf-8')
+            changed: set[Path] = passes.normalise_fix_files(fixes)
+            self.assertEqual(changed, {header})
+            first: str = (fixes / '0.yaml').read_text(encoding='utf-8')
+            second: str = (fixes / '1.yaml').read_text(encoding='utf-8')
+            replacement: str = f"- FilePath:        '{header}'"
+            self.assertIn(replacement, first)
+            self.assertIn(replacement, second)
+            self.assertNotIn('/../', second)
+            self.assertIn("Message:         'implicit conversion ''Window *'' -> ''bool'''", second)
+            # Idempotent.
+            self.assertEqual(passes.normalise_fix_files(fixes), {header})
+            self.assertEqual((fixes / '1.yaml').read_text(encoding='utf-8'), second)
+
+    def test_yaml_scalars(self) -> None:
+        self.assertEqual(passes.yaml_scalar("'/a/it''s.hpp'"), "/a/it's.hpp")
+        self.assertEqual(passes.yaml_scalar('"/a/b\\\\c.hpp"'), '/a/b\\c.hpp')
+        self.assertEqual(passes.yaml_scalar('/a/b.hpp'), '/a/b.hpp')
+
+
+class ResidueTests(unittest.TestCase):
+    def test_namesakes_in_other_namespaces_are_not_listed(self) -> None:
+        tree: Tree = Tree({
+            'include/markdown.hpp': 'namespace lib::markdown {\nstruct Document final {\npublic:\n    int a;\n};\n}\n',
+            # STXlib's syntax::Document and xml::Document: other classes.
+            'include/syntax.hpp': 'namespace lib::syntax {\nnamespace detail {\nstruct State;\n}\n'
+                                  'class Document final {\n    int b;\n};\n} // namespace lib::syntax\n',
+            'include/kinds.hpp': 'namespace lib::markdown {\nenum class Document { one };\n}\n',
+            # A declaration of the converted class in a file no unit compiled.
+            'src/host/other.cpp': 'namespace lib {\nnamespace markdown {\nclass Document;\n}\n}\n',
+            'src/friend.cpp': 'namespace lib::markdown {\nclass Reader {\n    friend class Document;\n};\n}\n',
+            'src/global.cpp': 'class Document;\n',
+        })
+        try:
+            residue: list[str] = passes.forward_declaration_residue(tree.config, tree.scope,
+                                                                    ['lib::markdown::Document'])
+            self.assertEqual(residue, ['src/friend.cpp:3: class Document', 'src/global.cpp:1: class Document',
+                                       'src/host/other.cpp:3: class Document'])
+        finally:
+            tree.close()
+
+
 class RepositoryTests(unittest.TestCase):
     def test_configuration_loads_and_every_pass_has_a_baseline(self) -> None:
         config: passes.Config = passes.load_config(passes.DEFAULT_CONFIG)
@@ -312,6 +525,16 @@ class RepositoryTests(unittest.TestCase):
         for chosen in config.passes:
             self.assertTrue(config.baseline_path(chosen.identifier).is_file(), chosen.identifier)
             passes.read_baseline(config.baseline_path(chosen.identifier))
+
+    def test_objective_c_is_left_to_hand_fixes(self) -> None:
+        # clang-tidy's init-variables and implicit-bool fix-its broke every
+        # Objective-C++ unit they touched (rollup 2); see passes.toml, zone objc.
+        config: passes.Config = passes.load_config(passes.DEFAULT_CONFIG)
+        scope: passes.Scope = passes.Scope(config)
+        source: str = config.scanned[0] + '/objc_probe.mm'
+        for chosen in config.passes:
+            if chosen.identifier in ('initialised', 'implicit-bool'):
+                self.assertTrue(scope.exempt(source, chosen.fixer()), chosen.identifier)
 
     def test_text_passes_are_clean(self) -> None:
         config: passes.Config = passes.load_config(passes.DEFAULT_CONFIG)
@@ -324,6 +547,272 @@ class RepositoryTests(unittest.TestCase):
             self.assertFalse(verdict.pending, chosen.identifier)
             self.assertEqual([(f.path, f.line) for f in verdict.new], [], chosen.identifier)
             self.assertEqual(verdict.stale, [], chosen.identifier)
+
+
+def llvm_bin() -> Path | None:
+    """The directory of LLVM 22's clang++, clang-tidy and clang-apply-replacements, or None
+    (always None under STXC_FIXTURES=0, on a machine that must not run a compiler)."""
+    if os.environ.get('STXC_FIXTURES', '') == '0':
+        return None
+    candidates: list[str] = [os.environ.get('STXC_LLVM_BIN', ''), '/opt/homebrew/opt/llvm@22/bin',
+                             '/usr/lib/llvm-22/bin']
+    candidate: str
+    for candidate in candidates:
+        if candidate and all((Path(candidate) / name).is_file()
+                             for name in ('clang++', 'clang', 'clang-tidy', 'clang-apply-replacements')):
+            return Path(candidate)
+    return None
+
+
+def rewrite_tool() -> Path | None:
+    """A built stxc_rewrite, or None."""
+    override: str = os.environ.get('STXC_REWRITE', '')
+    if override:
+        return Path(override) if Path(override).is_file() else None
+    try:
+        built: Path = passes.tool_path(passes.load_config(passes.DEFAULT_CONFIG))
+    except passes.PassError:
+        return None
+    return built if built.is_file() else None
+
+
+def sdk_path() -> str:
+    """macOS's SDK, or ''."""
+    if platform.system() != 'Darwin' or not shutil.which('xcrun'):
+        return ''
+    completed: subprocess.CompletedProcess[str] = subprocess.run(['xcrun', '--show-sdk-path'], capture_output=True,
+                                                                 text=True)
+    return completed.stdout.strip() if completed.returncode == 0 else ''
+
+
+# The shapes the rollup-2 sweep broke, one file each. Every unit must still
+# compile after `apply`, and a second `apply` must change nothing.
+FIXTURE_FILES: dict[str, str] = {
+    'include/lib/types.hpp': '''\
+        #pragma once
+
+        namespace lib {
+        using i32 = int;
+        using u32 = unsigned int;
+        using usize = __SIZE_TYPE__;
+        } // namespace lib
+        ''',
+    # integer-types: the alias is declared only where a unit included
+    # types.hpp first (include/stxlib/require.hpp:18, rollup 2).
+    'include/lib/require.hpp': '''\
+        #pragma once
+
+        // Preconditions.
+
+        namespace lib::detail {
+
+        [[noreturn]] void requirement_failed(const char* message, const char* file, int line) noexcept;
+
+        } // namespace lib::detail
+        ''',
+    'src/require.cpp': '''\
+        #include "lib/require.hpp"
+
+        #include <cstdlib>
+
+        namespace lib::detail {
+
+        void requirement_failed(const char* const message, const char* const file, const int line) noexcept {
+            static_cast<void>(message);
+            static_cast<void>(file);
+            static_cast<void>(line);
+            std::abort();
+        }
+
+        } // namespace lib::detail
+        ''',
+    # implicit-bool: reached by two spellings of its path, the header got
+    # each fix twice (accelerator_attachment.hpp:18, rollup 2); and a
+    # conversion inside a unary minus, where precedence matters.
+    'src/core/accelerator/attachment.hpp': '''\
+        #pragma once
+
+        struct Window final {
+            bool open{true};
+        };
+
+        inline void close_window(Window& window) noexcept { window.open = false; }
+
+        struct Attachment final {
+            Window* window_{};
+            bool connected_{true};
+
+            void disconnect() noexcept {
+                if (connected_ && window_) close_window(*window_);
+            }
+
+            [[nodiscard]] static unsigned flip(const int m) noexcept { return static_cast<unsigned>(-(m > 1)) & 1U; }
+        };
+        ''',
+    'src/core/accelerator/token.cpp': '''\
+        #include "attachment.hpp"
+
+        void disconnect_token(Attachment& attachment) noexcept { attachment.disconnect(); }
+        ''',
+    'src/core/lifecycle/lifecycle.cpp': '''\
+        #include "../accelerator/attachment.hpp"
+
+        void disconnect_lifecycle(Attachment& attachment) noexcept { attachment.disconnect(); }
+        ''',
+    # initialised: the host's platform types, a pointer or an integer or a
+    # struct by target (pthread_t, sigset_t; rollup 2 wrote `= NULL`, `= 0`).
+    'src/host/signals.cpp': '''\
+        #include <csignal>
+        #include <pthread.h>
+
+        int blocked_count() {
+            sigset_t mask;
+            sigemptyset(&mask);
+            pthread_t thread;
+            static_cast<void>(&thread);
+            return sigismember(&mask, SIGINT);
+        }
+        ''',
+}
+
+# Objective-C++ (macOS only): fast enumeration followed by a property
+# assignment, a readonly property, a message send and `continue`, where
+# init-variables wrote ` = nullptr` (rollup 2: application_menu.mm,
+# macos_application_run.mm, macos_window_delegates.mm,
+# appkit_host_services.mm, macos_view_accessibility.mm, macos_view_input.mm);
+# and an object pointer as a condition, for implicit-bool.
+OBJC_FIXTURE: str = '''\
+    #import <Foundation/Foundation.h>
+
+    #include <algorithm>
+
+    @interface FixtureHolder : NSObject
+    @property(nonatomic, strong) id target;
+    @property(nonatomic, readonly) double height;
+    @end
+
+    @implementation FixtureHolder
+    - (double)height {
+        return 2.0;
+    }
+    @end
+
+    double fixture_tallest(NSArray<FixtureHolder*>* holders, FixtureHolder* sink) {
+        double top = 0.0;
+        for (FixtureHolder* holder in holders) {
+            top = std::max(top, holder.height);
+        }
+        for (FixtureHolder* holder in holders) {
+            sink.target = holder;
+        }
+        for (NSString* key in @[@"CFBundleDisplayName", @"CFBundleName"]) {
+            if (key.length == 0) continue;
+            const id answer = [sink target];
+            if (answer) top += 1.0;
+        }
+        return top;
+    }
+    '''
+
+
+@unittest.skipUnless(llvm_bin() is not None, 'needs LLVM 22 (STXC_LLVM_BIN)')
+class FixtureTests(unittest.TestCase):
+    """The fixers on the shapes the first sweep broke: compiling and idempotent."""
+
+    def setUp(self) -> None:
+        self.llvm: Path = llvm_bin() or Path()
+        self.sdk: str = sdk_path()
+        self.tool: Path | None = rewrite_tool()
+        files: dict[str, str] = dict(FIXTURE_FILES)
+        if self.sdk:
+            files['src/host_mac/objc_shapes.mm'] = OBJC_FIXTURE
+        self.tree: Tree = Tree(files, FIXER_CONFIG_TEXT)
+        self.build: Path = self.tree.root / 'build'
+        self.build.mkdir()
+        entries: list[dict[str, object]] = []
+        relative: str
+        for relative in sorted(files):
+            if relative.endswith(('.cpp', '.mm')):
+                source: str = str(self.tree.root / relative)
+                entries.append({'directory': str(self.build), 'file': source,
+                                'arguments': self.compile_arguments(relative) + ['-c', source, '-o',
+                                                                                 relative.replace('/', '_') + '.o']})
+        (self.build / 'compile_commands.json').write_text(json.dumps(entries, indent=1), encoding='utf-8')
+
+    def tearDown(self) -> None:
+        self.tree.close()
+
+    def compile_arguments(self, relative: str) -> list[str]:
+        arguments: list[str] = [str(self.llvm / 'clang++'), '-std=c++20', f'-I{self.tree.root / "include"}']
+        if relative.endswith('.mm'):
+            arguments.extend(['-x', 'objective-c++', '-fobjc-arc'])
+        if self.sdk:
+            arguments.extend(['-isysroot', self.sdk])
+        return arguments
+
+    def snapshot(self) -> dict[str, str]:
+        found: dict[str, str] = {}
+        directory: str
+        for directory in ('include', 'src'):
+            path: Path
+            for path in sorted((self.tree.root / directory).rglob('*')):
+                if path.is_file():
+                    found[path.relative_to(self.tree.root).as_posix()] = path.read_text(encoding='utf-8')
+        return found
+
+    def apply(self, chosen: list[str]) -> str:
+        arguments: list[str] = ['--config', str(self.tree.root / 'tools' / 'passes.toml'), 'apply', '--build',
+                                str(self.build), '--jobs', '4']
+        identifier: str
+        for identifier in chosen:
+            arguments.extend(['--pass', identifier])
+        out: io.StringIO = io.StringIO()
+        saved: str | None = os.environ.get('STXC_REWRITE')
+        try:
+            if self.tool is not None:
+                os.environ['STXC_REWRITE'] = str(self.tool)
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                status: int = passes.main(arguments)
+        finally:
+            if saved is None:
+                os.environ.pop('STXC_REWRITE', None)
+            else:
+                os.environ['STXC_REWRITE'] = saved
+        self.assertEqual(status, 0, out.getvalue())
+        return out.getvalue()
+
+    def assert_compiles(self) -> None:
+        probe: Path = self.tree.root / 'src' / 'probe.cpp'
+        probe.write_text('#include "lib/require.hpp"\n#include "core/accelerator/attachment.hpp"\n', encoding='utf-8')
+        try:
+            relative: str
+            for relative in [name for name in self.snapshot() if name.endswith(('.cpp', '.mm'))]:
+                completed: subprocess.CompletedProcess[str] = subprocess.run(
+                    self.compile_arguments(relative) + ['-fsyntax-only', str(self.tree.root / relative)],
+                    capture_output=True, text=True)
+                self.assertEqual(completed.returncode, 0, f'{relative}:\n{completed.stderr}')
+        finally:
+            probe.unlink()
+
+    def test_fixers_keep_every_shape_compiling_and_are_idempotent(self) -> None:
+        chosen: list[str] = ['initialised', 'implicit-bool'] + (['integer-types'] if self.tool is not None else [])
+        before: dict[str, str] = self.snapshot()
+        self.apply(chosen)
+        after: dict[str, str] = self.snapshot()
+        self.assert_compiles()
+        attachment: str = after['src/core/accelerator/attachment.hpp']
+        self.assertEqual(attachment.count('nullptr'), 1, attachment)
+        # Left to hand fixes: the host's platform types and Objective-C++.
+        self.assertEqual(after['src/host/signals.cpp'], before['src/host/signals.cpp'])
+        if self.sdk:
+            self.assertEqual(after['src/host_mac/objc_shapes.mm'], before['src/host_mac/objc_shapes.mm'])
+        if self.tool is not None:
+            require: str = after['include/lib/require.hpp']
+            self.assertIn('i32 line', require)
+            self.assertIn('#include "lib/types.hpp"', require)
+        # Idempotent: a second apply changes nothing.
+        self.apply(chosen)
+        self.assertEqual(self.snapshot(), after)
 
 
 if __name__ == '__main__':
