@@ -1,0 +1,2 @@
+# check_std_rules allowance: existing findings, one line per rule and file.
+# Shrink-only: lower a count (or drop the line) as findings are fixed; never raise one.
