@@ -28,6 +28,12 @@ Detectors (baseline files in tools/stxc_smells/):
                    compare inside an `operator==`/`operator!=` (value-type
                    equality) and change detection (the compare guards an
                    early return or the assignment of the compared value).
+                   An operand's type is read locally (see TypeIndex): the
+                   nearest declaration in scope, the class's members, the
+                   file, and the whole tree only when every declaration of
+                   the name agrees; an unknown type is not flagged, and a
+                   pointer, iterator, std::chrono duration or enum operand
+                   makes the compare not floating.
   raw_new          E3. A `new` expression not handed straight to an owner
                    (a smart pointer's constructor, `reset`, or a factory
                    argument that takes ownership). Placement new is not a
@@ -59,7 +65,7 @@ comments.
 The readers are lexical, not a compiler (the comment and literal stripper is
 tools/check_globals.py's): they see both sides of an #if, do not see code made
 by macros, and the float detector knows a name is floating only from a
-declaration it can read (see float_names). The audit's clang facts
+declaration it can read (see TypeIndex). The audit's clang facts
 (~/Developer/work/audit, gfsym) are the cross-check of their recall.
 
 Usage:
@@ -369,43 +375,523 @@ def find_implicit_ctors(source: Source) -> list[Finding]:
 
 # ---------------------------------------------------------------- E2
 
-FLOAT_TYPE = re.compile(r'^(?:long\s+)?(?:float|double|(?:stxlib::)?f(?:32|64))$')
+# Skia's SkScalar and Core Graphics' CGFloat are floating typedefs the scanned roots do not declare.
+FLOAT_TYPE = re.compile(r'^(?:long\s+)?(?:float|double|(?:stxlib::)?f(?:32|64)|SkScalar|CGFloat)$')
 FLOAT_LITERAL = re.compile(r'(?<![\w.])(?:\d+\.\d*|\.\d+|\d+(?=[eE][-+]?\d))(?:[eE][-+]?\d+)?[fFlL]?(?![\w.])')
 FLOAT_CAST = re.compile(r'\b(?:static_cast\s*<\s*(?:const\s+)?(?:float|double|f32|f64)\s*>|\b(?:float|double)\s*[({])')
 ZERO_LITERAL = re.compile(r'^\(?\s*[-+]?(?:0+\.?0*|\.0+)(?:[eE][-+]?\d+)?[fFlLuU]*\s*\)?$')
 INFINITY = re.compile(r'\binfinity\s*\(|\bHUGE_VALF?\b|\bINFINITY\b|\bquiet_NaN\b|\bmax\s*\(\s*\)|\blowest\s*\(\s*\)')
 EQUALITY = re.compile(r'(?<![=!<>])(==|!=)(?!=)')
 # A declaration `Type name` (with an optional pointer or reference) ending at
-# an initialiser, a separator or the end of a parameter.
-DECLARATION = re.compile(r'(?<![\w:.>])((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*(?:<(?:[^<>;()]|<[^<>;()]*>)*>)?\s*(?:[*&]{1,2}\s*(?:const\s+)?|\s)\s*'
-                         r'([A-Za-z_]\w*)\s*(?=[=;,){\[]|:(?!:))')
+# an initialiser, a separator or the end of a parameter; METHOD, a member
+# function's declaration `Type name(`. Groups: the type's name, its template
+# arguments, a name nested in it (`::const_iterator`), the declarator's `*`
+# and `&` marks, the declared name.
+TYPE_PART = (r'(?<![\w:.>])((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*(<(?:[^<>;()]|<[^<>;()]*>)*>)?'
+             r'((?:::[A-Za-z_]\w*)*)\s*([*&]{1,2}\s*(?:const\s+)?|\s)\s*([A-Za-z_]\w*)\s*')
+DECLARATION = re.compile(TYPE_PART + r'(?=[=;,){\[]|:(?!:))')
+METHOD = re.compile(TYPE_PART + r'\(')
 NOT_TYPES = {'return', 'delete', 'new', 'throw', 'case', 'goto', 'else', 'do', 'using', 'typedef', 'namespace',
              'struct', 'class', 'enum', 'union', 'public', 'private', 'protected', 'const', 'static',
              'constexpr', 'inline', 'virtual', 'explicit', 'friend', 'operator', 'sizeof', 'co_return', 'and',
              'or', 'not', 'template', 'typename', 'volatile', 'mutable', 'extern', 'override', 'final'}
 POINTER_OR_CLASS = re.compile(r'^(?:nullptr|nil|Nil|NULL|[A-Z]\w*(?:::[A-Z]\w*)*(?:<.*>)?)$')
 MATH = re.compile(r'^(?:std::)?(?:floor|ceil|round|trunc|abs|fabs|sqrt|min|max|clamp|fmod|nearbyint|rint|lerp)\s*\(')
+ENUM_HEAD = re.compile(r'\benum\s+(?:class\s+|struct\s+)?(?:[A-Z_]+\s+)*(\w+)\s*(?::[^;{}()]*)?\{')
+DURATION = re.compile(r'\bchrono::|_clock::|(?:^|::)(?:duration|time_point|nanoseconds|microseconds|milliseconds'
+                      r'|seconds|minutes|hours)$')
+ITERATOR = re.compile(r'(?:^|::|_)(?:iterator|const_iterator|reverse_iterator|const_reverse_iterator)$')
+# Owners and containers whose `*`, `->` or `[]` reach their first template argument.
+WRAPPERS = {'optional', 'unique_ptr', 'shared_ptr', 'weak_ptr', 'vector', 'array', 'span', 'deque',
+            'reference_wrapper', 'Unique', 'Shared', 'Optional', 'Span', 'Vector', 'Array'}
+FUNCTION_OWNER = re.compile(r'\b(\w+)\s*::\s*~?\w+\s*\(')
+ALIAS = re.compile(r'\busing\s+([A-Za-z_]\w*)\s*=\s*([^;{}()]+);')
+TYPEDEF = re.compile(r'\btypedef\s+([^;{}()]+?)\s*\b([A-Za-z_]\w*)\s*;')
+INTEGER_LITERAL = re.compile(r'^(?:0[xX][0-9a-fA-F\']+|\d[\d\']*)[uUlLzZ]*$')
+STD_CAST = re.compile(r'^static_cast\s*<((?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*)>\s*\(')
+# stxlib::math functions whose result is not the floating argument's type.
+MATH_NOT_FLOATING = {'isfinite', 'isnan', 'isinf', 'signbit', 'ilogb', 'lround', 'llround', 'sincos', 'sincospi',
+                     'sincosd', 'fpclassify', 'isnormal'}
+STXLIB_MATH = re.compile(r'^(?:stxlib::)?math::([a-z_]\w*)\s*\(')
+IDENTIFIER = re.compile(r'(?:[A-Za-z_]\w*\s*::\s*)*[A-Za-z_]\w*')
+# The categories an operand's type can take. Only `float` makes a compare
+# floating; `pointer` (pointers and iterators), `duration` (std::chrono) and
+# `enum` on either side make it not floating whatever the other side reads as.
+FLOATING, POINTER, DURATION_KIND, ENUM, OTHER, UNKNOWN = 'float', 'pointer', 'duration', 'enum', 'other', 'unknown'
+EXCLUSIVE = (POINTER, DURATION_KIND, ENUM)
 
 
-class FloatNames:
-    """What the lexical reader knows of names: per name, how many readable
-    declarations give it a floating type and how many give it another."""
+@dataclass(frozen=True)
+class Declared:
+    """A type as one declaration spells it."""
+    kind: str
+    arguments: str = ''
+    nested: str = ''
+    marks: str = ''
 
-    def __init__(self, texts: list[str]) -> None:
-        self.floating: dict[str, int] = defaultdict(int)
-        self.other: dict[str, int] = defaultdict(int)
-        for text in texts:
-            for match in DECLARATION.finditer(text):
-                kind, name = match.group(1), match.group(2)
-                if kind in NOT_TYPES or name in NOT_TYPES:
-                    continue
-                if FLOAT_TYPE.match(kind):
-                    self.floating[name] += 1
-                else:
-                    self.other[name] += 1
 
-    def is_float(self, name: str) -> bool:
-        return self.floating.get(name, 0) > 0 and self.floating[name] >= self.other.get(name, 0)
+AMBIGUOUS = Declared('auto')  # declarations that disagree: the type is unknown
+
+
+def declarations(text: str, pattern: re.Pattern[str] = DECLARATION) -> list[tuple[str, Declared]]:
+    """Every readable declaration in text, in order: (name, type)."""
+    return [(name, declared) for name, declared, _ in placed_declarations(text, pattern)]
+
+
+def placed_declarations(text: str, pattern: re.Pattern[str] = DECLARATION) -> list[tuple[str, Declared, int]]:
+    """Every readable declaration in text, in order: (name, type, offset just past the name)."""
+    out: list[tuple[str, Declared, int]] = []
+    for match in pattern.finditer(text):
+        kind, name = match.group(1), match.group(5)
+        if kind in NOT_TYPES or name in NOT_TYPES:
+            continue
+        marks = ''.join(char for char in match.group(4) if char in '*&')
+        if marks:
+            # `T* p`, `T *p`, `T&& r`: the marks touch one side. `a * b` and
+            # `a && b` are arithmetic and logic, not declarations.
+            before = match.group(4)[:1].isspace() or text[match.start(4) - 1:match.start(4)].isspace()
+            after = match.group(4)[-1:].isspace()
+            if before == after:
+                continue
+        out.append((name, Declared(kind, match.group(2) or '', match.group(3) or '', marks), match.end(5)))
+    return out
+
+
+def flatten_brackets(text: str) -> str:
+    """text with the inside of every outermost bracket pair blanked (a member
+    function's parameters and a member's initialiser are not members)."""
+    out = list(text)
+    depth = 0
+    for index, char in enumerate(text):
+        if char == '(':
+            depth += 1
+            if depth == 1:
+                continue
+        elif char == ')' and depth > 0:
+            depth -= 1
+            if depth == 0:
+                continue
+        if depth > 0 and char != '\n':
+            out[index] = ' '
+    return ''.join(out)
+
+
+def parse_type(text: str) -> Declared | None:
+    match = re.match(r'\s*(?:const\s+|volatile\s+)*((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*'
+                     r'(<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>)?((?:::[A-Za-z_]\w*)*)\s*(?:const\s*)?([*&]*)', text)
+    if not match:
+        return None
+    return Declared(match.group(1), match.group(2) or '', match.group(3) or '', match.group(4) or '')
+
+
+def last_component(kind: str) -> str:
+    return kind.rsplit('::', 1)[-1]
+
+
+def element(declared: Declared | None) -> Declared | None:
+    """The type `*`, `->` or `[]` on declared reaches, when the reader can tell."""
+    if declared is None:
+        return None
+    if '*' in declared.marks:
+        return Declared(declared.kind, declared.arguments, declared.nested, declared.marks.replace('*', '', 1))
+    if last_component(declared.kind) in WRAPPERS and declared.arguments and not declared.nested:
+        arguments = split_top(declared.arguments[1:-1])
+        return parse_type(arguments[0]) if arguments else None
+    return None
+
+
+@dataclass
+class Context:
+    """Where an operand is read: its file, the enclosing function's parameters and
+    body up to the compare, and the class whose member the function is."""
+    path: str
+    scope: str
+    owner: str | None
+
+
+@dataclass
+class Members:
+    fields: dict[str, list[Declared]]
+    methods: dict[str, list[Declared]]
+
+
+class TypeIndex:
+    """What the lexical reader knows of types, kept local: a name resolves from the
+    nearest declaration in scope (the function's parameters and locals, then the
+    members of the function's class, then the file), and from the tree only when
+    every readable declaration of it there agrees. A member reached through `.`,
+    `->`, `*` or `[]`, or a member function called, resolves through the class of
+    what it is reached on. An `auto` local takes its initialiser's type (a literal, a
+    name or member chain, a static_cast, a call whose declared result is readable,
+    std math on a floating argument, stxlib::math), a range-for variable its
+    container's element, and a type alias names what it aliases. Declarations
+    elsewhere in the tree cannot turn a name a file declares itself, or a member of
+    a class it uses, into another type."""
+
+    def __init__(self, sources: list[Source]) -> None:
+        self.files: dict[str, dict[str, list[Declared]]] = {}
+        self.tree: dict[str, list[Declared]] = defaultdict(list)
+        self.classes: dict[str, list[tuple[str, Members]]] = defaultdict(list)
+        self.bodies: dict[str, list[tuple[str, int, int]]] = {}
+        self.enums: set[str] = set()
+        # Type aliases (using X = T; typedef T X;) and free function declarations, per file.
+        self.aliases: dict[str, list[tuple[str, Declared]]] = defaultdict(list)
+        self.functions: dict[str, dict[str, list[Declared]]] = {}
+        self.resolving: set[tuple[str, int]] = set()
+        for source in sources:
+            shown = source.shown
+            for match in ALIAS.finditer(shown):
+                target = parse_type(match.group(2))
+                if target is not None and match.group(1) != target.kind:
+                    self.aliases[match.group(1)].append((source.path, target))
+            for match in TYPEDEF.finditer(shown):
+                target = parse_type(match.group(1))
+                if target is not None and match.group(2) != target.kind and target.kind not in NOT_TYPES:
+                    self.aliases[match.group(2)].append((source.path, target))
+            functions: dict[str, list[Declared]] = defaultdict(list)
+            for name, declared in declarations(shown, METHOD):
+                functions[name].append(declared)
+            self.functions[source.path] = functions
+            names: dict[str, list[Declared]] = defaultdict(list)
+            for name, declared in declarations(shown):
+                names[name].append(declared)
+                self.tree[name].append(declared)
+            self.files[source.path] = names
+            self.enums.update(match.group(1) for match in ENUM_HEAD.finditer(shown))
+            spans: list[tuple[str, int, int]] = []
+            for name, begin, end, _ in class_bodies(shown):
+                if re.search(r'\benum\s+(?:class|struct)\s+(?:[A-Z_]+\s+)*' + re.escape(name) + r'\b[^{;]*\{$',
+                             shown[max(0, begin - 300):begin]):
+                    continue  # enum class Name { ... }: enumerators, not members
+                spans.append((name, begin, end))
+                members = Members(defaultdict(list), defaultdict(list))
+                for start, stop in depth_one(shown, begin, end):
+                    flat = flatten_brackets(shown[start:stop])
+                    for field, declared in declarations(flat):
+                        members.fields[field].append(declared)
+                    for method, declared in declarations(flat, METHOD):
+                        members.methods[method].append(declared)
+                self.classes[name].append((source.path, members))
+            self.bodies[source.path] = spans
+
+    def canonical(self, declared: Declared | None, path: str | None, depth: int = 0) -> Declared | None:
+        """declared with a type alias replaced by what it names: this file's alias, else the
+        tree's when every alias of that name agrees; declared itself otherwise."""
+        if declared is None or declared is AMBIGUOUS or declared.arguments or depth > 4:
+            return declared
+        name = last_component(declared.kind + declared.nested)
+        entries = self.aliases.get(name)
+        if not entries or name in self.classes:
+            return declared
+        local = [target for where, target in entries if where == path]
+        targets = local or [target for _, target in entries]
+        if len(set(targets)) != 1:
+            return declared
+        target = targets[0]
+        merged = Declared(target.kind, target.arguments, target.nested, target.marks + declared.marks)
+        return self.canonical(merged, path, depth + 1)
+
+    def category(self, declared: Declared | None) -> str:
+        declared = self.canonical(declared, None)
+        if declared is None:
+            return UNKNOWN
+        full = declared.kind + declared.nested
+        if '*' in declared.marks or ITERATOR.search(full):
+            return POINTER
+        if declared.kind in ('auto', 'decltype'):
+            return UNKNOWN
+        if FLOAT_TYPE.match(full):
+            return FLOATING
+        if DURATION.search(full):
+            return DURATION_KIND
+        if last_component(full) in self.enums and last_component(full) not in self.classes:
+            return ENUM
+        return OTHER
+
+    def agreed(self, found: list[Declared]) -> Declared | None:
+        """The type every declaration in found gives (by category); AMBIGUOUS when they differ."""
+        if not found:
+            return None
+        return found[0] if len({self.category(item) for item in found}) == 1 else AMBIGUOUS
+
+    def member(self, owner: str, name: str, path: str, methods: bool = False) -> Declared | None:
+        """name as a member of the class owner: from its body in this file, else in a header
+        of the same stem, else in every body of that name; None when no body declares it."""
+        bodies = self.classes.get(owner, [])
+        stem = Path(path).stem
+        tiers = ([members for where, members in bodies if where == path],
+                 [members for where, members in bodies if Path(where).stem == stem],
+                 [members for _, members in bodies])
+        for tier in tiers:
+            found = [declared for members in tier
+                     for declared in (members.methods if methods else members.fields).get(name, [])]
+            if found:
+                return self.agreed(found)
+        return None
+
+    def outside_scope(self, name: str, path: str) -> Declared | None:
+        """name from the file's own declarations, else the tree's when they all agree."""
+        local = self.files.get(path, {}).get(name)
+        if local:
+            return self.agreed(local)
+        return self.agreed(self.tree.get(name, []))
+
+    def name(self, name: str, context: Context) -> Declared | None:
+        found = local_declaration(context.scope, name)
+        declared = found[0] if found else None
+        if found and declared.kind == 'auto' and '*' not in declared.marks and found[1] not in self.resolving:
+            # auto, const auto&: the type of the initialiser, when the reader can tell
+            self.resolving.add(found[1])
+            try:
+                inferred = self.initialiser(context.scope[found[1]:], context)
+            finally:
+                self.resolving.discard(found[1])
+            return inferred if inferred is not None else declared
+        if declared is None and context.owner:
+            declared = self.member(context.owner, name, context.path)
+        return declared if declared is not None else self.outside_scope(name, context.path)
+
+    def reached(self, on: Declared | None, name: str, context: Context, call: bool) -> Declared | None:
+        """The member (or member function's result) name of a value of type on, stepping
+        through a pointer or owner when its own class does not declare name. A field the
+        class does not show is read as the file and the tree read it; a call is not."""
+        candidate = on
+        for _ in range(3):
+            candidate = self.canonical(candidate, context.path)
+            if candidate is None or candidate is AMBIGUOUS:
+                break
+            if '*' not in candidate.marks:
+                declared = self.member(last_component(candidate.kind), name, context.path, call)
+                if declared is not None:
+                    return declared
+            candidate = element(candidate)
+        return None if call else self.outside_scope(name, context.path)
+
+    def expression(self, text: str, context: Context) -> Declared | None:
+        """The type of a name or of a chain of member accesses, calls, dereferences and
+        subscripts on one; None when the reader cannot tell."""
+        text = text.strip()
+        if text.startswith('*'):
+            return element(self.canonical(self.expression(text[1:], context), context.path))
+        if text.startswith('&'):
+            inner = self.expression(text[1:], context)
+            return Declared(inner.kind, inner.arguments, inner.nested, inner.marks + '*') if inner else \
+                Declared('void', marks='*')
+        if text.startswith('('):
+            position = balanced(text, 0)
+            current = self.expression(text[1:position - 1], context)
+        else:
+            match = IDENTIFIER.match(text)
+            if not match:
+                return None
+            word = re.sub(r'\s+', '', match.group(0))
+            position = match.end()
+            rest = text[position:].lstrip()
+            if rest.startswith('('):  # a call of a free function or of the class's own member function
+                position = balanced(text, text.index('(', position))
+                current = self.call(word, context)
+            elif word == 'this':
+                current = Declared(context.owner, marks='*') if context.owner else None
+            elif '::' in word:
+                return None  # a qualified constant or static member: not read here
+            else:
+                current = self.name(word, context)
+        while position < len(text):
+            rest = text[position:]
+            stripped = rest.lstrip()
+            position += len(rest) - len(stripped)
+            if not stripped:
+                break
+            if stripped.startswith('['):
+                position = balanced(text, position, '[', ']')
+                current = element(self.canonical(current, context.path))
+                continue
+            access = re.match(r'(\.|->)\s*([A-Za-z_]\w*)\s*', stripped)
+            if not access:
+                return None
+            position += access.end()
+            if access.group(1) == '->':
+                pointee = element(self.canonical(current, context.path))
+                current = pointee if pointee is not None else current
+            call = text[position:].startswith('(')
+            if call:
+                position = balanced(text, position)
+            current = self.reached(current, access.group(2), context, call)
+        return current
+
+
+    def call(self, word: str, context: Context) -> Declared | None:
+        """The declared result of a call of word: the class's own member function, a static
+        member function of a named class, else a free function declared in this file, in a
+        header of the same stem, or in the tree when every declaration agrees."""
+        parts = word.split('::')
+        if parts[0] == 'std':
+            return None  # the standard library's results are read by MATH, not here
+        if len(parts) == 1 and context.owner:
+            declared = self.member(context.owner, word, context.path, True)
+            if declared is not None:
+                return declared
+        if len(parts) > 1 and parts[-2] in self.classes:
+            return self.member(parts[-2], parts[-1], context.path, True)
+        if len(parts) == 1 and word in self.classes:
+            return Declared(word)  # a constructor call: a value of the class
+        name = parts[-1]
+        stem = Path(context.path).stem
+        tiers = ([context.path], [where for where in self.functions if Path(where).stem == stem and where != context.path],
+                 list(self.functions))
+        for tier in tiers:
+            found = [declared for where in tier for declared in self.functions[where].get(name, [])]
+            if found:
+                return self.agreed(found)
+        return None
+
+    def initialiser(self, after: str, context: Context) -> Declared | None:
+        """The type of the value an auto declaration is given (`= v`, `{v}`, `(v)`), or the
+        element type of a range-for's container (`: c`)."""
+        text = after.lstrip()
+        if text.startswith('=') and not text.startswith('=='):
+            body = text[1:]
+            end = len(body)
+            depth = 0
+            for index, char in enumerate(body):
+                if char in '([{':
+                    depth += 1
+                elif char in ')]}':
+                    if depth == 0:
+                        end = index
+                        break
+                    depth -= 1
+                elif char in ';,' and depth == 0:
+                    end = index
+                    break
+            return self.value(body[:end], context)
+        if text[:1] in '{(':
+            close = balanced(text, 0, text[0], '}' if text[0] == '{' else ')')
+            inner = split_top(text[1:close - 1])
+            return self.value(inner[0], context) if len(inner) == 1 else None
+        if text.startswith(':') and not text.startswith('::'):
+            body = text[1:]
+            depth = 0
+            end = len(body)
+            for index, char in enumerate(body):
+                if char in '([{':
+                    depth += 1
+                elif char in ')]}':
+                    if depth == 0:
+                        end = index
+                        break
+                    depth -= 1
+            return element(self.canonical(self.expression(body[:end], context), context.path))
+        return None
+
+    def value(self, text: str, context: Context) -> Declared | None:
+        """The type of an initialiser expression, when the reader can tell."""
+        text = ' '.join(text.split())
+        if not text or '?' in text:
+            return None
+        if FLOAT_LITERAL.fullmatch(text):
+            return Declared('float' if text[-1:] in 'fF' else 'double')
+        if INTEGER_LITERAL.match(text):
+            return Declared('int')
+        cast = STD_CAST.match(text)
+        if cast and balanced(text, text.index('(', cast.end() - 1)) == len(text):
+            return parse_type(cast.group(1))
+        parts = terms(text)
+        if len(parts) > 1:
+            found = [term_category(part, context, self) for part in parts]
+            if FLOATING in found and not any(category in EXCLUSIVE for category in found):
+                return Declared('double')
+            return None
+        term = parts[0] if parts else text
+        if term.startswith('(') and balanced(term, 0) == len(term):
+            return self.value(term[1:-1], context)
+        math = MATH.match(term)
+        if math:
+            inner = term[math.end():term.rfind(')')] if ')' in term else ''
+            found = [term_category(part, context, self) for piece in split_top(inner) for part in terms(piece)]
+            return Declared('double') if FLOATING in found else None
+        stxlib_math = STXLIB_MATH.match(term)
+        if stxlib_math:
+            return None if stxlib_math.group(1) in MATH_NOT_FLOATING else Declared('double')
+        braced = re.fullmatch(r'((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*\{.*\}', term)
+        if braced:
+            return Declared(braced.group(1))
+        return self.expression(term, context)
+
+
+def local_declaration(scope: str, name: str) -> tuple[Declared, int] | None:
+    """The nearest declaration of name in scope (the last one before the compare) and the
+    offset just past its name."""
+    found = None
+    for declared_name, declared, end in placed_declarations(scope):
+        if declared_name == name:
+            found = (declared, end)
+    return found
+
+
+def function_head(shown: str, body: int) -> str:
+    """The function head before the body brace at body, from the statement before it
+    (a long noexcept(...) pushes the parameters past what enclosing_function reads)."""
+    wide = shown[max(0, body - 4000):body]
+    return wide[max(wide.rfind(';'), wide.rfind('{'), wide.rfind('}')) + 1:]
+
+
+def context_at(source: Source, index: TypeIndex, start: int) -> tuple[Context, str]:
+    """The compare's reading context, and the innermost enclosing function's head ('' outside
+    one). A lambda's scope reaches out to the function it is written in."""
+    shown = source.shown
+    head, body = enclosing_function(shown, start)
+    inner_head = function_head(shown, body) if head else ''
+    outer_head, outer_body = head, body
+    while outer_head:
+        part = function_head(shown, outer_body)
+        if not re.search(r'\]\s*(?:\([^()]*\))?\s*(?:mutable\s*)?(?:noexcept\s*)?(?:->[^{;]*)?$', part):
+            break
+        wider, wider_body = enclosing_function(shown, outer_body)
+        if not wider:
+            break
+        outer_head, outer_body = wider, wider_body
+    if outer_head:
+        segment = function_head(shown, outer_body)
+        scope = segment + shown[outer_body:start]
+        owners = [match.group(1) for match in FUNCTION_OWNER.finditer(segment) if match.group(1) != 'std']
+        owner = owners[0] if owners else None
+    else:
+        scope = shown[max(0, start - 2000):start]
+        owner = None
+    if owner is None:
+        around = [(begin, name) for name, begin, end in index.bodies.get(source.path, []) if begin <= start < end]
+        owner = max(around)[1] if around else None
+    return Context(source.path, scope, owner), inner_head
+
+
+def term_category(term: str, context: Context, index: TypeIndex) -> str:
+    if FLOAT_LITERAL.search(term) or FLOAT_CAST.search(term):
+        return FLOATING
+    if 'chrono::' in term:
+        return DURATION_KIND
+    math = MATH.match(term)
+    if math:
+        inner = term[math.end():term.rfind(')')] if ')' in term else ''
+        found = [term_category(part, context, index) for piece in split_top(inner) for part in terms(piece)]
+        return FLOATING if FLOATING in found else UNKNOWN
+    if '""' in term or "''" in term:
+        return UNKNOWN
+    if INTEGER_LITERAL.match(term):
+        return OTHER
+    if term.startswith('(') and balanced(term, 0) == len(term):
+        return side_category(term[1:-1], context, index)
+    return index.category(index.expression(term, context))
+
+
+def side_category(side: str, context: Context, index: TypeIndex) -> str:
+    if is_enumerator(side):
+        return ENUM
+    found = [term_category(term, context, index) for term in terms(side)]
+    for category in EXCLUSIVE:
+        if category in found:
+            return category  # pointer or duration arithmetic, an enum compare
+    return FLOATING if FLOATING in found else UNKNOWN
 
 
 def operand(shown: str, index: int, step: int) -> str:
@@ -435,17 +921,19 @@ def operand(shown: str, index: int, step: int) -> str:
 
 
 def terms(text: str) -> list[str]:
-    """The operand split at top-level binary arithmetic."""
+    """The operand split at top-level binary arithmetic. A leading `*` or `&` stays
+    with its term (a dereference, an address); the `-` of `->` does not split."""
     out: list[str] = []
     depth = 0
     current: list[str] = []
     previous = ''
-    for char in text:
+    for index, char in enumerate(text):
         if char in '([{<':
             depth += 1
-        elif char in ')]}>' and depth > 0:
+        elif char in ')]}>' and depth > 0 and not (char == '>' and text[index - 1:index] == '-'):
             depth -= 1
-        if depth == 0 and char in '+-*/%' and previous not in ('', '(', '-', '>') and previous.strip():
+        if depth == 0 and char in '+-*/%' and previous not in ('', '(', '-', '>', '*', '&', '!') and \
+                previous.strip() and text[index:index + 2] != '->':
             out.append(''.join(current))
             current = []
         else:
@@ -453,46 +941,13 @@ def terms(text: str) -> list[str]:
         if not char.isspace():
             previous = char
     out.append(''.join(current))
-    return [item.strip(' !~-+*&()') for item in out if item.strip(' !~-+*&()')]
-
-
-def local_type(scope: str, name: str) -> str | None:
-    found = None
-    for match in DECLARATION.finditer(scope):
-        if match.group(2) == name and match.group(1) not in NOT_TYPES:
-            found = match.group(1)
-    return found
-
-
-def term_is_float(term: str, scope: str, names: FloatNames) -> bool:
-    if FLOAT_LITERAL.search(term) or FLOAT_CAST.search(term):
-        return True
-    math = MATH.match(term)
-    if math:
-        inner = term[math.end():term.rfind(')')] if ')' in term else ''
-        return any(term_is_float(part, scope, names) for part in split_top(inner) for part in terms(part))
-    if term.endswith(')') or '""' in term or "''" in term:
-        return False  # a call: its type is not readable here
-    chain = re.split(r'\.|->', re.sub(r'\[[^\]]*\]', '', term))
-    last = chain[-1].strip()
-    if not re.fullmatch(r'[A-Za-z_]\w*', last):
-        return False
-    if len(chain) == 1:
-        declared = local_type(scope, last)
-        if declared is not None:
-            return bool(FLOAT_TYPE.match(declared))
-    return names.is_float(last)
+    return [item.strip(' !~-+') for item in out if item.strip(' !~-+')]
 
 
 def is_enumerator(side: str) -> bool:
     # A qualified lower-case name that is not called (Mode::wide, not Index::height(...)).
     return bool(re.search(r'\b[A-Z]\w*::[a-z_]\w*\b(?!\s*[(<])', side)) and not FLOAT_LITERAL.search(side)
 
-
-def side_is_float(side: str, scope: str, names: FloatNames) -> bool:
-    if is_enumerator(side):
-        return False
-    return any(term_is_float(term, scope, names) for term in terms(side))
 
 
 CONTROL_HEAD = re.compile(r'\b(?:if|for|while|switch|catch)\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)\s*$')
@@ -548,7 +1003,7 @@ def is_change_detection(shown: str, start: int, end: int, left: str, right: str)
     return False
 
 
-def float_equalities(source: Source, names: FloatNames) -> list[tuple[int, str]]:
+def float_equalities(source: Source, index: TypeIndex) -> list[tuple[int, str]]:
     """Every floating equality in source with its clearing reason ('' when none)."""
     out: list[tuple[int, str]] = []
     shown = source.shown
@@ -558,14 +1013,14 @@ def float_equalities(source: Source, names: FloatNames) -> list[tuple[int, str]]
             continue
         left = operand(shown, start - 1, -1)
         right = operand(shown, end, 1)
-        head, body = enclosing_function(shown, start)
-        scope = head[head.rfind('('):] + shown[body:start] if head else shown[max(0, start - 2000):start]
         if any(POINTER_OR_CLASS.match(side) for side in (left, right)):
             continue  # a pointer test, or a class value's operator== (Point{})
         if any(is_enumerator(side) for side in (left, right)):
             continue  # an enumerator compare: the other side is the enum, whatever its name says elsewhere
-        if not (side_is_float(left, scope, names) or side_is_float(right, scope, names)):
-            continue
+        context, head = context_at(source, index, start)
+        categories = (side_category(left, context, index), side_category(right, context, index))
+        if any(category in EXCLUSIVE for category in categories) or FLOATING not in categories:
+            continue  # pointers, iterators, durations and enums are never floating; unknown is not flagged
         reason = ''
         if any(ZERO_LITERAL.match(side) for side in (left, right)):
             reason = 'zero'
@@ -580,8 +1035,8 @@ def float_equalities(source: Source, names: FloatNames) -> list[tuple[int, str]]
     return out
 
 
-def find_float_equality(source: Source, names: FloatNames) -> list[Finding]:
-    return keyed(source, 'float_equality', [line for line, reason in float_equalities(source, names) if not reason])
+def find_float_equality(source: Source, index: TypeIndex) -> list[Finding]:
+    return keyed(source, 'float_equality', [line for line, reason in float_equalities(source, index) if not reason])
 
 
 # ---------------------------------------------------------------- E1
@@ -827,9 +1282,9 @@ def main(argv: list[str]) -> int:
             if arguments.report:
                 recursion_report(rows, constants)
         elif detector == 'float_equality':
-            names = FloatNames([source.shown for source in sources.values()])
+            index = TypeIndex(list(sources.values()))
             for source in sources.values():
-                findings.extend(find_float_equality(source, names))
+                findings.extend(find_float_equality(source, index))
         else:
             finder = {'raw_new': find_raw_new, 'implicit_ctor': find_implicit_ctors,
                       'dynamic_cast': find_dynamic_casts}[detector]
