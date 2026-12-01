@@ -261,9 +261,10 @@ void inverse_couple(const std::span<double> magnitudes, const std::span<double> 
     inverse_couple_bins(magnitudes.data(), angles.data(), magnitudes.size());
 }
 namespace {
-void synthesize_bfft(Workspace& workspace, const Setup& setup, const unsigned int index,
-                     const std::span<const double> spectrum, const std::span<double> time) {
-    workspace.bfft_workspace.execute(*setup.bfft_plans[index], index, spectrum, time);
+// The Setup is not read: the shifted plans are the workspace's (shifted_imdct.hpp).
+void synthesize_shifted(Workspace& workspace, const Setup&, const unsigned int index,
+                        const std::span<const double> spectrum, const std::span<double> time) {
+    workspace.imdct.execute(index, spectrum, time);
 }
 void synthesize_fft(Workspace& workspace, const Setup& setup, const unsigned int index,
                     const std::span<const double> spectrum, const std::span<double> time) {
@@ -279,8 +280,8 @@ void prepare_workspace(Workspace& workspace, const Setup& setup, const Limits& l
     workspace.spectrum.resize(count); workspace.floor_curve.resize(count); workspace.previous.resize(count);
     workspace.time.resize(count * 2); workspace.pcm.resize(count); workspace.classifications.resize(count);
     if (setup.synthesis == Synthesis::automatic) {
-        workspace.bfft_workspace.prepare(*setup.bfft_plans[0], *setup.bfft_plans[1]);
-        workspace.synthesize = synthesize_bfft;
+        workspace.imdct.prepare(setup.identification.blocks[0], block);
+        workspace.synthesize = synthesize_shifted;
     } else {
         workspace.real.resize(block); workspace.imaginary.resize(block);
         workspace.butterfly = select_butterfly(setup.synthesis);

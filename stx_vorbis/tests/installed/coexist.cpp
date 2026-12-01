@@ -1,11 +1,14 @@
-#include <bfft/bodft.h>
 #include <stx_vorbis/source.hpp>
+#include <stxlib/fft.hpp>
 
+// The consumer's own shifted plan beside the decoder's: both from the one
+// STXlib the installed stx_vorbis package brings.
 int main(const int argc, char** const argv) {
     if (argc != 2) return 2;
-    bodft_storage_requirements storage{};
-    if (bodft_query_storage(128, BODFT_PRECISION_F64, &storage) != BFFT_OK) return 1;
-    if (storage.plan_bytes == 0 || storage.workspace_bytes == 0) return 1;
+    stxlib::OperationResult<stxlib::fft::Plan64> made = stxlib::fft::Plan64::make(128, stxlib::fft::Mode::shifted);
+    if (made.failed()) return 1;
+    const stxlib::fft::Plan64 plan = static_cast<stxlib::OperationResult<stxlib::fft::Plan64>&&>(made).take_value();
+    if (plan.bins() != 64) return 1;
     stx_vorbis::FileSource source;
     if (source.open(argv[1]) != stx_vorbis::Status::ok) return 1;
     stx_vorbis::PullDecoder pull(source);

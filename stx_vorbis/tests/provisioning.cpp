@@ -1,6 +1,6 @@
-#include "bfft_imdct.hpp"
 #include "memory.hpp"
 #include "packet.hpp"
+#include "shifted_imdct.hpp"
 #include "stx_vorbis/decoder.hpp"
 #include <algorithm>
 #include <cstdio>
@@ -55,23 +55,24 @@ private:
     std::array<Allocation, 1024> allocations_{};
 };
 
+// The shifted plans' own tables come from STXlib's allocator
+// (shifted_imdct.hpp); everything the transform takes from the decoder's
+// resource is counted by bytes() and bounded by the limit.
 void transform_trial(Tracking& upstream, const std::size_t limit, const unsigned int small_block,
                      const unsigned int large_block) {
     stx_vorbis::detail::Memory memory(limit, &upstream);
-    const stx_vorbis::detail::BfftPlan small(small_block, memory);
-    const stx_vorbis::detail::BfftPlan large(large_block, memory);
-    stx_vorbis::detail::BfftWorkspace workspace(memory);
-    workspace.prepare(small, large);
-    const std::size_t bytes = small.bytes() + large.bytes() + workspace.bytes();
+    stx_vorbis::detail::ShiftedImdct<double> workspace(memory);
+    workspace.prepare(small_block, large_block);
+    const std::size_t bytes = workspace.bytes();
     check(memory.current == bytes && upstream.current == bytes, "all transform storage accounted");
     std::vector<double> input(large_block / 2, 0.0);
     std::vector<double> output(large_block, 1.0);
     upstream.forbid = true;
     const std::size_t calls = upstream.calls;
     for (unsigned int repeat = 0; repeat < 32; ++repeat) {
-        workspace.execute(small, 0, std::span<const double>(input).first(small_block / 2),
+        workspace.execute(0, std::span<const double>(input).first(small_block / 2),
             std::span<double>(output).first(small_block));
-        workspace.execute(large, 1, input, output);
+        workspace.execute(1, input, output);
     }
     check(upstream.calls == calls && memory.current == bytes, "packet transforms never request allocation");
     for (const double sample : output) check(sample == 0.0, "zero transform");
@@ -119,7 +120,7 @@ stx_vorbis::Status decode(stx_vorbis::Decoder& decoder, const std::span<const st
         const stx_vorbis::Status status = decoder.advance();
         const stx_vorbis::MemoryReport report = decoder.info().memory;
         check(report.current_bytes == memory.current && report.peak_bytes == memory.peak,
-            "decoder reports exact upstream storage including BODFT");
+            "decoder reports exact upstream storage including the transform's");
         if (status == stx_vorbis::Status::event) { decoder.acknowledge_event(); continue; }
         if (status != stx_vorbis::Status::pcm) return status;
         check(decoder.consume(decoder.output().frames) == stx_vorbis::Status::ok, "consume");
@@ -183,12 +184,11 @@ void synthesis_selection(const std::span<const std::uint8_t> input) {
         stx_vorbis::detail::prepare_workspace(workspace, setup, limits);
         const bool automatic = choice == stx_vorbis::Synthesis::automatic;
         check(setup.synthesis == choice && workspace.synthesize != nullptr, "synthesis selected at setup");
-        for (unsigned int index = 0; index < 2; ++index) {
-            check(setup.bfft_plans[index].has_value() == automatic, "automatic alone owns BODFT plans");
+        for (unsigned int index = 0; index < 2; ++index)
             check(setup.transforms[index].permutation.empty() == automatic, "unused FFT tables not allocated");
-        }
+        check(workspace.imdct.prepared() == automatic, "automatic alone owns shifted FFT plans");
         check(workspace.real.empty() == automatic, "only explicit FFT owns complex scratch");
-        check((workspace.bfft_workspace.bytes() != 0) == automatic, "only automatic owns BODFT scratch");
+        check((workspace.imdct.bytes() != 0) == automatic, "only automatic owns shifted FFT scratch");
     }
 }
 } // namespace

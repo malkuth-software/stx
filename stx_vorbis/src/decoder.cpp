@@ -213,7 +213,7 @@ struct Decoder::State final {
                         + workspace.time.capacity() + workspace.previous.capacity() + workspace.real.capacity()
                         + workspace.imaginary.capacity()) * sizeof(double)
                         + workspace.pcm.capacity() * sizeof(float) + workspace.classifications.capacity() * sizeof(unsigned int)
-                        + workspace.bfft_workspace.bytes();
+                        + workspace.imdct.bytes();
                     info.codebooks = static_cast<std::uint32_t>((*prepared).books.size());
                     info.floors = static_cast<std::uint32_t>((*prepared).floors.size());
                     info.residues = static_cast<std::uint32_t>((*prepared).residues.size());

@@ -12,7 +12,7 @@ and usable without it.
 | `stx_map` | a small built-in world map (Natural Earth 1:50m, TMAP 2) and its integer decoder |
 | `stx_fontpack` | the font pack: packs font files into one compressed container (FPK3) and loads them back byte for byte (through STXlib's CRC-32C; needs `STX_WITH_STXLIB`) |
 | `stx_rtf2md` | rich text: RTF and Markdown reading and writing |
-| `stx_vorbis` | Ogg Vorbis decoding |
+| `stx_vorbis` | Ogg Vorbis decoding (its inverse MDCT through STXlib's shifted FFT; needs `STX_WITH_STXLIB`) |
 | `stx_skia` | the CPU-only Skia derivative GUI.Forms draws with (pruned and converted from Skia `chrome/m152`) |
 
 Each directory is a complete CMake package: configure it alone, or install

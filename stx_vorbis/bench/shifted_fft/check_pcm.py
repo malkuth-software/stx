@@ -1,4 +1,4 @@
-"""Full PCM checks for production BODFT, including finite-value validation."""
+"""Full PCM checks for the automatic synthesis (the inverse MDCT on STXlib's shifted FFT), including finite-value validation."""
 import argparse
 import array
 import json
