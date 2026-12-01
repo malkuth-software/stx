@@ -53,6 +53,7 @@ from __future__ import annotations
 
 import argparse
 import collections
+from collections.abc import Callable
 import concurrent.futures
 import dataclasses
 import fnmatch
@@ -286,8 +287,20 @@ class Scope:
             self.generated_cache[relative] = marked_generated(self.config.root / relative)
         return self.generated_cache[relative]
 
+    def declares_aliases(self, relative: str) -> bool:
+        """Whether the file is the header declaring the alias spellings
+        (`[spelling] alias_header`, an include spelling: STXlib's
+        include/stxlib/types.hpp is "stxlib/types.hpp")."""
+        header: str = self.config.alias_header
+        return bool(header) and (relative == header or relative.endswith('/' + header))
+
     def exempt(self, relative: str, chosen: Pass) -> bool:
-        """Whether the pass leaves the file out."""
+        """Whether the pass leaves the file out. The integer rewrite always
+        leaves out the alias header: its definitions are where the basic
+        types are spelled, and rewritten they named themselves
+        (`using i32 = int;` became `using i32 = i32;`, rollup 2)."""
+        if 'integer' in chosen.rules and self.declares_aliases(relative):
+            return True
         zone: str
         for zone in chosen.exempt:
             if zone == 'generated':
@@ -907,9 +920,39 @@ def exempt_patterns(scope: Scope, chosen_passes: list[Pass]) -> list[str]:
                 patterns.add(root + '/' + re.escape(entry.rstrip('/')) + '(/|$)')
         common = patterns if common is None else common & patterns
     patterns_list: list[str] = sorted(common or set())
-    patterns_list.extend(sorted(root + '/' + re.escape(relative) + '$' for relative in generated_files(scope)
-                                if all('generated' in chosen.exempt for chosen in chosen_passes)))
+    patterns_list.extend(root + '/' + re.escape(relative) + '$' for relative in exempt_files(scope, chosen_passes))
     return patterns_list
+
+
+def exempt_files(scope: Scope, chosen_passes: list[Pass]) -> list[str]:
+    """The files, named one by one, that every one of these passes leaves
+    out: the generated files when each exempts `generated`, and the alias
+    header when each runs the integer rewrite."""
+    found: set[str] = set()
+    if chosen_passes and all('generated' in chosen.exempt for chosen in chosen_passes):
+        found.update(generated_files(scope))
+    if chosen_passes and all('integer' in chosen.rules for chosen in chosen_passes):
+        found.update(alias_header_files(scope))
+    return sorted(found)
+
+
+def alias_header_files(scope: Scope) -> list[str]:
+    """Every scanned file that is the header declaring the alias spellings."""
+    if not scope.config.alias_header:
+        return []
+    name: str = Path(scope.config.alias_header).name
+    found: list[str] = []
+    directory: str
+    for directory in scope.config.scanned:
+        base: Path = scope.config.root / directory
+        if not base.is_dir():
+            continue
+        candidate: Path
+        for candidate in base.rglob(name):
+            relative: str | None = scope.relative(candidate)
+            if candidate.is_file() and relative is not None and scope.declares_aliases(relative):
+                found.append(relative)
+    return sorted(set(found))
 
 
 def generated_files(scope: Scope) -> list[str]:
@@ -955,8 +998,9 @@ def tool_extra_arguments(database: list[dict[str, object]]) -> list[str]:
 
 def write_paths_file(scope: Scope, chosen_passes: list[Pass], directory: Path) -> Path:
     """The scope file stxc_rewrite reads: `scope DIR` lines, then `exempt PATH`
-    lines for what every one of these passes leaves out (a path only some
-    leave out is filtered after the run)."""
+    lines for what every one of these passes leaves out, the files of
+    exempt_files included (a path only some leave out, or a zone glob the
+    file cannot carry, is filtered after the run)."""
     lines: list[str] = ['root ' + str(scope.config.root)]
     lines.extend('scope ' + directory_name for directory_name in scope.config.scanned)
     lines.extend('exempt ' + excluded for excluded in scope.config.excluded if '*' not in excluded)
@@ -969,9 +1013,8 @@ def write_paths_file(scope: Scope, chosen_passes: list[Pass], directory: Path) -
             entries: tuple[str, ...] = scope.config.zones.get(zone, (zone,))
             paths.update(entry for entry in entries if not any(c in entry for c in '*?['))
             paths.update('suffix ' + entry[1:] for entry in entries if re.fullmatch(r'\*\.\w+', entry))
-            if zone == 'generated':
-                paths.update(generated_files(scope))
         common = paths if common is None else common & paths
+    common = (common or set()) | set(exempt_files(scope, chosen_passes))
     lines.extend(('exempt-' + path) if path.startswith('suffix ') else ('exempt ' + path)
                  for path in sorted(common or set()))
     target: Path = directory / 'stxc_scope.txt'
@@ -1200,9 +1243,10 @@ def apply_fixes(config: Config, scope: Scope, gated: Pass, context: BuildContext
             return 0
         if not context.apply_replacements:
             raise PassError('no clang-apply-replacements beside the build\'s compiler or on PATH')
-        dropped: int = drop_vendored_fixes(directory, config.root)
+        dropped: int = drop_exempt_fixes(directory, lambda path: not fixable(scope, chosen, path))
         if dropped:
-            print(f'{chosen.identifier}: left {dropped} fixes in third_party files alone')
+            print(f'{chosen.identifier}: left {dropped} fixes alone in files outside the fixer\'s scope '
+                  f'(third_party, excluded or exempt)')
         changed: set[Path] = normalise_fix_files(directory)
         completed: subprocess.CompletedProcess[str] = subprocess.run(
             [context.apply_replacements, '--ignore-insert-conflict', str(directory)], capture_output=True, text=True)
@@ -1474,11 +1518,26 @@ def scalar_end(lines: list[str], index: int, value: str) -> int:
         text = lines[line_index]
 
 
-def drop_vendored_fixes(directory: Path, root: Path) -> int:
-    """Removes from the fix files every replacement in a third_party file
-    (vendored code, which a sweep once rewrote through the header filter),
-    and returns how many it removed.
-    A list left without items is written `[]`."""
+def fixable(scope: Scope, chosen: Pass, path: str) -> bool:
+    """Whether the fixer `chosen` may change the file `path`, as a fix file
+    names it: a file of the repository in the pass's scope. The header
+    filters keep most headers out of the run; this judges every file a
+    fix reaches, headers reached through an #include as well as units, by
+    the same exemptions (zones whose globs no filter carries, fix_exempt,
+    the alias header), and vendored files by vendored()."""
+    real: str = os.path.realpath(path) if os.path.isabs(path) else path
+    if vendored(real, scope.config.root):
+        return False
+    return scope.in_scope(scope.relative(real), chosen)
+
+
+def drop_exempt_fixes(directory: Path, exempt: Callable[[str], bool]) -> int:
+    """Removes from the fix files every replacement in a file `exempt`
+    (called with the path as the fix file names it) says to leave alone:
+    vendored code, which a sweep once rewrote through the header filter,
+    and the pass's exempt files, of which the integer rewrite once
+    rewrote the alias header reached through an #include (rollup 2).
+    Returns how many it removed. A list left without items is written `[]`."""
     dropped: int = 0
     fix_file: Path
     for fix_file in sorted(directory.glob('*.yaml')):
@@ -1489,7 +1548,7 @@ def drop_vendored_fixes(directory: Path, root: Path) -> int:
         index: int = 0
         while index < len(lines):
             item: re.Match[str] | None = FIX_ITEM.match(bare[index])
-            if item is None or not vendored(yaml_scalar(item.group('value')), root):
+            if item is None or not exempt(yaml_scalar(item.group('value'))):
                 kept.append(lines[index])
                 index += 1
                 continue

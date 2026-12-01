@@ -87,7 +87,13 @@ until they have one.
   `"stxlib/types.hpp"`), beside the includes of its directory. A header
   that saw the alias only through what one unit included before it broke
   every other unit (rollup 2: `require.hpp`'s `i32`, and through
-  `STXLIB_REQUIRE` every `View` constructor: about forty units).
+  `STXLIB_REQUIRE` every `View` constructor: about forty units). The alias
+  header itself is never rewritten: the integer pass always leaves it out,
+  whatever the configuration says, and `stxc_rewrite` never touches a
+  typedef or alias declaration named for a spelling (`i32`, `int32_t`).
+  Once the include above had brought the header into `require.hpp`'s
+  units, a second `apply` turned `using i32 = int;` into
+  `using i32 = i32;` (rollup 2).
 - **public-data-struct** residue: the `class Name` declarations `apply`
   lists are in a namespace where a converted class of that name lives (or
   inside it): a declaration of the converted class in a file no unit
@@ -103,7 +109,15 @@ code, and the development programs written against LLVM's API). Every
 says: its units are never read, clang-tidy's `--exclude-header-filter`
 leaves out its headers, and `apply` drops any fix in a `third_party` file
 before it merges and applies them (a pinned provenance hash refuses any
-change to vendored code, and the first sweep broke one). Zones:
+change to vendored code, and the first sweep broke one).
+
+Every exemption holds for a header reached through an `#include` as it
+does for a unit. The zones' directories and suffixes, the generated files
+and the alias header go into clang-tidy's `--exclude-header-filter` and
+`stxc_rewrite`'s scope file, and before the fixes are applied `apply`
+drops every fix in a file outside the fixer's scope: third_party,
+excluded, a zone of `exempt` or `fix_exempt` (globs no filter carries
+included), or the alias header. Zones:
 
 - `host`: the host surface (the platform hosts and the C ABI), which speaks
   foreign interfaces in their own types; exempt from the cast, bool,
