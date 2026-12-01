@@ -405,6 +405,14 @@ ITERATOR = re.compile(r'(?:^|::|_)(?:iterator|const_iterator|reverse_iterator|co
 WRAPPERS = {'optional', 'unique_ptr', 'shared_ptr', 'weak_ptr', 'vector', 'array', 'span', 'deque',
             'reference_wrapper', 'Unique', 'Shared', 'Optional', 'Span', 'Vector', 'Array'}
 FUNCTION_OWNER = re.compile(r'\b(\w+)\s*::\s*~?\w+\s*\(')
+ALIAS = re.compile(r'\busing\s+([A-Za-z_]\w*)\s*=\s*([^;{}()]+);')
+TYPEDEF = re.compile(r'\btypedef\s+([^;{}()]+?)\s*\b([A-Za-z_]\w*)\s*;')
+INTEGER_LITERAL = re.compile(r'^(?:0[xX][0-9a-fA-F\']+|\d[\d\']*)[uUlLzZ]*$')
+STD_CAST = re.compile(r'^static_cast\s*<((?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*)>\s*\(')
+# stxlib::math functions whose result is not the floating argument's type.
+MATH_NOT_FLOATING = {'isfinite', 'isnan', 'isinf', 'signbit', 'ilogb', 'lround', 'llround', 'sincos', 'sincospi',
+                     'sincosd', 'fpclassify', 'isnormal'}
+STXLIB_MATH = re.compile(r'^(?:stxlib::)?math::([a-z_]\w*)\s*\(')
 IDENTIFIER = re.compile(r'(?:[A-Za-z_]\w*\s*::\s*)*[A-Za-z_]\w*')
 # The categories an operand's type can take. Only `float` makes a compare
 # floating; `pointer` (pointers and iterators), `duration` (std::chrono) and
@@ -427,7 +435,12 @@ AMBIGUOUS = Declared('auto')  # declarations that disagree: the type is unknown
 
 def declarations(text: str, pattern: re.Pattern[str] = DECLARATION) -> list[tuple[str, Declared]]:
     """Every readable declaration in text, in order: (name, type)."""
-    out: list[tuple[str, Declared]] = []
+    return [(name, declared) for name, declared, _ in placed_declarations(text, pattern)]
+
+
+def placed_declarations(text: str, pattern: re.Pattern[str] = DECLARATION) -> list[tuple[str, Declared, int]]:
+    """Every readable declaration in text, in order: (name, type, offset just past the name)."""
+    out: list[tuple[str, Declared, int]] = []
     for match in pattern.finditer(text):
         kind, name = match.group(1), match.group(5)
         if kind in NOT_TYPES or name in NOT_TYPES:
@@ -440,7 +453,7 @@ def declarations(text: str, pattern: re.Pattern[str] = DECLARATION) -> list[tupl
             after = match.group(4)[-1:].isspace()
             if before == after:
                 continue
-        out.append((name, Declared(kind, match.group(2) or '', match.group(3) or '', marks)))
+        out.append((name, Declared(kind, match.group(2) or '', match.group(3) or '', marks), match.end(5)))
     return out
 
 
@@ -508,8 +521,12 @@ class TypeIndex:
     members of the function's class, then the file), and from the tree only when
     every readable declaration of it there agrees. A member reached through `.`,
     `->`, `*` or `[]`, or a member function called, resolves through the class of
-    what it is reached on. Declarations elsewhere in the tree cannot turn a name a
-    file declares itself, or a member of a class it uses, into another type."""
+    what it is reached on. An `auto` local takes its initialiser's type (a literal, a
+    name or member chain, a static_cast, a call whose declared result is readable,
+    std math on a floating argument, stxlib::math), a range-for variable its
+    container's element, and a type alias names what it aliases. Declarations
+    elsewhere in the tree cannot turn a name a file declares itself, or a member of
+    a class it uses, into another type."""
 
     def __init__(self, sources: list[Source]) -> None:
         self.files: dict[str, dict[str, list[Declared]]] = {}
@@ -517,8 +534,24 @@ class TypeIndex:
         self.classes: dict[str, list[tuple[str, Members]]] = defaultdict(list)
         self.bodies: dict[str, list[tuple[str, int, int]]] = {}
         self.enums: set[str] = set()
+        # Type aliases (using X = T; typedef T X;) and free function declarations, per file.
+        self.aliases: dict[str, list[tuple[str, Declared]]] = defaultdict(list)
+        self.functions: dict[str, dict[str, list[Declared]]] = {}
+        self.resolving: set[tuple[str, int]] = set()
         for source in sources:
             shown = source.shown
+            for match in ALIAS.finditer(shown):
+                target = parse_type(match.group(2))
+                if target is not None and match.group(1) != target.kind:
+                    self.aliases[match.group(1)].append((source.path, target))
+            for match in TYPEDEF.finditer(shown):
+                target = parse_type(match.group(1))
+                if target is not None and match.group(2) != target.kind and target.kind not in NOT_TYPES:
+                    self.aliases[match.group(2)].append((source.path, target))
+            functions: dict[str, list[Declared]] = defaultdict(list)
+            for name, declared in declarations(shown, METHOD):
+                functions[name].append(declared)
+            self.functions[source.path] = functions
             names: dict[str, list[Declared]] = defaultdict(list)
             for name, declared in declarations(shown):
                 names[name].append(declared)
@@ -541,7 +574,25 @@ class TypeIndex:
                 self.classes[name].append((source.path, members))
             self.bodies[source.path] = spans
 
+    def canonical(self, declared: Declared | None, path: str | None, depth: int = 0) -> Declared | None:
+        """declared with a type alias replaced by what it names: this file's alias, else the
+        tree's when every alias of that name agrees; declared itself otherwise."""
+        if declared is None or declared is AMBIGUOUS or declared.arguments or depth > 4:
+            return declared
+        name = last_component(declared.kind + declared.nested)
+        entries = self.aliases.get(name)
+        if not entries or name in self.classes:
+            return declared
+        local = [target for where, target in entries if where == path]
+        targets = local or [target for _, target in entries]
+        if len(set(targets)) != 1:
+            return declared
+        target = targets[0]
+        merged = Declared(target.kind, target.arguments, target.nested, target.marks + declared.marks)
+        return self.canonical(merged, path, depth + 1)
+
     def category(self, declared: Declared | None) -> str:
+        declared = self.canonical(declared, None)
         if declared is None:
             return UNKNOWN
         full = declared.kind + declared.nested
@@ -586,7 +637,16 @@ class TypeIndex:
         return self.agreed(self.tree.get(name, []))
 
     def name(self, name: str, context: Context) -> Declared | None:
-        declared = local_type(context.scope, name)
+        found = local_declaration(context.scope, name)
+        declared = found[0] if found else None
+        if found and declared.kind == 'auto' and '*' not in declared.marks and found[1] not in self.resolving:
+            # auto, const auto&: the type of the initialiser, when the reader can tell
+            self.resolving.add(found[1])
+            try:
+                inferred = self.initialiser(context.scope[found[1]:], context)
+            finally:
+                self.resolving.discard(found[1])
+            return inferred if inferred is not None else declared
         if declared is None and context.owner:
             declared = self.member(context.owner, name, context.path)
         return declared if declared is not None else self.outside_scope(name, context.path)
@@ -597,6 +657,7 @@ class TypeIndex:
         class does not show is read as the file and the tree read it; a call is not."""
         candidate = on
         for _ in range(3):
+            candidate = self.canonical(candidate, context.path)
             if candidate is None or candidate is AMBIGUOUS:
                 break
             if '*' not in candidate.marks:
@@ -611,7 +672,7 @@ class TypeIndex:
         subscripts on one; None when the reader cannot tell."""
         text = text.strip()
         if text.startswith('*'):
-            return element(self.expression(text[1:], context))
+            return element(self.canonical(self.expression(text[1:], context), context.path))
         if text.startswith('&'):
             inner = self.expression(text[1:], context)
             return Declared(inner.kind, inner.arguments, inner.nested, inner.marks + '*') if inner else \
@@ -628,8 +689,7 @@ class TypeIndex:
             rest = text[position:].lstrip()
             if rest.startswith('('):  # a call of a free function or of the class's own member function
                 position = balanced(text, text.index('(', position))
-                current = self.member(context.owner, word, context.path, True) \
-                    if context.owner and '::' not in word else None
+                current = self.call(word, context)
             elif word == 'this':
                 current = Declared(context.owner, marks='*') if context.owner else None
             elif '::' in word:
@@ -644,14 +704,14 @@ class TypeIndex:
                 break
             if stripped.startswith('['):
                 position = balanced(text, position, '[', ']')
-                current = element(current)
+                current = element(self.canonical(current, context.path))
                 continue
             access = re.match(r'(\.|->)\s*([A-Za-z_]\w*)\s*', stripped)
             if not access:
                 return None
             position += access.end()
             if access.group(1) == '->':
-                pointee = element(current)
+                pointee = element(self.canonical(current, context.path))
                 current = pointee if pointee is not None else current
             call = text[position:].startswith('(')
             if call:
@@ -660,12 +720,112 @@ class TypeIndex:
         return current
 
 
-def local_type(scope: str, name: str) -> Declared | None:
-    """The nearest declaration of name in scope (the last one before the compare)."""
+    def call(self, word: str, context: Context) -> Declared | None:
+        """The declared result of a call of word: the class's own member function, a static
+        member function of a named class, else a free function declared in this file, in a
+        header of the same stem, or in the tree when every declaration agrees."""
+        parts = word.split('::')
+        if parts[0] == 'std':
+            return None  # the standard library's results are read by MATH, not here
+        if len(parts) == 1 and context.owner:
+            declared = self.member(context.owner, word, context.path, True)
+            if declared is not None:
+                return declared
+        if len(parts) > 1 and parts[-2] in self.classes:
+            return self.member(parts[-2], parts[-1], context.path, True)
+        if len(parts) == 1 and word in self.classes:
+            return Declared(word)  # a constructor call: a value of the class
+        name = parts[-1]
+        stem = Path(context.path).stem
+        tiers = ([context.path], [where for where in self.functions if Path(where).stem == stem and where != context.path],
+                 list(self.functions))
+        for tier in tiers:
+            found = [declared for where in tier for declared in self.functions[where].get(name, [])]
+            if found:
+                return self.agreed(found)
+        return None
+
+    def initialiser(self, after: str, context: Context) -> Declared | None:
+        """The type of the value an auto declaration is given (`= v`, `{v}`, `(v)`), or the
+        element type of a range-for's container (`: c`)."""
+        text = after.lstrip()
+        if text.startswith('=') and not text.startswith('=='):
+            body = text[1:]
+            end = len(body)
+            depth = 0
+            for index, char in enumerate(body):
+                if char in '([{':
+                    depth += 1
+                elif char in ')]}':
+                    if depth == 0:
+                        end = index
+                        break
+                    depth -= 1
+                elif char in ';,' and depth == 0:
+                    end = index
+                    break
+            return self.value(body[:end], context)
+        if text[:1] in '{(':
+            close = balanced(text, 0, text[0], '}' if text[0] == '{' else ')')
+            inner = split_top(text[1:close - 1])
+            return self.value(inner[0], context) if len(inner) == 1 else None
+        if text.startswith(':') and not text.startswith('::'):
+            body = text[1:]
+            depth = 0
+            end = len(body)
+            for index, char in enumerate(body):
+                if char in '([{':
+                    depth += 1
+                elif char in ')]}':
+                    if depth == 0:
+                        end = index
+                        break
+                    depth -= 1
+            return element(self.canonical(self.expression(body[:end], context), context.path))
+        return None
+
+    def value(self, text: str, context: Context) -> Declared | None:
+        """The type of an initialiser expression, when the reader can tell."""
+        text = ' '.join(text.split())
+        if not text or '?' in text:
+            return None
+        if FLOAT_LITERAL.fullmatch(text):
+            return Declared('float' if text[-1:] in 'fF' else 'double')
+        if INTEGER_LITERAL.match(text):
+            return Declared('int')
+        cast = STD_CAST.match(text)
+        if cast and balanced(text, text.index('(', cast.end() - 1)) == len(text):
+            return parse_type(cast.group(1))
+        parts = terms(text)
+        if len(parts) > 1:
+            found = [term_category(part, context, self) for part in parts]
+            if FLOATING in found and not any(category in EXCLUSIVE for category in found):
+                return Declared('double')
+            return None
+        term = parts[0] if parts else text
+        if term.startswith('(') and balanced(term, 0) == len(term):
+            return self.value(term[1:-1], context)
+        math = MATH.match(term)
+        if math:
+            inner = term[math.end():term.rfind(')')] if ')' in term else ''
+            found = [term_category(part, context, self) for piece in split_top(inner) for part in terms(piece)]
+            return Declared('double') if FLOATING in found else None
+        stxlib_math = STXLIB_MATH.match(term)
+        if stxlib_math:
+            return None if stxlib_math.group(1) in MATH_NOT_FLOATING else Declared('double')
+        braced = re.fullmatch(r'((?:[A-Za-z_]\w*::)*[A-Za-z_]\w*)\s*\{.*\}', term)
+        if braced:
+            return Declared(braced.group(1))
+        return self.expression(term, context)
+
+
+def local_declaration(scope: str, name: str) -> tuple[Declared, int] | None:
+    """The nearest declaration of name in scope (the last one before the compare) and the
+    offset just past its name."""
     found = None
-    for declared_name, declared in declarations(scope):
+    for declared_name, declared, end in placed_declarations(scope):
         if declared_name == name:
-            found = declared
+            found = (declared, end)
     return found
 
 
@@ -717,6 +877,8 @@ def term_category(term: str, context: Context, index: TypeIndex) -> str:
         return FLOATING if FLOATING in found else UNKNOWN
     if '""' in term or "''" in term:
         return UNKNOWN
+    if INTEGER_LITERAL.match(term):
+        return OTHER
     if term.startswith('(') and balanced(term, 0) == len(term):
         return side_category(term[1:-1], context, index)
     return index.category(index.expression(term, context))

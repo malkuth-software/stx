@@ -205,6 +205,35 @@ class FloatEqualityTests(unittest.TestCase):
         text = 'double f(double a, double b) {\n    const double c = a * b;\n    return c == b * 0.5;\n}\n'
         self.assertEqual(self.check(text), [3])
 
+    def test_auto_locals_take_their_initialisers_type(self) -> None:
+        text = ('struct Box { double y; std::uint32_t row; };\n'
+                'double measured(int count);\n'
+                'bool f(Box box, const std::vector<double>& values, int n) {\n'
+                '    const auto literal = 1.5;\n'
+                '    const auto& chained = box.y;\n'
+                '    const auto cast = static_cast<double>(n);\n'
+                '    const auto called = measured(n);\n'
+                '    const auto floored = std::floor(box.y);\n'
+                '    const auto sine = stxlib::math::sin(box.y);\n'
+                '    const auto row = box.row;\n'
+                '    const auto count = 3;\n'
+                '    for (const auto& value : values) {\n'
+                '        if (value == literal) continue;\n'
+                '    }\n'
+                '    const bool a = chained == cast;\n'
+                '    const bool b = called == floored;\n'
+                '    const bool c = sine == literal;\n'
+                '    const bool d = row == count;\n'
+                '    return a && b && c && d;\n}\n')
+        self.assertEqual(self.check(text), [13, 15, 16, 17])
+
+    def test_an_alias_reaches_its_class(self) -> None:
+        header = 'struct Point { double x; double y; };\nusing GFPoint = Point;\n'
+        body = ('void move(GFPoint at, Point area) {\n    GFPoint kept = at;\n    kept.x = area.x * 2.0;\n'
+                '    if (kept.x != at.x || kept.y != at.y) warp(kept);\n}\n')
+        found = self.tree({'include/gui_forms/point.hpp': header, 'src/surface/move.mm': body})
+        self.assertEqual(found['src/surface/move.mm'], [4, 4])
+
     def test_unrelated_declarations_elsewhere_do_not_change_a_file(self) -> None:
         code = ('struct Box { double y; double height; };\nstruct Cell { std::uint32_t y; };\n'
                 'bool f(Box a, Box b, Cell c, Cell d, std::uint32_t height) {\n'
