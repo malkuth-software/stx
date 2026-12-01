@@ -360,8 +360,9 @@ void parse_setup(Setup& setup, const std::span<const std::uint8_t> packet, const
     setup.synthesis = synthesis;
     for (unsigned int index = 0; index < 2; ++index) {
         const unsigned int block = setup.identification.blocks[index];
+        // automatic needs only the window here: its shifted FFT plans are
+        // the decoder workspace's, made by prepare_workspace right after.
         if (synthesis == Synthesis::automatic) {
-            setup.bfft_plans[index].emplace(block, *memory);
             prepare_window(setup.transforms[index], block);
         } else {
             prepare_transform(setup.transforms[index], block);

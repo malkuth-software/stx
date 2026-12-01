@@ -1,58 +1,67 @@
-# Production BFFT integration and PlaySuite adoption
+# Production synthesis and PlaySuite adoption
 
-## Selection and ownership
+## Current: STXlib's shifted FFT (2026-12-01)
+
+**GIVEN, owner direction 2026-12-01:** stx no longer pins BFFT, because STXlib
+has an in-house FFT; stx_vorbis's vendored BFFT copy is replaced by
+`stxlib::fft`.
+
+**IMPLEMENTED:** `Synthesis::automatic` computes the inverse MDCT through
+`stxlib::fft::Plan64` in `Mode::shifted` (BFFT's BODFT as STXlib carries it),
+with the transform identity, rotations, factor and operation order of the
+BFFT adapter below. `src/shifted_imdct.hpp` writes down the identity and the
+bin, sign and scale mapping: both take the M/2 independent bins with the
+same layout and forward sign, and each inverse exactly undoes the same
+forward, so the inverse sequence is the same. Explicit `scalar`, `neon`,
+`sse2` and `avx2` keep the original complex FFT, unchanged.
+
+Ownership. The shifted plans are made per decoder when the setup header is
+accepted (`prepare_workspace`, right after `parse_setup`), one per distinct
+block size, and replaced on reset and on each chained stream; no packet makes
+or allocates one. They live in the decoder's workspace, not in the shared
+const Setup, because a shifted transform runs on its plan's own workspace.
+The rotations and conversion buffers use the decoder's bounded resource and
+are reported in `workspace_bytes`. The plans' tables and workspace come from
+STXlib's allocator (`fft.hpp` takes no memory resource): they are outside
+`memory_bytes` and the memory report, bounded by the two block sizes (at most
+4,096 points per plan). A refused plan fails the setup with
+`allocation_failed` (STXlib's allocator) or `unsupported`.
+
+Dependency. stx_vorbis links `stxlib::algorithms` PUBLIC (the shifted FFT,
+and the CPU detection the explicit AVX2 synthesis already used). A standalone
+configure finds an installed STXlib (`find_package(stxlib CONFIG REQUIRED)`);
+the stx root builds it from `stxlib.lock` and builds stx_vorbis only with
+`STX_WITH_STXLIB`. The installed `stx_vorbisConfig.cmake` finds STXlib. The
+installed licence files are `share/licenses/stx_vorbis/LICENSE` and STXlib's
+own under `share/licenses/stxlib`; the BFFT licence and provenance files are
+gone. The stx-vorbis workflow installs STXlib from `cmake/stxlib-package`
+before the standalone build, and installs it beside the relocated SDK.
+
+Validation is the same set of gates: `stx_vorbis_shifted_imdct` (every block
+size, float32 and float64, against a long-double cosine sum and, in float64,
+the complex FFT, with the BODFT test's 1e-9), the provisioning, streaming and
+differential tests, and the full PCM check
+([`../bench/shifted_fft/`](../bench/shifted_fft/README.md)) with its
+thresholds unchanged.
+
+## History: BFFT integration (2026-10-08 to 2026-12-01)
+
+The rest of this page is the record of the BFFT BODFT integration, which
+vendored BFFT `0f75ca79fbdc9176af729fc67afed59dca436ff1` (PR #90) privately in
+the codec archive with a configure-time provenance hash check and installed
+`BFFT-LICENSE.txt` and `BFFT-provenance.json`. Its measurements below were
+taken on that path.
 
 **GIVEN, 2026-10-08:** finish production wiring, with PlaySuite as the first
-consumer. BFFT's numerical kernel was already accepted; this change integrates
+consumer. BFFT's numerical kernel was already accepted; this change integrated
 the bounded adapter into the shipping codec and its installation contract.
 
-**OBSERVED:** `Synthesis::automatic` selects the double-precision prepared BODFT
-adapter. `scalar`, `neon`, `sse2`, and `avx2` retain the original complex FFT
-implementation. An unavailable explicit choice returns `unsupported` during
-setup; it never silently selects a different implementation. Existing enum
-values and constructor signatures are unchanged. BFFT's internal architecture
-selection is compile-time and does not reinterpret these explicit selectors.
-
-Setup owns immutable BODFT plans and rotation coefficients. Workspace owns
-scratch and conversion arrays, shared across the decoder's channels and packets.
-All allocations use the existing bounded memory resource. Only the selected
-transform's tables and scratch are provisioned. A named function pointer is
-selected at setup; no selector is evaluated inside a sample loop. Reset and
-chained streams provision replacement plans through the same resource gates.
-Failed provision releases partial storage and reports the existing failure
-status; scratch is not usable until setup completes.
-
-The numerical mapping, double precision, normalization and operation order are
-unchanged from the previously validated bounded adapter. No blanket fast-math,
-new FMA contraction, global allocator, plan cache or decoder worker is added.
-The allocation report includes the embedded provider's plan and workspace bytes.
-It still excludes upstream allocator bookkeeping and caller-owned PCM.
-
-## Dependency and installed contract
-
-The unmodified BODFT subset is vendored at BFFT revision
-`0f75ca79fbdc9176af729fc67afed59dca436ff1`, accepted through BFFT PR #90.
-The provenance manifest records normalized source hashes, verified by CMake.
-Only the caller-provisioned translation unit is compiled. First-party wrappers
-prefix its C symbols, opaque types and private C++ namespaces, so applications
-may also link BFFT independently.
-
-The existing `stx_vorbis::stx_vorbis` archive contains the implementation.
-`stx_vorbis::stx_vorbis_stb` remains the compatibility adapter. No extra BFFT
-library, public include directory, CMake target, checkout or download is required
-by installed or source consumers. Installed license files are:
-
-- `share/licenses/stx_vorbis/LICENSE`
-- `share/licenses/stx_vorbis/BFFT-LICENSE.txt`
-- `share/licenses/stx_vorbis/BFFT-provenance.json`
-
-The old source-projection harness is retired. Its exact version and historical
-measurement commands remain at GUI.Forms commit
+**OBSERVED then:** Setup owned immutable BODFT plans and rotation
+coefficients; Workspace owned scratch and conversion arrays. All allocations,
+the provider's plan and workspace bytes included, used the bounded memory
+resource. The old source-projection harness is retired. Its exact version and
+historical measurement commands remain at GUI.Forms commit
 `b89c21134bf321d91e9953df8f193b27c97f5328`; recorded results were preserved.
-Current native CI tests the shipping target on Windows x64, macOS arm64,
-Linux x64 and Linux arm64. It compares full PCM with explicit scalar and
-libvorbis, tests a relocated installation and independent BFFT coexistence,
-and retains all six Linux sanitizer/fuzz stages.
 
 ## PlaySuite adoption
 
@@ -71,11 +80,11 @@ claim that the entire application has migrated to an installed-only SDK.
 
 Consumer adoption must explicitly review its toolkit revision, compiler/cache
 selection and notices. `games/tools/package_common.py` currently assumes the
-stb license; an stx package must carry the stx and BFFT notices above plus the
-existing miniaudio notice. Preserve frozen toolkit snapshots and old SDKs.
+stb license; an stx package must carry the stx_vorbis and STXlib notices above
+plus the existing miniaudio notice. Preserve frozen toolkit snapshots and old SDKs.
 This provider change does not update File Manager or PlaySuite dependency pins.
 
-## Validation and review
+## Validation and review (BFFT path, 2026-10-08)
 
 Native environment: Shadow Windows x64, AMD EPYC 9354 guest, Clang 22.1.8,
 CMake 4.4.4, Ninja 1.13.2; release builds use the existing strict numerical flags.

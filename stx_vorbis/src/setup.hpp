@@ -1,7 +1,6 @@
 #pragma once
 #include "stx_vorbis/bit_reader.hpp"
 #include "memory.hpp"
-#include "bfft_imdct.hpp"
 #include <array>
 #include <vector>
 #include <string>
@@ -101,7 +100,6 @@ struct Setup final {
     std::array<Transform, 2> transforms;
     std::array<double, 256> inverse_db{};
     Synthesis synthesis{Synthesis::automatic};
-    std::array<std::optional<BfftPlan>, 2> bfft_plans{};
 };
 struct SetupDeleter final {
     std::pmr::memory_resource* memory{nullptr};

@@ -96,7 +96,7 @@ int main(const int argc, char** const argv) {
         const std::size_t chunks[]{1, 7, 255, 1023, 4096};
         for (const std::size_t chunk : chunks) {
             const Decoded streamed = decode(bytes, chunk, stx_vorbis::Synthesis::automatic);
-            check(streamed.samples == reference.samples, "arbitrary chunks and BODFT PCM agreement");
+            check(streamed.samples == reference.samples, "arbitrary chunks and automatic-synthesis PCM agreement");
         }
         seek_tests(bytes, reference);
         chain.insert(chain.end(), bytes.begin(), bytes.end());

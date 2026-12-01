@@ -124,13 +124,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TOOLCHAIN_PYTHON: ${{ steps.toolchain-python.outputs.python-path }}
         run: '"$TOOLCHAIN_PYTHON" template_harness/harness/windows_toolchain.py restore'
+      # stx_vorbis's one dependency, STXlib's stxlib::algorithms (the shifted
+      # FFT of its inverse MDCT), at stxlib.lock's commit, installed as the
+      # stx root installs it (cmake/stxlib-package). The state library is
+      # static: every program here is one module.
+      - name: Build and install STXlib
+        run: |
+          cmake -S cmake/stxlib-package -B .build/stxlib -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DSTXLIB_STATE_SHARED=OFF
+          cmake --build .build/stxlib --parallel 4
+          cmake --install .build/stxlib --prefix "$GITHUB_WORKSPACE/.build/stxlib-sdk"
       - name: Compile and test the independent library
         run: |
           clang++ --version
           python template_harness/harness/check_house_style.py stx_vorbis
           reference=ON
           if [ "$RUNNER_OS" = Windows ]; then reference=OFF; fi
-          cmake -S stx_vorbis -B .build/stx-vorbis -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DSTX_VORBIS_REFERENCE=$reference -DSTX_VORBIS_BENCHMARKS=ON
+          cmake -S stx_vorbis -B .build/stx-vorbis -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DSTX_VORBIS_REFERENCE=$reference -DSTX_VORBIS_BENCHMARKS=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
           cmake --build .build/stx-vorbis --parallel 4
           ctest --test-dir .build/stx-vorbis --output-on-failure
           if [ "$reference" = ON ]; then
@@ -141,12 +150,14 @@ jobs:
           decoder=.build/stx-vorbis/stx_vorbis_decode
           if [ "$RUNNER_OS" = Windows ]; then decoder="$decoder.exe"; fi
           if [ "$RUNNER_OS" != Windows ]; then
-            python stx_vorbis/bench/bfft/check_pcm.py --build .build/stx-vorbis --baseline "$decoder" --baseline-scalar --input stx_vorbis/bench/corpus/stereo-10s.ogg stx_vorbis/bench/corpus/surround-10s.ogg --output .build/stx-production-pcm
+            python stx_vorbis/bench/shifted_fft/check_pcm.py --build .build/stx-vorbis --baseline "$decoder" --baseline-scalar --input stx_vorbis/bench/corpus/stereo-10s.ogg stx_vorbis/bench/corpus/surround-10s.ogg --output .build/stx-production-pcm
           fi
           cmake --install .build/stx-vorbis --prefix "$GITHUB_WORKSPACE/.build/stx-sdk-original"
+          # STXlib beside it in the one prefix, as the stx root installs both.
+          cmake --install .build/stxlib --prefix "$GITHUB_WORKSPACE/.build/stx-sdk-original"
           mv .build/stx-sdk-original .build/stx-sdk-relocated
-          test -f .build/stx-sdk-relocated/share/licenses/stx_vorbis/BFFT-LICENSE.txt
-          test -f .build/stx-sdk-relocated/share/licenses/stx_vorbis/BFFT-provenance.json
+          test -f .build/stx-sdk-relocated/share/licenses/stx_vorbis/LICENSE
+          test ! -e .build/stx-sdk-relocated/share/licenses/stx_vorbis/BFFT-LICENSE.txt
           cmake -S stx_vorbis/tests/installed -B .build/stx-installed-test -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stx-sdk-relocated"
           cmake --build .build/stx-installed-test --parallel 4
           ctest --test-dir .build/stx-installed-test --output-on-failure
@@ -156,7 +167,7 @@ jobs:
         # sanitized run at checkpoint fold time is the gate.
         if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.run_sanitizers
         run: |
-          cmake -S stx_vorbis -B .build/stx-sanitize -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTX_VORBIS_SANITIZERS=ON -DSTX_VORBIS_FUZZ=ON
+          cmake -S stx_vorbis -B .build/stx-sanitize -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTX_VORBIS_SANITIZERS=ON -DSTX_VORBIS_FUZZ=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
           cmake --build .build/stx-sanitize --parallel 4
           ctest --test-dir .build/stx-sanitize --output-on-failure
           python stx_vorbis/tools/seed_fuzz.py .build/stx-seeds stx_vorbis/tests/corpus/*.ogg .build/stx-differential/*.ogg

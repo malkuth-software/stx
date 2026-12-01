@@ -38,10 +38,11 @@ endif()
 include(GNUInstallDirs)
 # STXlib (stxlib.lock, cmake/Stxlib.cmake): stxlib::algorithms holds the
 # CONV surface stx_raster3d draws (stxlib::conv::Surface) and the CRC-32C
-# stx_fontpack checks with; without it neither is built. It is installed
+# stx_fontpack checks with, and the shifted FFT stx_vorbis synthesizes
+# with; without it none of the three is built. It is installed
 # beside the packages, so their configs find it, and GUI.Forms takes STXlib
 # from there.
-option(STX_WITH_STXLIB "Build STXlib, and stx_raster3d and stx_fontpack over it" ON)
+option(STX_WITH_STXLIB "Build STXlib, and stx_raster3d, stx_fontpack and stx_vorbis over it" ON)
 if(STX_WITH_STXLIB)
     include(cmake/Stxlib.cmake)
 endif()
@@ -60,7 +61,8 @@ if(STX_WITH_STXLIB)
     add_subdirectory(stx_fontpack)
 endif()
 add_subdirectory(stx_rtf2md)
-if(STX_WITH_VORBIS)
+# stx_vorbis's inverse MDCT runs on STXlib's shifted FFT (stxlib::algorithms).
+if(STX_WITH_VORBIS AND STX_WITH_STXLIB)
     add_subdirectory(stx_vorbis)
 endif()
 if(STX_WITH_SKIA)

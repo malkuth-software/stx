@@ -1,4 +1,5 @@
 #pragma once
+#include "shifted_imdct.hpp"
 #include "synthesis.hpp"
 namespace stx_vorbis::detail {
 struct Workspace;
@@ -6,7 +7,7 @@ using Synthesizer = void (*)(Workspace&, const Setup&, unsigned int, std::span<c
 struct Workspace final {
     explicit Workspace(std::pmr::memory_resource* memory)
         : spectrum(memory), floor_curve(memory), time(memory), previous(memory), pcm(memory),
-          real(memory), imaginary(memory), classifications(memory), bfft_workspace(*memory) {}
+          real(memory), imaginary(memory), classifications(memory), imdct(*memory) {}
     // Channel-major arrays; spectrum/floor stride=max_block/2, time stride=max_block.
     std::pmr::vector<double> spectrum;
     std::pmr::vector<double> floor_curve;
@@ -28,7 +29,8 @@ struct Workspace final {
     std::uint64_t operations{0};
     std::uint64_t operation_limit{0};
     Butterfly butterfly{scalar_butterfly};
-    BfftWorkspace bfft_workspace;
+    // Synthesis::automatic's transform: STXlib shifted plans, made at setup.
+    ShiftedImdct<double> imdct;
     Synthesizer synthesize{nullptr};
 };
 // In-place inverse coupling of two disjoint, equally sized channel spectra.

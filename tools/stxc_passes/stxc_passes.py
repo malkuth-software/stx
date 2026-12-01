@@ -41,7 +41,7 @@ merge added, and `check` then passes or names what needs a verdict.
 
 Scope: the configuration's scanned directories, minus the excluded ones
 and every third_party directory (vendored code, which a pinned provenance
-hash may check: stx_vorbis's BODFT copy); each pass also leaves out its exempt zones: `host` (the host surface, which
+hash may check, as stx_vorbis's former BODFT copy had); each pass also leaves out its exempt zones: `host` (the host surface, which
 speaks foreign interfaces in their own types), `generated` (generated
 directories and every file whose first lines say it is generated: their
 generators change them), and any further paths.

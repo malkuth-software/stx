@@ -1,6 +1,5 @@
 @PACKAGE_INIT@
 include(CMakeFindDependencyMacro)
-if(@STX_VORBIS_SIMD_LAYER@)
-    find_dependency(stxlib CONFIG)
-endif()
+# libstx_vorbis calls STXlib's FFT and CPU detection (stxlib::algorithms).
+find_dependency(stxlib CONFIG)
 include("${CMAKE_CURRENT_LIST_DIR}/stx_vorbisTargets.cmake")
