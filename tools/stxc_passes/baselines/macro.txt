@@ -1,16 +1,6 @@
 # STXC D1 macro: constexpr instead of #define constants and function-like macros; what must stay a macro has a verdict
 # Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
 # state: recorded
-stx_conv/src/detail/conv_simd_backend.hpp	macro.object	#define STX_CONV_INLINE inline	stays: an inlining keyword spelled per compiler; constexpr cannot carry one
-stx_conv/src/detail/conv_simd_backend.hpp	macro.object	#define STX_CONV_INLINE inline __attribute__((always_inline))	stays: an attribute or keyword spelled per compiler; constexpr cannot carry one
-stx_conv/src/detail/conv_simd_backend.hpp	macro.object	#define STX_CONV_ISA v128	stays: a build switch read by #if
-stx_conv/src/detail/conv_simd_backend.hpp	macro.object	#define STX_CONV_NEON 1	stays: a build switch read by #if
-stx_conv/src/detail/conv_simd_backend.hpp	macro.object	#define STX_CONV_SSE2 1	stays: a build switch read by #if
-stx_conv/src/detail/conv_warp_kernel.hpp	macro.object	#define STX_CONV_WARP_PREFETCH_DISTANCE 16	stays: a build switch read by #if
-stx_conv/src/profile.cpp	macro.flag	#define STX_CONV_RESTRICT	stays: the empty form of an attribute or export macro
-stx_conv/src/profile.cpp	macro.object	#define STX_CONV_RESTRICT __restrict	stays: an attribute or keyword spelled per compiler; constexpr cannot carry one
-stx_conv/src/profile.cpp	macro.object	#define STX_CONV_RESTRICT __restrict__	stays: an attribute or keyword spelled per compiler; constexpr cannot carry one
-stx_conv/tools/kernels/probes.cpp	macro.function	#define STX_CONV_PROBES(T, SUFFIX) \	stays: stamps out the extern "C" probe entry points per element type with token-pasted names (a development tool); a template cannot give C linkage names
 stx_png/src/restrict.hpp	macro.flag	#define STX_PNG_RESTRICT	stays: the empty form of an attribute or export macro
 stx_png/src/restrict.hpp	macro.object	#define STX_PNG_RESTRICT __restrict	stays: an attribute or keyword spelled per compiler; constexpr cannot carry one
 stx_png/src/restrict.hpp	macro.object	#define STX_PNG_RESTRICT __restrict__	stays: an attribute or keyword spelled per compiler; constexpr cannot carry one
