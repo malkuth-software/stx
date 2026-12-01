@@ -277,7 +277,10 @@ def find_raw_new(source: Source) -> list[Finding]:
 
 # ---------------------------------------------------------------- E5
 
-CLASS_HEAD = re.compile(r'\b(?:class|struct)\s+(?:[A-Z_]+\s+)*(\w+)\s*(?:final\s*)?(?::[^;{()]*)?\{')
+# Between the keyword and the name: attribute specifiers ([[clang::trivial_abi]]),
+# alignas, and upper-case macro words (an export macro).
+CLASS_HEAD = re.compile(r'\b(?:class|struct)\s+(?:(?:\[\[[^\[\]]*\]\]|alignas\s*\([^()]*\))\s*|[A-Z_]+\s+)*'
+                        r'(\w+)\s*(?:final\s*)?(?::[^;{()]*)?\{')
 
 
 TEMPLATE_HEAD = re.compile(r'\btemplate\s*<((?:[^<>;{}]|<(?:[^<>;{}]|<[^<>;{}]*>)*>)*)>\s*$')
