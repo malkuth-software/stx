@@ -3,6 +3,8 @@
 #pragma once
 
 #include "detail/format.hpp"
+#include <cstddef>
+#include <cstdint>
 
 namespace stx_fontpack {
 

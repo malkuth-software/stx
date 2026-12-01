@@ -1,6 +1,8 @@
 #pragma once
 #include "stx_vorbis/types.hpp"
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <exception>
 #include <memory_resource>
 #include <new>
@@ -60,8 +62,8 @@ inline std::size_t product(const std::size_t first, const std::size_t second, co
     const std::size_t result = first * second;
     return result;
 }
-inline unsigned int ilog(std::uint32_t value) noexcept {
-    unsigned int result = 0;
+inline std::uint32_t ilog(std::uint32_t value) noexcept {
+    std::uint32_t result = 0;
     while (value != 0) { ++result; value >>= 1; }
     return result;
 }

@@ -10,6 +10,7 @@
 
 #include "stx_fontpack/runtime.hpp"
 
+#include <cstddef>
 #include <cstdint>
 #include <thread>
 #include <vector>

@@ -40,6 +40,8 @@
 #include <stxlib/crc32c.hpp>
 
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <new>
 
 namespace stx_fontpack {

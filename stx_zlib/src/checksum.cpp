@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 
 namespace stx_zlib {
 namespace {
@@ -15,7 +17,7 @@ constexpr CrcTables make_crc_tables() noexcept {
     CrcTables tables{};
     for (std::uint32_t index = 0; index < 256U; ++index) {
         std::uint32_t value = index;
-        for (unsigned bit = 0; bit < 8; ++bit) {
+        for (std::uint32_t bit = 0; bit < 8; ++bit) {
             value = (value & 1U) != 0U ? 0xedb88320U ^ (value >> 1U) : value >> 1U;
         }
         tables[0][index] = value;
@@ -51,13 +53,13 @@ std::uint32_t crc32_update(std::uint32_t crc, std::span<const std::byte> bytes) 
         const std::uint32_t combined = state ^ first;
         state = crc_tables[7][combined & 255U] ^ crc_tables[6][(combined >> 8U) & 255U] ^
                 crc_tables[5][(combined >> 16U) & 255U] ^ crc_tables[4][combined >> 24U] ^
-                crc_tables[3][std::to_integer<unsigned>(bytes[offset + 4U])] ^
-                crc_tables[2][std::to_integer<unsigned>(bytes[offset + 5U])] ^
-                crc_tables[1][std::to_integer<unsigned>(bytes[offset + 6U])] ^
-                crc_tables[0][std::to_integer<unsigned>(bytes[offset + 7U])];
+                crc_tables[3][std::to_integer<std::uint32_t>(bytes[offset + 4U])] ^
+                crc_tables[2][std::to_integer<std::uint32_t>(bytes[offset + 5U])] ^
+                crc_tables[1][std::to_integer<std::uint32_t>(bytes[offset + 6U])] ^
+                crc_tables[0][std::to_integer<std::uint32_t>(bytes[offset + 7U])];
     }
     for (; offset < bytes.size(); ++offset) {
-        const unsigned value = std::to_integer<unsigned>(bytes[offset]);
+        const std::uint32_t value = std::to_integer<std::uint32_t>(bytes[offset]);
         state = crc_tables[0][(state ^ value) & 255U] ^ (state >> 8U);
     }
     const std::uint32_t result = state ^ 0xffffffffU;

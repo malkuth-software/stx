@@ -2,6 +2,8 @@
 #include "memory.hpp"
 #include <array>
 #include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -12,12 +14,12 @@ namespace {
 constexpr std::size_t maximum_page = 65307;
 std::uint32_t little32(const std::uint8_t* const bytes) noexcept {
     std::uint32_t value = 0;
-    for (unsigned int index = 0; index < 4; ++index) value |= std::uint32_t{bytes[index]} << (8 * index);
+    for (std::uint32_t index = 0; index < 4; ++index) value |= std::uint32_t{bytes[index]} << (8 * index);
     return value;
 }
 std::uint64_t little64(const std::uint8_t* const bytes) noexcept {
     std::uint64_t value = 0;
-    for (unsigned int index = 0; index < 8; ++index) value |= std::uint64_t{bytes[index]} << (8 * index);
+    for (std::uint32_t index = 0; index < 8; ++index) value |= std::uint64_t{bytes[index]} << (8 * index);
     return value;
 }
 struct LogicalStream final {
@@ -52,7 +54,7 @@ std::uint32_t ogg_crc(const std::span<const std::uint8_t> page) noexcept {
     for (std::size_t index = 0; index < page.size(); ++index) {
         const std::uint8_t byte = index >= 22 && index < 26 ? 0 : page[index];
         crc ^= std::uint32_t{byte} << 24;
-        for (unsigned int bit = 0; bit < 8; ++bit) {
+        for (std::uint32_t bit = 0; bit < 8; ++bit) {
             const bool high = (crc & 0x80000000U) != 0;
             crc <<= 1;
             if (high) crc ^= 0x04c11db7U;
@@ -83,9 +85,9 @@ struct OggDemuxer::State final {
     std::size_t page_size{0};
     std::size_t page_body{0};
     std::size_t stream_index{0};
-    unsigned int segment{0};
-    unsigned int segment_count{0};
-    int final_packet_segment{-1};
+    std::uint32_t segment{0};
+    std::uint32_t segment_count{0};
+    std::int32_t final_packet_segment{-1};
     std::uint64_t granule{0};
     std::uint32_t sequence{0};
     bool page_eos{false};
@@ -144,9 +146,9 @@ struct OggDemuxer::State final {
         }
         std::size_t size = header_size;
         final_packet_segment = -1;
-        for (unsigned int index = 0; index < segment_count; ++index) {
+        for (std::uint32_t index = 0; index < segment_count; ++index) {
             size += page[27 + index];
-            if (page[27 + index] < 255) final_packet_segment = static_cast<int>(index);
+            if (page[27 + index] < 255) final_packet_segment = static_cast<std::int32_t>(index);
         }
         if (available < size) {
             if (final_input) return report(Status::truncated, false);
@@ -198,7 +200,7 @@ struct OggDemuxer::State final {
         if (hole) return report(Status::sequence_gap, true, serial);
         return Status::ok;
     }
-    Status emit_packet(OggPacket& packet, const std::span<const std::uint8_t> bytes, const unsigned int current_segment) noexcept {
+    Status emit_packet(OggPacket& packet, const std::span<const std::uint8_t> bytes, const std::uint32_t current_segment) noexcept {
         LogicalStream& stream = streams[stream_index];
         const std::uint8_t* const page = input.data() + cursor;
         packet.bytes = bytes;
@@ -211,7 +213,7 @@ struct OggDemuxer::State final {
         stream.beginning = false;
         packet.discontinuity = stream.discontinuity;
         stream.discontinuity = false;
-        const bool last = static_cast<int>(current_segment) == final_packet_segment;
+        const bool last = static_cast<std::int32_t>(current_segment) == final_packet_segment;
         const bool page_states_granule = granule != std::numeric_limits<std::uint64_t>::max();
         if (page_states_granule) packet.page_granule = granule;
         if (last && page_states_granule) packet.granule = granule;
@@ -235,7 +237,7 @@ struct OggDemuxer::State final {
             const std::uint8_t* const page = input.data() + cursor;
             while (segment < segment_count) {
                 if (stream.assembly.empty() && !stream.skip_continuation) {
-                    unsigned int end_segment = segment;
+                    std::uint32_t end_segment = segment;
                     std::size_t bytes = 0;
                     while (end_segment < segment_count) {
                         const std::uint8_t lace = page[27 + end_segment];
@@ -250,7 +252,7 @@ struct OggDemuxer::State final {
                         return emit_packet(packet, contiguous, end_segment - 1);
                     }
                 }
-                const unsigned int current_segment = segment;
+                const std::uint32_t current_segment = segment;
                 const std::size_t count = page[27 + segment];
                 ++segment;
                 const std::size_t source = page_body;

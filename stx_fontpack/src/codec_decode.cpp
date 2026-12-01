@@ -1,5 +1,7 @@
 // stx_fontpack: stream decoder. See detail/codec.hpp for the model.
 #include "detail/codec.hpp"
+#include <cstddef>
+#include <cstdint>
 
 namespace stx_fontpack {
 
@@ -110,7 +112,7 @@ bool table_read(BitReader& reader, std::uint32_t alphabet, DecodeTable& table) {
             return false;
         }
         table.symbol_info[symbol] = frequency | (slot << 16);
-        std::memset(table.slot_symbol + slot, static_cast<int>(symbol), frequency);
+        std::memset(table.slot_symbol + slot, static_cast<std::int32_t>(symbol), frequency);
         slot += frequency;
         symbol += 1;
     }
@@ -266,7 +268,7 @@ bool stream_open(StreamDecoder& decoder, const Allocator& allocator, const std::
                 stream_close(decoder);
                 return false;
             }
-            std::memset(decoder.context_map + filled, static_cast<int>(table), static_cast<std::size_t>(run));
+            std::memset(decoder.context_map + filled, static_cast<std::int32_t>(table), static_cast<std::size_t>(run));
             filled += static_cast<std::uint32_t>(run);
         }
     }
@@ -667,7 +669,7 @@ bool map_read(Reader& reader, std::uint8_t* map, std::uint32_t count, std::uint3
         if (reader.failed || table >= table_count || run == 0 || run > count - filled) {
             return false;
         }
-        std::memset(map + filled, static_cast<int>(table), static_cast<std::size_t>(run));
+        std::memset(map + filled, static_cast<std::int32_t>(table), static_cast<std::size_t>(run));
         filled += static_cast<std::uint32_t>(run);
     }
     return true;

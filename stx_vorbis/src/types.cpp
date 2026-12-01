@@ -1,5 +1,6 @@
 #include "stx_vorbis/types.hpp"
 #include "packet.hpp"
+#include <cstddef>
 namespace stx_vorbis {
 std::size_t transform_plan_bytes() noexcept {
     const std::size_t result = detail::DecoderImdct::largest_plan_bytes();
