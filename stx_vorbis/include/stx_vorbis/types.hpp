@@ -18,8 +18,22 @@ enum class Recovery : std::uint8_t { strict, resynchronize };
 // automatic uses STXlib's shifted (odd-frequency) FFT for the inverse MDCT. Explicit modes retain the
 // original complex FFT kernels; unavailable CPU modes report unsupported.
 enum class Synthesis : std::uint8_t { automatic, scalar, neon, sse2, avx2 };
+// The decoder's own storage in the default budget, before the transform's plans.
+inline constexpr std::size_t base_memory_bytes = 128 * 1024 * 1024;
+// The bytes Synthesis::automatic's STXlib FFT plans take for the largest
+// legal stream (blocks 4096 and 8192, float64), on this machine: STXlib's
+// own query (stxlib::fft::Plan64::bytes), the same bytes a decoder charges
+// to memory_bytes when it makes them. Computed, not a constant: the plans'
+// bytes depend on the first-level data cache. 0 when STXlib refuses the
+// query (automatic synthesis then cannot make its plans either).
+[[nodiscard]] std::size_t transform_plan_bytes() noexcept;
+// The default memory_bytes: base_memory_bytes plus transform_plan_bytes(),
+// so the plans' charge (owner, 2026-12-01) refuses nothing the default
+// budget took before.
+[[nodiscard]] std::size_t default_memory_bytes() noexcept;
 struct Limits final {
-    std::size_t memory_bytes{128 * 1024 * 1024};
+    // Decoder-owned storage, the transform's STXlib plans included.
+    std::size_t memory_bytes{default_memory_bytes()};
     std::size_t input_bytes{256 * 1024};
     std::size_t packet_bytes{16 * 1024 * 1024};
     std::size_t metadata_bytes{1024 * 1024};
@@ -48,6 +62,9 @@ struct MemoryReport final {
     std::size_t workspace_bytes{0};
     std::size_t current_bytes{0};
     std::size_t peak_bytes{0};
+    // The STXlib FFT plans' bytes now charged (Synthesis::automatic), part
+    // of workspace_bytes, current_bytes and peak_bytes.
+    std::size_t transform_plan_bytes{0};
 };
 [[nodiscard]] const char* status_name(Status status) noexcept;
 [[nodiscard]] bool synthesis_available(Synthesis implementation) noexcept;

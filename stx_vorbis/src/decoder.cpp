@@ -42,7 +42,8 @@ struct Decoder::State final {
     std::size_t workspace_bytes{0};
 
     MemoryReport report_memory() const noexcept {
-        return MemoryReport{setup_bytes, workspace_bytes, memory.current + sizeof(State), memory.peak + sizeof(State)};
+        return MemoryReport{setup_bytes, workspace_bytes, memory.current + sizeof(State), memory.peak + sizeof(State),
+                            workspace.imdct.plan_bytes()};
     }
     Status fail(const Status status, const OggPacket& packet, const std::size_t bit = 0) noexcept {
         error = Diagnostic{status, packet.byte_offset, packet.index, packet.serial, packet.sequence, bit, false};
@@ -181,7 +182,8 @@ struct Decoder::State final {
                         .sample_rate = identification.rate, .channels = identification.channels,
                         .small_block = identification.blocks[0], .large_block = identification.blocks[1]};
                     ++next_chain;
-                    setup.reset(); vendor.clear(); comments.clear(); detail::reset_overlap(workspace);
+                    // The plans go with the setup they were made for, and their charge with them.
+                    setup.reset(); workspace.imdct.release(); vendor.clear(); comments.clear(); detail::reset_overlap(workspace);
                     setup_bytes = 0; workspace_bytes = 0; consumed = 0; anchored = false; leading_discard = 0; checked_end_page = UINT64_MAX;
                     active = true; header = 1;
                     detail::require(!packet.ending);
@@ -359,7 +361,8 @@ Status Decoder::discontinuity() noexcept {
 }
 void Decoder::reset() noexcept {
     State& state = *state_;
-    state.demux.reset(); state.setup.reset(); detail::reset_overlap(state.workspace); state.memory.limited = false;
+    state.demux.reset(); state.setup.reset(); state.workspace.imdct.release(); detail::reset_overlap(state.workspace);
+    state.memory.limited = false;
     state.vendor.clear(); state.comments.clear(); state.info = StreamInfo{}; state.error = Diagnostic{};
     state.header = 0; state.next_chain = 0; state.consumed = 0; state.active = false;
     state.event_pending = false; state.end_pending = false; state.failed = false;

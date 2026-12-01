@@ -127,7 +127,7 @@ double check_against_definition(stx_vorbis::detail::ShiftedImdct<Real>& imdct, c
 
 // prepare(small, large) then both indices, as the decoder calls them.
 template <typename Real>
-double check_pair(std::pmr::memory_resource& memory, const unsigned int small, const unsigned int large,
+double check_pair(stx_vorbis::detail::Memory& memory, const unsigned int small, const unsigned int large,
                   const char* const label) {
     stx_vorbis::detail::ShiftedImdct<Real> imdct(memory);
     check(!imdct.prepared(), "a new transform is unprepared");
@@ -145,7 +145,7 @@ struct BlockShape final {
     unsigned int small{0};
     unsigned int large{0};
 };
-void check_refusals(std::pmr::memory_resource& memory) {
+void check_refusals(stx_vorbis::detail::Memory& memory) {
     const std::array<BlockShape, 4> shapes{BlockShape{32, 64}, BlockShape{64, 16384}, BlockShape{96, 256},
                                            BlockShape{512, 256}};
     for (const BlockShape& shape : shapes) {
@@ -154,11 +154,13 @@ void check_refusals(std::pmr::memory_resource& memory) {
         try { imdct.prepare(shape.small, shape.large); }
         catch (const stx_vorbis::detail::DecodeFailure& failure) { refused = failure.status == stx_vorbis::Status::invalid_header; }
         check(refused && !imdct.prepared(), "invalid block shape refused as invalid_header");
+        check(imdct.plan_bytes() == 0, "a refused shape charges no plan bytes");
     }
 }
 
 void run(const unsigned int block) {
-    std::pmr::memory_resource& memory = *std::pmr::new_delete_resource();
+    // The transform charges its plans to a decoder Memory; unlimited here.
+    stx_vorbis::detail::Memory memory(std::numeric_limits<std::size_t>::max(), nullptr);
     const unsigned int small = std::min(64U, block);
     const double error64 = std::max(check_pair<double>(memory, small, block, "f64"),
                                     check_pair<double>(memory, block, block, "f64"));
@@ -230,7 +232,8 @@ void run(const unsigned int block) {
 
 int main() {
     std::fputs("STXlib shifted-FFT inverse MDCT\n", stderr);
-    check_refusals(*std::pmr::new_delete_resource());
+    stx_vorbis::detail::Memory refusals(std::numeric_limits<std::size_t>::max(), nullptr);
+    check_refusals(refusals);
     std::puts("block,round,implementation,microseconds,max_baseline_error,probe");
     for (unsigned int block = 64; block <= 8192; block *= 2) run(block);
     return 0;

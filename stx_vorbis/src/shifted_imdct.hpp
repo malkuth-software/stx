@@ -3,6 +3,7 @@
 #include "memory.hpp"
 #include "restrict.hpp"
 #include <stxlib/fft.hpp>
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -67,8 +68,12 @@ inline Status plan_failure_status(const stxlib::ErrorKind kind) noexcept {
     return Status::unsupported;
 }
 
+// The block sizes identification parsing admits: powers of two in this range.
+inline constexpr unsigned int smallest_vorbis_block = 64;
+inline constexpr unsigned int largest_vorbis_block = 8192;
+
 inline bool vorbis_block(const unsigned int block) noexcept {
-    const bool result = block >= 64 && block <= 8192 && (block & (block - 1)) == 0;
+    const bool result = block >= smallest_vorbis_block && block <= largest_vorbis_block && (block & (block - 1)) == 0;
     return result;
 }
 
@@ -78,19 +83,22 @@ inline bool vorbis_block(const unsigned int block) noexcept {
 // conversion buffers for the larger block. execute allocates nothing.
 //
 // Storage. The rotations and conversion buffers use the decoder's bounded
-// resource and bytes() counts them. Each plan's tables and workspace come
-// from STXlib's allocator (fft.hpp takes no memory resource), so neither the
-// decoder's byte limit nor its memory report covers them; they are fixed by
-// the two block sizes (at most M = 4096 points each).
+// resource. Each plan's state, tables and workspace come from STXlib's
+// allocator (fft.hpp takes no memory resource); prepare asks STXlib for
+// their exact bytes before making them (Plan::bytes) and charges the sum to
+// the decoder's Memory, so the byte limit bounds them and the memory report
+// counts them (owner, 2026-12-01). bytes() counts both; plan_bytes() the
+// plans alone. The charge is returned when the plans are released.
 //
 // Threads: one at a time. Mode::shifted has no *_with_work form, so each
 // irfft runs on its plan's own workspace; the plans live here, in the
 // decoder's mutable workspace, never in the shared const Setup.
 //
 // Failure. prepare throws DecodeFailure (plan_failure_status) when STXlib
-// refuses a plan and std::bad_alloc when the decoder's resource refuses,
-// releasing what it took; the object is then unusable until a prepare
-// succeeds. execute is noexcept and ends the process on a broken invariant
+// refuses a plan or its byte query, and std::bad_alloc when the decoder's
+// resource refuses (a buffer, or the plans' charge, which is refused before
+// either plan is made), releasing the plans and their charge; the object is
+// then unusable until a prepare succeeds. execute is noexcept and ends the process on a broken invariant
 // (a buffer of the wrong shape, an unprepared index, or an irfft failure,
 // which these checks rule out), as the codec's overlap assertions do.
 template <typename Real>
@@ -99,10 +107,51 @@ public:
     using Plan = typename ShiftedPlanTypes<Real>::Plan;
     using Complex = typename ShiftedPlanTypes<Real>::Complex;
 
-    explicit ShiftedImdct(std::pmr::memory_resource& memory)
-        : rotations_(&memory), spectrum_(&memory), samples_(&memory), dct_(&memory) {}
+    // Borrows memory for the object's lifetime; memory must outlive it.
+    explicit ShiftedImdct(Memory& memory)
+        : memory_(&memory), rotations_(&memory), spectrum_(&memory), samples_(&memory), dct_(&memory) {}
     ShiftedImdct(const ShiftedImdct&) = delete;
     ShiftedImdct& operator=(const ShiftedImdct&) = delete;
+    ~ShiftedImdct() { release(); }
+
+    // The heap bytes STXlib's shifted plan for one block takes (M = block/2
+    // points), as prepare charges it. Throws DecodeFailure when STXlib
+    // refuses the query.
+    static std::size_t plan_bytes_for(const unsigned int block) {
+        stxlib::OperationResult<stxlib::usize> counted = Plan::bytes(block / 2, stxlib::fft::Mode::shifted);
+        if (counted.failed()) {
+            const stxlib::ErrorRecord* const record = counted.error();
+            require(false, record == nullptr ? Status::unsupported : plan_failure_status((*record).kind()));
+        }
+        const std::size_t result = *counted.value();
+        return result;
+    }
+
+    // The most prepare charges for any legal stream: over every pair of
+    // block sizes identification admits (small <= large; one plan when they
+    // are equal), the plans' bytes on this machine. Computed from STXlib's
+    // query, never recorded: the bytes depend on this machine's first-level
+    // data cache (fft.hpp, Plan64::bytes). 0 when STXlib refuses a query
+    // (prepare then fails the same way).
+    static std::size_t largest_plan_bytes() noexcept {
+        constexpr unsigned int block_count = 8; // 64, 128, ..., 8192
+        static_assert(smallest_vorbis_block << (block_count - 1) == largest_vorbis_block);
+        std::array<std::size_t, block_count> each{};
+        for (unsigned int index = 0; index < block_count; ++index) {
+            const unsigned int block = smallest_vorbis_block << index;
+            stxlib::OperationResult<stxlib::usize> counted = Plan::bytes(block / 2, stxlib::fft::Mode::shifted);
+            if (counted.failed()) return 0;
+            each[index] = *counted.value();
+        }
+        std::size_t largest = 0;
+        for (unsigned int small = 0; small < block_count; ++small) {
+            for (unsigned int large = small; large < block_count; ++large) {
+                const std::size_t total = small == large ? each[small] : each[small] + each[large];
+                largest = std::max(largest, total);
+            }
+        }
+        return largest;
+    }
 
     void prepare(const unsigned int small, const unsigned int large) {
         release();
@@ -116,6 +165,11 @@ public:
         spectrum_.resize(large / 4);
         samples_.resize(large / 2);
         dct_.resize(large / 2);
+        // Both plans' bytes are charged before either is made.
+        std::size_t charge = 0;
+        for (unsigned int index = 0; index < count; ++index) charge += plan_bytes_for(blocks[index]);
+        (*memory_).charge(charge);
+        plan_bytes_ = charge;
         std::size_t offset = 0;
         for (unsigned int index = 0; index < count; ++index) {
             const unsigned int block = blocks[index];
@@ -142,11 +196,27 @@ public:
     // Whether a prepare succeeded and nothing released it since.
     bool prepared() const noexcept { return !plans_[0].empty(); }
 
-    // Bytes taken from the decoder's resource (plan storage is STXlib's).
+    // Bytes charged to the decoder's Memory: the buffers taken from it and
+    // the plans' charge.
     std::size_t bytes() const noexcept {
         const std::size_t total = (rotations_.capacity() + spectrum_.capacity()) * sizeof(Complex)
-            + (samples_.capacity() + dct_.capacity()) * sizeof(Real);
+            + (samples_.capacity() + dct_.capacity()) * sizeof(Real) + plan_bytes_;
         return total;
+    }
+
+    // The plans' charge alone (0 while unprepared).
+    std::size_t plan_bytes() const noexcept { return plan_bytes_; }
+
+    // Drops the plans and returns their charge; the buffers keep their
+    // capacity for the next prepare.
+    void release() noexcept {
+        plans_[0] = Plan();
+        plans_[1] = Plan();
+        (*memory_).discharge(plan_bytes_);
+        plan_bytes_ = 0;
+        blocks_ = {};
+        offsets_ = {};
+        same_shape_ = false;
     }
 
     // Input N/2 spectral lines, output N samples, for block size `index`
@@ -209,15 +279,8 @@ private:
         for (unsigned int sample = 0; sample < quarter; ++sample) output[3 * quarter + sample] = -dct_[sample];
     }
 
-    // Drops the plans; the buffers keep their capacity for the next prepare.
-    void release() noexcept {
-        plans_[0] = Plan();
-        plans_[1] = Plan();
-        blocks_ = {};
-        offsets_ = {};
-        same_shape_ = false;
-    }
-
+    Memory* memory_;
+    std::size_t plan_bytes_{0};
     std::array<Plan, 2> plans_{};
     std::array<unsigned int, 2> blocks_{};
     std::array<std::size_t, 2> offsets_{};

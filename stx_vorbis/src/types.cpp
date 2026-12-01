@@ -1,5 +1,14 @@
 #include "stx_vorbis/types.hpp"
+#include "packet.hpp"
 namespace stx_vorbis {
+std::size_t transform_plan_bytes() noexcept {
+    const std::size_t result = detail::DecoderImdct::largest_plan_bytes();
+    return result;
+}
+std::size_t default_memory_bytes() noexcept {
+    const std::size_t result = base_memory_bytes + transform_plan_bytes();
+    return result;
+}
 const char* status_name(const Status status) noexcept {
     switch (status) {
     case Status::ok: return "ok";

@@ -63,7 +63,14 @@ struct stb_vorbis final {
         : externally_owned(external), arena(buffer, size, std::pmr::null_memory_resource()),
           pool(external ? &arena : std::pmr::new_delete_resource()),
           resource(external ? &pool : std::pmr::new_delete_resource()), section(file), comments(resource) {
-        if (external) limits.memory_bytes = std::min(limits.memory_bytes, size);
+        // The plans come from STXlib's allocator, not the caller's buffer, so
+        // the buffer's cap is raised by their bytes, as the default is.
+        if (external) {
+            const std::size_t plans = stx_vorbis::transform_plan_bytes();
+            constexpr std::size_t most = std::numeric_limits<std::size_t>::max();
+            const std::size_t cap = size > most - plans ? most : size + plans;
+            limits.memory_bytes = std::min(limits.memory_bytes, cap);
+        }
     }
     bool externally_owned{false};
     std::pmr::monotonic_buffer_resource arena;

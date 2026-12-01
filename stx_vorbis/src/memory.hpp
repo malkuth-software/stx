@@ -15,6 +15,17 @@ public:
     std::size_t current{0};
     std::size_t peak{0};
     bool limited{false};
+    // Storage held outside this resource but counted against its limit
+    // (STXlib's FFT plans, shifted_imdct.hpp): charged as an allocation of
+    // `bytes` would be, into current and peak, and refused the same way
+    // (limited, std::bad_alloc, nothing charged) when it would pass the
+    // limit. discharge returns bytes charged earlier.
+    void charge(const std::size_t bytes) {
+        if (bytes > limit_ - current) { limited = true; throw std::bad_alloc(); }
+        current += bytes;
+        peak = std::max(peak, current);
+    }
+    void discharge(const std::size_t bytes) noexcept { current -= bytes; }
 private:
     void* do_allocate(const std::size_t bytes, const std::size_t alignment) override {
         if (bytes > limit_ - current) { limited = true; throw std::bad_alloc(); }
