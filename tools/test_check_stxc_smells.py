@@ -90,6 +90,17 @@ class ImplicitConstructorTests(unittest.TestCase):
                 '    template <class U> requires Same<U, T> Weak(U* raw);\n};\n')
         self.assertEqual(lines(smells.find_implicit_ctors(source(text))), [5, 6])
 
+    def test_attributes_on_the_class_head_do_not_hide_it(self) -> None:
+        # [[clang::trivial_abi]] on Unique, Shared and Weak (stxlib 358ca39):
+        # the head must still be read, or every converting constructor in
+        # the class goes unseen.
+        text = ('template <class T> class [[clang::trivial_abi]] Owner final {\npublic:\n'
+                '    template <class Other> Owner(Owner<Other>&& other) noexcept;\n'
+                '    Owner(Owner&& other) noexcept;\n};\n'
+                'struct alignas(16) [[nodiscard]] Box {\n    Box(int value);\n};\n'
+                'class EXPORT_MACRO Named {\npublic:\n    Named(int value);\n};\n')
+        self.assertEqual(lines(smells.find_implicit_ctors(source(text))), [3, 7, 11])
+
     def test_member_function_named_like_a_type_is_not_a_constructor(self) -> None:
         text = 'struct A {\n    B make(int value);\n    static A A_from(int);\n};\n'
         self.assertEqual(smells.find_implicit_ctors(source(text)), [])
