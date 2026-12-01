@@ -7,7 +7,7 @@ has an in-house FFT; stx_vorbis's vendored BFFT copy is replaced by
 `stxlib::fft`.
 
 **IMPLEMENTED:** `Synthesis::automatic` computes the inverse MDCT through
-`stxlib::fft::Plan64` in `Mode::shifted` (BFFT's BODFT as STXlib carries it),
+`stxlib::fft::Plan64` in `Mode::shifted` (the PSFT's shifted walk at every Vorbis size),
 with the transform identity, rotations, factor and operation order of the
 BFFT adapter below. `src/shifted_imdct.hpp` writes down the identity and the
 bin, sign and scale mapping: both take the M/2 independent bins with the
@@ -21,11 +21,22 @@ block size, and replaced on reset and on each chained stream; no packet makes
 or allocates one. They live in the decoder's workspace, not in the shared
 const Setup, because a shifted transform runs on its plan's own workspace.
 The rotations and conversion buffers use the decoder's bounded resource and
-are reported in `workspace_bytes`. The plans' tables and workspace come from
-STXlib's allocator (`fft.hpp` takes no memory resource): they are outside
-`memory_bytes` and the memory report, bounded by the two block sizes (at most
-4,096 points per plan). A refused plan fails the setup with
-`allocation_failed` (STXlib's allocator) or `unsupported`.
+are reported in `workspace_bytes`. The plans' state, tables and workspace
+come from STXlib's allocator (`fft.hpp` takes no memory resource), so the
+decoder asks STXlib for their exact bytes first (`Plan64::bytes`, equal to
+what `make` allocates and keeps) and charges both plans' sum to its memory
+accounting before making either (owner, 2026-12-01: count them, and raise
+the default budget by as much). A charge over `memory_bytes` is
+refused like any allocation, as `resource_limit`; the memory report includes
+the plans (`workspace_bytes`, `current_bytes`, `peak_bytes`, and
+`transform_plan_bytes` alone), and the charge is returned when the plans go
+(reset, the next chained stream, the decoder's end). The default budget is
+128 MiB (`base_memory_bytes`) plus the largest legal stream's plans
+(`transform_plan_bytes()`: blocks 4096 and 8192, float64, computed from the
+same query on the running machine), so a caller on the default sees no new
+refusal; the C adapter's caller-buffer cap and the fuzz budget rise by the
+same bytes. A refused plan fails the setup with `allocation_failed`
+(STXlib's allocator) or `unsupported`.
 
 Dependency. stx_vorbis links `stxlib::algorithms` PUBLIC (the shifted FFT,
 and the CPU detection the explicit AVX2 synthesis already used). A standalone

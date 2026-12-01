@@ -4,7 +4,8 @@
 namespace {
 stx_vorbis::Limits bounded_limits() noexcept {
     stx_vorbis::Limits limits{};
-    limits.memory_bytes = 8 * 1024 * 1024;
+    // 8 MiB of decoder storage and the transform plans' charge (types.hpp).
+    limits.memory_bytes = 8 * 1024 * 1024 + stx_vorbis::transform_plan_bytes();
     limits.packet_bytes = 256 * 1024;
     limits.codebook_entries = 16384;
     limits.lookup_values = 65536;
@@ -45,7 +46,7 @@ void huffman(const std::span<const std::uint8_t> bytes, std::pmr::memory_resourc
         if (book.decode(reader, entry) != stx_vorbis::Status::ok) break;
 }
 void setup(const std::span<const std::uint8_t> bytes, const stx_vorbis::Limits& limits,
-           std::pmr::memory_resource* const memory, const bool audio) {
+           stx_vorbis::detail::Memory* const memory, const bool audio) {
     // Context is [u16 setup length][channels-1][block exponent pair][setup][audio].
     if (bytes.size() < 4) return;
     const std::size_t length = std::size_t{bytes[0]} | (std::size_t{bytes[1]} << 8);
@@ -99,7 +100,8 @@ void decoder(const std::span<const std::uint8_t> bytes, const stx_vorbis::Limits
 extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* const data, const std::size_t size) {
     if (size > 1024 * 1024) return 0;
     const std::span<const std::uint8_t> bytes(data, size);
-    const stx_vorbis::Limits limits = bounded_limits();
+    // Once per process: the plans' bytes are STXlib queries.
+    static const stx_vorbis::Limits limits = bounded_limits();
     stx_vorbis::detail::Memory memory(limits.memory_bytes, nullptr);
     try {
 #if STX_FUZZ_STAGE == 1

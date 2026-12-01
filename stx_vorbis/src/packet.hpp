@@ -3,9 +3,15 @@
 #include "synthesis.hpp"
 namespace stx_vorbis::detail {
 struct Workspace;
+// Synthesis::automatic's transform in the decoder's precision (float64);
+// the default memory budget counts this type's largest_plan_bytes()
+// (types.cpp).
+using DecoderImdct = ShiftedImdct<double>;
 using Synthesizer = void (*)(Workspace&, const Setup&, unsigned int, std::span<const double>, std::span<double>);
 struct Workspace final {
-    explicit Workspace(std::pmr::memory_resource* memory)
+    // Borrows memory (which must outlive the workspace): the vectors take
+    // their storage from it and the transform charges its plans to it.
+    explicit Workspace(Memory* memory)
         : spectrum(memory), floor_curve(memory), time(memory), previous(memory), pcm(memory),
           real(memory), imaginary(memory), classifications(memory), imdct(*memory) {}
     // Channel-major arrays; spectrum/floor stride=max_block/2, time stride=max_block.
@@ -29,8 +35,9 @@ struct Workspace final {
     std::uint64_t operations{0};
     std::uint64_t operation_limit{0};
     Butterfly butterfly{scalar_butterfly};
-    // Synthesis::automatic's transform: STXlib shifted plans, made at setup.
-    ShiftedImdct<double> imdct;
+    // Synthesis::automatic's transform: STXlib shifted plans, made at setup
+    // and charged to the decoder's Memory.
+    DecoderImdct imdct;
     Synthesizer synthesize{nullptr};
 };
 // In-place inverse coupling of two disjoint, equally sized channel spectra.

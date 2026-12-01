@@ -121,7 +121,11 @@ the decoder; its own synchronization policy remains the caller's responsibility.
 
 ## Bounds, allocation, and diagnostics
 
-Default limits are 128 MiB total decoder-owned storage, 256 KiB buffered input,
+Default limits are 128 MiB total decoder-owned storage plus the bytes of the
+shifted FFT plans the largest legal stream needs (`base_memory_bytes +
+transform_plan_bytes()`, `default_memory_bytes()`; the plans' bytes are STXlib's
+query on the running machine, since they depend on its first-level data cache),
+256 KiB buffered input,
 16 MiB assembled packet, 1 MiB metadata text, 16,384 comments, 16 concurrent Ogg
 serials, 4,096 chains, 1,048,576 entries per codebook, 8,388,608 expanded values per
 book, 1 MiB resynchronization distance, and 32 Mi abstract packet work units.
@@ -141,9 +145,12 @@ counts, chain/serial identity, granule origin, emitted frames, next sample coord
 status, and exact requested allocation bytes. `setup_bytes` includes the setup
 object and retained setup allocations; `workspace_bytes` counts retained workspace
 capacities. `current_bytes` and `peak_bytes` include decoder/Ogg state, input,
-metadata, setup, and scratch. They exclude allocator bookkeeping, the shifted FFT
-plans' tables and workspace (STXlib allocates them itself; two plans of at most
-4,096 points, made at setup, and not bounded by `memory_bytes`), caller-owned
+metadata, setup, and scratch, and the shifted FFT plans: STXlib allocates their
+state, tables and workspace itself, so the decoder asks STXlib for their exact
+bytes (`stxlib::fft::Plan64::bytes`) before making them and charges those bytes
+to `memory_bytes` like any other allocation (a charge over the limit fails as
+`resource_limit` before either plan is made); `workspace_bytes` includes them and
+`transform_plan_bytes` reports them alone. They exclude allocator bookkeeping, caller-owned
 Source/PullDecoder objects (including the 32 KiB pull buffer), C adapter objects and
 its arena/pool overhead, and C library FILE internals. Peak is lifetime peak; it
 is not reset at chain boundaries. Totals stay unknown until an EOS page is read.
