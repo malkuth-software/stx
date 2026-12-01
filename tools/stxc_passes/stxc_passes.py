@@ -41,7 +41,7 @@ merge added, and `check` then passes or names what needs a verdict.
 
 Scope: the configuration's scanned directories, minus the excluded ones
 and every third_party directory (vendored code, which a pinned provenance
-hash may check, as stx_vorbis's former BODFT copy had); each pass also leaves out its exempt zones: `host` (the host surface, which
+hash may check); each pass also leaves out its exempt zones: `host` (the host surface, which
 speaks foreign interfaces in their own types), `generated` (generated
 directories and every file whose first lines say it is generated: their
 generators change them), and any further paths.
@@ -870,8 +870,9 @@ def tidy_command(tidy: str, build: Path, chosen_passes: list[Pass], scope: Scope
                           '--header-filter=' + header_filter, '--extra-arg=-Wno-error',
                           '--extra-arg=-Wno-unknown-warning-option']
     # Vendored headers under any third_party directory stay as they are:
-    # the header filter alone let the rollup-2 sweep rewrite stx_vorbis's
-    # pinned BODFT copy. apply_fixes also drops their fixes after the run.
+    # the header filter alone once let a sweep rewrite a vendored copy
+    # whose provenance hash is pinned. apply_fixes also drops their fixes
+    # after the run.
     excluded: list[str] = [root + '/(.*/)?third_party/', *exempt_patterns(scope, chosen_passes)]
     command.append('--exclude-header-filter=' + '|'.join(excluded))
     command.extend('--extra-arg=' + warning for warning in warnings)
@@ -1475,8 +1476,8 @@ def scalar_end(lines: list[str], index: int, value: str) -> int:
 
 def drop_vendored_fixes(directory: Path, root: Path) -> int:
     """Removes from the fix files every replacement in a third_party file
-    (vendored code: stx_vorbis's pinned BODFT copy, which the rollup-2 sweep
-    rewrote through the header filter), and returns how many it removed.
+    (vendored code, which a sweep once rewrote through the header filter),
+    and returns how many it removed.
     A list left without items is written `[]`."""
     dropped: int = 0
     fix_file: Path

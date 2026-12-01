@@ -102,8 +102,8 @@ code, and the development programs written against LLVM's API). Every
 `third_party` directory is left out as well, whatever the configuration
 says: its units are never read, clang-tidy's `--exclude-header-filter`
 leaves out its headers, and `apply` drops any fix in a `third_party` file
-before it merges and applies them (as stx_vorbis's former BODFT copy
-needed: the first sweep broke its pinned provenance hash). Zones:
+before it merges and applies them (a pinned provenance hash refuses any
+change to vendored code, and the first sweep broke one). Zones:
 
 - `host`: the host surface (the platform hosts and the C ABI), which speaks
   foreign interfaces in their own types; exempt from the cast, bool,
