@@ -39,8 +39,9 @@ Every fixer is idempotent: on a tree it has already fixed it changes
 nothing, so after a merge brings in new code, `apply` fixes only what the
 merge added, and `check` then passes or names what needs a verdict.
 
-Scope: the configuration's scanned directories, minus the excluded ones;
-each pass also leaves out its exempt zones: `host` (the host surface, which
+Scope: the configuration's scanned directories, minus the excluded ones
+and every third_party directory (vendored code, which a pinned provenance
+hash may check: stx_vorbis's BODFT copy); each pass also leaves out its exempt zones: `host` (the host surface, which
 speaks foreign interfaces in their own types), `generated` (generated
 directories and every file whose first lines say it is generated: their
 generators change them), and any further paths.
@@ -868,9 +869,11 @@ def tidy_command(tidy: str, build: Path, chosen_passes: list[Pass], scope: Scope
     command: list[str] = [tidy, '-p', str(build), '--quiet', '--checks=-*,' + ','.join(checks),
                           '--header-filter=' + header_filter, '--extra-arg=-Wno-error',
                           '--extra-arg=-Wno-unknown-warning-option']
-    excluded: list[str] = exempt_patterns(scope, chosen_passes)
-    if excluded:
-        command.append('--exclude-header-filter=' + '|'.join(excluded))
+    # Vendored headers under any third_party directory stay as they are:
+    # the header filter alone let the rollup-2 sweep rewrite stx_vorbis's
+    # pinned BODFT copy. apply_fixes also drops their fixes after the run.
+    excluded: list[str] = [root + '/(.*/)?third_party/', *exempt_patterns(scope, chosen_passes)]
+    command.append('--exclude-header-filter=' + '|'.join(excluded))
     command.extend('--extra-arg=' + warning for warning in warnings)
     if options:
         command.append('--config=' + json.dumps({'CheckOptions': {k: str(v).lower() if isinstance(v, bool) else
@@ -1196,6 +1199,9 @@ def apply_fixes(config: Config, scope: Scope, gated: Pass, context: BuildContext
             return 0
         if not context.apply_replacements:
             raise PassError('no clang-apply-replacements beside the build\'s compiler or on PATH')
+        dropped: int = drop_vendored_fixes(directory, config.root)
+        if dropped:
+            print(f'{chosen.identifier}: left {dropped} fixes in third_party files alone')
         changed: set[Path] = normalise_fix_files(directory)
         completed: subprocess.CompletedProcess[str] = subprocess.run(
             [context.apply_replacements, '--ignore-insert-conflict', str(directory)], capture_output=True, text=True)
@@ -1418,6 +1424,106 @@ def yaml_scalar(value: str) -> str:
     if len(value) >= 2 and value[0] == '"' and value[-1] == '"':
         return re.sub(r'\\(.)', lambda escaped: escaped.group(1), value[1:-1])
     return value
+
+
+# A replacement's first line (`- FilePath:`), its text's key, and the
+# `Replacements:` key of a list that may have lost every item.
+FIX_ITEM: re.Pattern[str] = re.compile(r'^(?P<indent>[ \t]*)-[ \t]+FilePath:[ \t]*(?P<value>\S.*?)[ \t]*$')
+FIX_TEXT: re.Pattern[str] = re.compile(r'^[ \t]*ReplacementText:[ \t]*(?P<value>.*?)[ \t]*$')
+FIX_LIST: re.Pattern[str] = re.compile(r'^(?P<lead>[ \t]*Replacements:)[ \t]*$')
+
+
+def vendored(path: str, root: Path) -> bool:
+    """Whether a fix's file lies under a third_party directory (vendored
+    code, never rewritten): judged below the repository root when the file
+    is under it, so a checkout inside a third_party directory still fixes."""
+    real: str = os.path.realpath(path) if os.path.isabs(path) else path
+    try:
+        spelled: str = Path(real).relative_to(root.resolve()).as_posix()
+    except ValueError:
+        spelled = real
+    return 'third_party' in re.split(r'[\\/]', spelled)
+
+
+def scalar_end(lines: list[str], index: int, value: str) -> int:
+    """The index of the line where the YAML scalar `value`, which starts on
+    line `index`, ends: a quoted scalar runs over lines until its closing
+    quote ('' and backslash escapes do not close it)."""
+    if not value or value[0] not in '\'"':
+        return index
+    quote: str = value[0]
+    text: str = value[1:]
+    line_index: int = index
+    while True:
+        position: int = 0
+        while position < len(text):
+            character: str = text[position]
+            if quote == '"' and character == '\\':
+                position += 2
+                continue
+            if character == quote:
+                if quote == "'" and text[position + 1:position + 2] == "'":
+                    position += 2
+                    continue
+                return line_index
+            position += 1
+        line_index += 1
+        if line_index >= len(lines):
+            return len(lines) - 1
+        text = lines[line_index]
+
+
+def drop_vendored_fixes(directory: Path, root: Path) -> int:
+    """Removes from the fix files every replacement in a third_party file
+    (vendored code: stx_vorbis's pinned BODFT copy, which the rollup-2 sweep
+    rewrote through the header filter), and returns how many it removed.
+    A list left without items is written `[]`."""
+    dropped: int = 0
+    fix_file: Path
+    for fix_file in sorted(directory.glob('*.yaml')):
+        text: str = fix_file.read_text(encoding='utf-8')
+        lines: list[str] = text.splitlines(keepends=True)
+        bare: list[str] = [line.rstrip('\r\n') for line in lines]
+        kept: list[str] = []
+        index: int = 0
+        while index < len(lines):
+            item: re.Match[str] | None = FIX_ITEM.match(bare[index])
+            if item is None or not vendored(yaml_scalar(item.group('value')), root):
+                kept.append(lines[index])
+                index += 1
+                continue
+            # The item's keys run to its ReplacementText, the last one
+            # LLVM's writer prints; stop early at a line no deeper than
+            # the item's dash (a malformed item loses only its own lines).
+            depth: int = len(item.group('indent'))
+            end: int = index
+            following: int
+            for following in range(index + 1, len(lines)):
+                line: str = bare[following]
+                if line.strip() and len(line) - len(line.lstrip()) <= depth:
+                    break
+                end = following
+                replacement_text: re.Match[str] | None = FIX_TEXT.match(line)
+                if replacement_text is not None:
+                    end = scalar_end(bare, following, replacement_text.group('value'))
+                    break
+            dropped += 1
+            index = end + 1
+        if len(kept) == len(lines):
+            continue
+        position: int
+        for position in range(len(kept)):
+            empty: re.Match[str] | None = FIX_LIST.match(kept[position].rstrip('\r\n'))
+            if empty is None:
+                continue
+            depth = len(kept[position]) - len(kept[position].lstrip())
+            following_line: str = kept[position + 1].rstrip('\r\n') if position + 1 < len(kept) else ''
+            stripped: str = following_line.lstrip()
+            if not (re.match(r'-(\s|$)', stripped) and len(following_line) - len(stripped) >= depth):
+                ending: str = kept[position][len(kept[position].rstrip('\r\n')):]
+                kept[position] = empty.group('lead') + '    []' + ending
+        fix_file.write_text(''.join(kept), encoding='utf-8')
+    return dropped
 
 
 def normalise_fix_files(directory: Path) -> set[Path]:

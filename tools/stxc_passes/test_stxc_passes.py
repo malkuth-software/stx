@@ -22,6 +22,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -489,10 +490,101 @@ class FixFileTests(unittest.TestCase):
             self.assertEqual(passes.normalise_fix_files(fixes), {header})
             self.assertEqual((fixes / '1.yaml').read_text(encoding='utf-8'), second)
 
+    def test_fixes_in_third_party_files_are_dropped(self) -> None:
+        # stx_vorbis/third_party/bfft, rollup 2: the header filter let
+        # implicit-bool, c-style-cast and one-declarator rewrite the pinned
+        # BODFT copy, and stx's provenance check refused it at configure.
+        with tempfile.TemporaryDirectory() as directory:
+            root: Path = Path(directory).resolve()
+            vendored: Path = root / 'stx_vorbis' / 'third_party' / 'bfft' / 'src' / 'detail' / 'bodft_kernel.hpp'
+            own: Path = root / 'stx_vorbis' / 'src' / 'codec.hpp'
+            vendored.parent.mkdir(parents=True)
+            own.parent.mkdir(parents=True)
+            vendored.write_text('if (p) {}\n', encoding='utf-8')
+            own.write_text('if (q) {}\n', encoding='utf-8')
+            fixes: Path = root / 'fixes'
+            fixes.mkdir()
+            unit: str = f'{root}/stx_vorbis/src/codec.cpp'
+            (fixes / '0.yaml').write_text(fix_file(unit, str(vendored), 5, ' != nullptr'), encoding='utf-8')
+            (fixes / '1.yaml').write_text(fix_file(unit, str(own), 5, ' != nullptr'), encoding='utf-8')
+            # One diagnostic with a vendored replacement whose text runs over
+            # lines, between two of the repository's own.
+            mixed: list[str] = [
+                '---',
+                f"MainSourceFile:  '{unit}'",
+                'Diagnostics:',
+                '  - DiagnosticName:  readability-one-declarator',
+                '    DiagnosticMessage:',
+                "      Message:         'split'",
+                f"      FilePath:        '{own}'",
+                '      FileOffset:      1',
+                '      Replacements:',
+                f"        - FilePath:        '{own}'",
+                '          Offset:          1',
+                '          Length:          0',
+                "          ReplacementText: 'a'",
+                f'        - FilePath:        "{vendored}"',
+                '          Offset:          2',
+                '          Length:          0',
+                "          ReplacementText: 'int it''s;",
+                '',
+                "int b;'",
+                f"        - FilePath:        '{own}'",
+                '          Offset:          3',
+                '          Length:          0',
+                "          ReplacementText: 'c'",
+                '    Level:           Warning',
+                "    BuildDirectory:  '/build'",
+                '...',
+            ]
+            (fixes / '2.yaml').write_text('\n'.join(mixed) + '\n', encoding='utf-8')
+            kept: str = (fixes / '1.yaml').read_text(encoding='utf-8')
+            self.assertEqual(passes.drop_vendored_fixes(fixes, root), 2)
+            first: str = (fixes / '0.yaml').read_text(encoding='utf-8')
+            self.assertNotIn('- FilePath:', first)
+            self.assertIn('      Replacements:    []\n', first)
+            # The repository's own header keeps its fix, byte for byte.
+            self.assertEqual((fixes / '1.yaml').read_text(encoding='utf-8'), kept)
+            third: str = (fixes / '2.yaml').read_text(encoding='utf-8')
+            self.assertNotIn('third_party', third.split('Replacements:')[1])
+            self.assertNotIn('int b;', third)
+            self.assertEqual(third.count(f"- FilePath:        '{own}'"), 2)
+            self.assertIn("ReplacementText: 'c'\n    Level:", third)
+            self.assertEqual(passes.normalise_fix_files(fixes), {own})
+            # Idempotent.
+            self.assertEqual(passes.drop_vendored_fixes(fixes, root), 0)
+
+    def test_third_party_is_judged_below_the_root(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root: Path = Path(directory).resolve() / 'third_party' / 'checkout'
+            root.mkdir(parents=True)
+            self.assertFalse(passes.vendored(str(root / 'src' / 'a.hpp'), root))
+            self.assertTrue(passes.vendored(str(root / 'src' / 'third_party' / 'a.hpp'), root))
+            self.assertFalse(passes.vendored(str(root / 'src' / 'third_party_notes' / 'a.hpp'), root))
+
     def test_yaml_scalars(self) -> None:
         self.assertEqual(passes.yaml_scalar("'/a/it''s.hpp'"), "/a/it's.hpp")
         self.assertEqual(passes.yaml_scalar('"/a/b\\\\c.hpp"'), '/a/b\\c.hpp')
         self.assertEqual(passes.yaml_scalar('/a/b.hpp'), '/a/b.hpp')
+
+
+class TidyCommandTests(unittest.TestCase):
+    def test_third_party_headers_are_left_out(self) -> None:
+        tree: Tree = Tree({'src/a.cpp': 'void a();\n'})
+        try:
+            command: list[str] = passes.tidy_command('clang-tidy', Path('/build'), [tree.config.pass_named('shadow')],
+                                                     tree.scope, None, fixing=True)
+            filters: list[str] = [argument.split('=', 1)[1] for argument in command
+                                  if argument.startswith('--exclude-header-filter=')]
+            self.assertEqual(len(filters), 1, command)
+            root: str = re.escape(str(tree.config.root))
+            self.assertIn(root + '/(.*/)?third_party/', filters[0].split('|'))
+            self.assertIsNotNone(re.search(filters[0], f'{tree.root}/src/codec/third_party/bfft/k.hpp'))
+            self.assertIsNotNone(re.search(filters[0], f'{tree.root}/third_party/k.hpp'))
+            self.assertIsNone(re.search(filters[0], f'{tree.root}/src/codec/k.hpp'))
+            self.assertIsNone(re.search(filters[0], f'{tree.root}/src/third_party_notes/k.hpp'))
+        finally:
+            tree.close()
 
 
 class ResidueTests(unittest.TestCase):
@@ -659,6 +751,25 @@ FIXTURE_FILES: dict[str, str] = {
 
         void disconnect_lifecycle(Attachment& attachment) noexcept { attachment.disconnect(); }
         ''',
+    # A vendored header (stx_vorbis's pinned BODFT copy, rollup 2): every
+    # fixer has a finding in it, and it must stay byte-identical.
+    'src/core/third_party/bodft/kernel.hpp': '''\
+        #pragma once
+
+        namespace vendored {
+        inline int count_set(const int* values, int size) {
+            int total, index;
+            total = 0;
+            for (index = 0; index < size; ++index) if (values[index]) total += 1;
+            return values ? total : 0;
+        }
+        } // namespace vendored
+        ''',
+    'src/core/codec.cpp': '''\
+        #include "third_party/bodft/kernel.hpp"
+
+        bool codec_ready(const bool ready) noexcept { return ready && vendored::count_set(nullptr, 0) == 0; }
+        ''',
     # initialised: the host's platform types, a pointer or an integer or a
     # struct by target (pthread_t, sigset_t; rollup 2 wrote `= NULL`, `= 0`).
     'src/host/signals.cpp': '''\
@@ -802,6 +913,9 @@ class FixtureTests(unittest.TestCase):
         self.assert_compiles()
         attachment: str = after['src/core/accelerator/attachment.hpp']
         self.assertEqual(attachment.count('nullptr'), 1, attachment)
+        # Vendored code stays byte-identical.
+        self.assertEqual(after['src/core/third_party/bodft/kernel.hpp'],
+                         before['src/core/third_party/bodft/kernel.hpp'])
         # Left to hand fixes: the host's platform types and Objective-C++.
         self.assertEqual(after['src/host/signals.cpp'], before['src/host/signals.cpp'])
         if self.sdk:
