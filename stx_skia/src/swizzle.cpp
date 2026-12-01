@@ -3,6 +3,7 @@
 // Only standard headers: this library links no Skia code. Skia's SkOpts::RGBA_to_BGRA is the
 // reference for results and speed, not a dependency.
 #include <bit>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <functional>

@@ -40,6 +40,8 @@
 #include <stxlib/crc32c.hpp>
 
 #include <atomic>
+#include <cstddef>
+#include <cstdint>
 #include <new>
 
 namespace stx_fontpack {
@@ -423,8 +425,8 @@ bool number_classes(const Loader& loader, const ClassStart& from, std::uint32_t 
         }
         const std::uint32_t symbol = pairs[pair_at];
         pair_at += 1;
-        std::uint32_t base;
-        std::uint32_t count;
+        std::uint32_t base = 0;
+        std::uint32_t count = 0;
         if (symbol != kCffPairEscape) {
             base = loader.pair_base[symbol];
             count = loader.pair_count[symbol];
@@ -1137,8 +1139,8 @@ bool rebuild_glyf(Loader& loader, Worker& worker, const FontEntry& font, const T
                 if (payload == nullptr) {
                     return false;
                 }
-                std::int32_t dx;
-                std::int32_t dy;
+                std::int32_t dx = 0;
+                std::int32_t dy = 0;
                 triplet_decode(flag, payload, dx, dy);
                 if (dx < -32768 || dx > 32767 || dy < -32768 || dy > 32767) {
                     return false;
@@ -1372,8 +1374,8 @@ void job_cff_chunk(Loader& loader, const Job& job, Worker& worker) {
         std::int32_t mask_length = -1;
         for (;;) {
             const std::uint32_t symbol = take(pairs);
-            std::uint32_t op;
-            std::uint32_t count;
+            std::uint32_t op = 0;
+            std::uint32_t count = 0;
             if (symbol != kCffPairEscape) {
                 op = loader.pair_op[symbol];
                 count = loader.pair_count[symbol];

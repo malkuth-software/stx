@@ -22,6 +22,8 @@
 #include "detail/base.hpp"
 #include "stx_fontpack/limits.hpp"
 #include "stx_fontpack/runtime.hpp"
+#include <cstddef>
+#include <cstdint>
 
 namespace stx_fontpack {
 

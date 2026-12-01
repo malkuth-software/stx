@@ -1,5 +1,6 @@
 #pragma once
 #include "setup.hpp"
+#include <cstddef>
 namespace stx_vorbis::detail {
 // All spans are disjoint except real/imaginary are updated in place. Coefficients
 // are positive-angle twiddles. Each dispatch processes one complete FFT stage;

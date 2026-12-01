@@ -9,6 +9,8 @@
 #include <stxlib/crc32c.hpp>
 
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <span>
 
@@ -1556,7 +1558,7 @@ std::string trimmed(const std::string& line) {
 // The packer's own copy of the loader's limits, as messages.
 bool group_within_limits(const ContainerGroup& group, std::string& error) {
     if (group.name.empty() || group.name.size() > kMaxNameBytes) {
-        error = "group name length outside 1.." + std::to_string(static_cast<unsigned>(kMaxNameBytes)) + ": " + group.name;
+        error = "group name length outside 1.." + std::to_string(static_cast<std::uint32_t>(kMaxNameBytes)) + ": " + group.name;
         return false;
     }
     for (std::size_t f = 0; f < group.fonts.size(); f += 1) {
@@ -1660,7 +1662,7 @@ bool manifest_groups(const std::string& text, const std::vector<PackInput>& font
         patterns.back().push_back(line);
     }
     if (found.empty() || found.size() > kMaxGroups) {
-        error = "the manifest must name 1.." + std::to_string(static_cast<unsigned>(kMaxGroups)) + " groups";
+        error = "the manifest must name 1.." + std::to_string(static_cast<std::uint32_t>(kMaxGroups)) + " groups";
         return false;
     }
     // Each font joins the first group, in manifest order, with a pattern
@@ -1734,8 +1736,8 @@ bool pack_fonts(const std::vector<PackInput>& fonts, const std::vector<PackGroup
         }
     }
     if (groups.empty() || groups.size() > kMaxGroups || font_total > kMaxFonts) {
-        error = "a pack holds 1.." + std::to_string(static_cast<unsigned>(kMaxGroups)) + " groups and at most " +
-                std::to_string(static_cast<unsigned>(kMaxFonts)) + " fonts";
+        error = "a pack holds 1.." + std::to_string(static_cast<std::uint32_t>(kMaxGroups)) + " groups and at most " +
+                std::to_string(static_cast<std::uint32_t>(kMaxFonts)) + " fonts";
         return false;
     }
     std::vector<ContainerGroup> coded(groups.size());

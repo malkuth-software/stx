@@ -1,6 +1,8 @@
 #pragma once
 #include "decoder.hpp"
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 namespace stx_vorbis {
 // Source is borrowed by PullDecoder and must outlive it. read returns ok with

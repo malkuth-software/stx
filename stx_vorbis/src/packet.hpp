@@ -1,13 +1,14 @@
 #pragma once
 #include "shifted_imdct.hpp"
 #include "synthesis.hpp"
+#include <cstdint>
 namespace stx_vorbis::detail {
 struct Workspace;
 // Synthesis::automatic's transform in the decoder's precision (float64);
 // the default memory budget counts this type's largest_plan_bytes()
 // (types.cpp).
 using DecoderImdct = ShiftedImdct<double>;
-using Synthesizer = void (*)(Workspace&, const Setup&, unsigned int, std::span<const double>, std::span<double>);
+using Synthesizer = void (*)(Workspace&, const Setup&, std::uint32_t, std::span<const double>, std::span<double>);
 struct Workspace final {
     // Borrows memory (which must outlive the workspace): the vectors take
     // their storage from it and the transform charges its plans to it.
@@ -22,16 +23,16 @@ struct Workspace final {
     std::pmr::vector<float> pcm;
     std::pmr::vector<double> real;
     std::pmr::vector<double> imaginary;
-    std::pmr::vector<unsigned int> classifications;
+    std::pmr::vector<std::uint32_t> classifications;
     std::array<bool, 255> floor_present{};
     std::array<bool, 255> residue_present{};
-    std::array<unsigned int, 255> bundle{};
-    std::array<int, 250> floor_y{};
+    std::array<std::uint32_t, 255> bundle{};
+    std::array<std::int32_t, 250> floor_y{};
     std::array<bool, 250> floor_active{};
     std::array<double, 255> lsp{};
-    unsigned int previous_block{0};
-    unsigned int stride{0};
-    unsigned int frames{0};
+    std::uint32_t previous_block{0};
+    std::uint32_t stride{0};
+    std::uint32_t frames{0};
     std::uint64_t operations{0};
     std::uint64_t operation_limit{0};
     Butterfly butterfly{scalar_butterfly};

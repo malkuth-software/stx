@@ -5,6 +5,8 @@
 
 #include "detail/base.hpp"
 #include "stx_fontpack/limits.hpp"
+#include <cstddef>
+#include <cstdint>
 
 namespace stx_fontpack {
 
@@ -290,8 +292,8 @@ enum : std::uint32_t { kTripletClassCount = 12 };
 
 inline void triplet_decode(std::uint32_t flag, const std::uint8_t* in, std::int32_t& dx, std::int32_t& dy) {
     const std::uint32_t f = flag & 127u;
-    std::int32_t x;
-    std::int32_t y;
+    std::int32_t x = 0;
+    std::int32_t y = 0;
     if (f < 10) {
         y = static_cast<std::int32_t>(((f & 14u) << 7) + in[0]);
         dx = 0;

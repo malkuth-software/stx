@@ -4,58 +4,60 @@
 
 #include <algorithm>
 #include <bit>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 
 namespace stx_zlib {
 namespace {
-constexpr unsigned absent = std::numeric_limits<std::uint32_t>::max();
-constexpr std::array<unsigned, 29> length_base{
+constexpr std::uint32_t absent = std::numeric_limits<std::uint32_t>::max();
+constexpr std::array<std::uint32_t, 29> length_base{
     3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258};
-constexpr std::array<unsigned, 29> length_extra{
+constexpr std::array<std::uint32_t, 29> length_extra{
     0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0};
-constexpr std::array<unsigned, 30> distance_base{
+constexpr std::array<std::uint32_t, 30> distance_base{
     1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,1025,1537,
     2049,3073,4097,6145,8193,12289,16385,24577};
-constexpr std::array<unsigned, 19> code_order{16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
+constexpr std::array<std::uint32_t, 19> code_order{16,17,18,0,8,7,9,6,10,5,11,4,12,3,13,2,14,1,15};
 
-constexpr std::array<unsigned, 259> make_length_symbols() noexcept {
-    std::array<unsigned, 259> result{};
+constexpr std::array<std::uint32_t, 259> make_length_symbols() noexcept {
+    std::array<std::uint32_t, 259> result{};
     for (unsigned index = 0; index < length_base.size(); ++index) {
-        const unsigned end = index == 28 ? 259 : length_base[index + 1];
-        for (unsigned length = length_base[index]; length < end; ++length) result[length] = index;
+        const std::uint32_t end = index == 28 ? 259 : length_base[index + 1];
+        for (std::uint32_t length = length_base[index]; length < end; ++length) result[length] = index;
     }
     return result;
 }
-constexpr std::array<unsigned, 259> length_symbols = make_length_symbols();
+constexpr std::array<std::uint32_t, 259> length_symbols = make_length_symbols();
 
-unsigned distance_symbol(unsigned distance) noexcept {
+std::uint32_t distance_symbol(std::uint32_t distance) noexcept {
     if (distance <= 4) return distance - 1;
-    const unsigned high = static_cast<unsigned>(std::bit_width(distance - 1) - 1);
-    const unsigned code = 2 * high + (((distance - 1) >> (high - 1)) & 1U);
+    const std::uint32_t high = static_cast<std::uint32_t>(std::bit_width(distance - 1) - 1);
+    const std::uint32_t code = 2 * high + (((distance - 1) >> (high - 1)) & 1U);
     return code;
 }
-constexpr unsigned reversed(unsigned value, unsigned count) noexcept {
-    unsigned result = 0;
-    for (unsigned index = 0; index < count; ++index) {
+constexpr std::uint32_t reversed(std::uint32_t value, std::uint32_t count) noexcept {
+    std::uint32_t result = 0;
+    for (std::uint32_t index = 0; index < count; ++index) {
         result = (result << 1U) | (value & 1U);
         value >>= 1U;
     }
     return result;
 }
-constexpr unsigned fixed_length(unsigned symbol) noexcept {
+constexpr std::uint32_t fixed_length(std::uint32_t symbol) noexcept {
     if (symbol < 144) return 8;
     if (symbol < 256) return 9;
     if (symbol < 280) return 7;
     return 8;
 }
-constexpr unsigned fixed_code(unsigned symbol) noexcept {
-    unsigned code = 0;
+constexpr std::uint32_t fixed_code(std::uint32_t symbol) noexcept {
+    std::uint32_t code = 0;
     if (symbol < 144) code = 0x30U + symbol;
     else if (symbol < 256) code = 0x190U + symbol - 144;
     else if (symbol < 280) code = symbol - 256;
     else code = 0xc0U + symbol - 280;
-    const unsigned result = reversed(code, fixed_length(symbol));
+    const std::uint32_t result = reversed(code, fixed_length(symbol));
     return result;
 }
 struct FixedTables final {
@@ -66,11 +68,11 @@ struct FixedTables final {
 };
 constexpr FixedTables make_fixed_tables() noexcept {
     FixedTables result{};
-    for (unsigned symbol = 0; symbol < 286; ++symbol) {
+    for (std::uint32_t symbol = 0; symbol < 286; ++symbol) {
         result.literal_lengths[symbol] = static_cast<std::uint8_t>(fixed_length(symbol));
         result.literal_codes[symbol] = static_cast<std::uint16_t>(fixed_code(symbol));
     }
-    for (unsigned symbol = 0; symbol < 30; ++symbol) {
+    for (std::uint32_t symbol = 0; symbol < 30; ++symbol) {
         result.distance_lengths[symbol] = 5;
         result.distance_codes[symbol] = static_cast<std::uint16_t>(reversed(symbol, 5));
     }
@@ -111,19 +113,19 @@ DeflateError DeflateStream::reset(const DeflateOptions& options) noexcept {
         options.input_limit.value == maximum || options.output_limit.value == maximum ||
         options.work_limit.value == maximum) return DeflateError::invalid_argument;
     options_ = options;
-    level_ = options.level == -1 ? 6U : static_cast<unsigned>(options.level);
+    level_ = options.level == -1 ? 6U : static_cast<std::uint32_t>(options.level);
     // Match the reference's level policy; algorithm measurements must not
     // silently obtain speed by assigning a smaller search to the same level.
-    constexpr std::array<unsigned, 10> chains{0,4,8,32,16,32,128,256,1024,4096};
-    constexpr std::array<unsigned, 10> nice{0,8,16,32,16,32,128,128,258,258};
-    constexpr std::array<unsigned, 10> good{0,4,4,4,4,8,8,8,32,32};
-    constexpr std::array<unsigned, 10> lazy_limits{0,4,5,6,4,16,16,32,128,258};
+    constexpr std::array<std::uint32_t, 10> chains{0,4,8,32,16,32,128,256,1024,4096};
+    constexpr std::array<std::uint32_t, 10> nice{0,8,16,32,16,32,128,128,258,258};
+    constexpr std::array<std::uint32_t, 10> good{0,4,4,4,4,8,8,8,32,32};
+    constexpr std::array<std::uint32_t, 10> lazy_limits{0,4,5,6,4,16,16,32,128,258};
     chain_limit_ = chains[level_];
     nice_length_ = nice[level_];
     good_length_ = good[level_];
     lazy_limit_ = lazy_limits[level_];
     hash_count_ = 1U << (options.memory_level + 7);
-    const unsigned window_bits = options.format == DeflateFormat::zlib && options.window_bits == 8 ?
+    const std::uint32_t window_bits = options.format == DeflateFormat::zlib && options.window_bits == 8 ?
         9 : options.window_bits;
     window_size_ = std::size_t{1} << window_bits;
     phase_ = Phase::active;
@@ -140,9 +142,9 @@ DeflateError DeflateStream::reset(const DeflateOptions& options) noexcept {
     bit_count_ = 0;
     adler_ = 1;
     if (options.format == DeflateFormat::zlib) {
-        const unsigned cmf = ((window_bits - 8) << 4U) | 8U;
-        const unsigned hint = level_ <= 1 ? 0U : (level_ <= 5 ? 1U : (level_ == 6 ? 2U : 3U));
-        unsigned header = (cmf << 8U) | (hint << 6U);
+        const std::uint32_t cmf = ((window_bits - 8) << 4U) | 8U;
+        const std::uint32_t hint = level_ <= 1 ? 0U : (level_ <= 5 ? 1U : (level_ == 6 ? 2U : 3U));
+        std::uint32_t header = (cmf << 8U) | (hint << 6U);
         header += (31U - header % 31U) % 31U;
         pending_[0] = static_cast<std::byte>(header >> 8U);
         pending_[1] = static_cast<std::byte>(header & 255U);
@@ -151,11 +153,11 @@ DeflateError DeflateStream::reset(const DeflateOptions& options) noexcept {
     return DeflateError::none;
 }
 DeflateStream::Prefix DeflateStream::prefix_at(std::size_t position) const noexcept {
-    const unsigned first = std::to_integer<unsigned>(data_[position]);
-    const unsigned second = std::to_integer<unsigned>(data_[position + 1]);
-    const unsigned third = std::to_integer<unsigned>(data_[position + 2]);
-    const unsigned pair = (first << hash_shift_) ^ second;
-    const unsigned bucket = ((pair << hash_shift_) ^ third) & (hash_count_ - 1);
+    const std::uint32_t first = std::to_integer<std::uint32_t>(data_[position]);
+    const std::uint32_t second = std::to_integer<std::uint32_t>(data_[position + 1]);
+    const std::uint32_t third = std::to_integer<std::uint32_t>(data_[position + 2]);
+    const std::uint32_t pair = (first << hash_shift_) ^ second;
+    const std::uint32_t bucket = ((pair << hash_shift_) ^ third) & (hash_count_ - 1);
     const Prefix result{bucket, first | (second << 8U)};
     return result;
 }
@@ -165,13 +167,13 @@ void DeflateStream::insert(std::size_t position) noexcept {
     heads_[prefix.bucket] = (prefix.tag << 16U) | static_cast<std::uint32_t>(position);
 }
 void DeflateStream::rebase_links(std::span<const std::uint32_t> source,
-    std::span<std::uint32_t> destination, unsigned discarded, unsigned retained) noexcept {
+    std::span<std::uint32_t> destination, std::uint32_t discarded, std::uint32_t retained) noexcept {
     // Equal extents; destination is identical to source or starts before it.
     // Forward traversal permits overlap and fuses movement with rebasing.
     for (std::size_t index = 0; index < source.size(); ++index) {
         const std::uint32_t link = source[index];
-        const unsigned position = link & 65535U;
-        const unsigned shifted = position - discarded;
+        const std::uint32_t position = link & 65535U;
+        const std::uint32_t shifted = position - discarded;
         // Unsigned underflow rejects positions before the retained window.
         // Absent is separate: 65535 itself is never an inserted position.
         const bool live = position != 65535U && shifted < retained;
@@ -180,15 +182,15 @@ void DeflateStream::rebase_links(std::span<const std::uint32_t> source,
 }
 template<bool Checked>
 [[gnu::always_inline]] inline DeflateStream::Match DeflateStream::search_match(
-    std::size_t position, std::size_t maximum, unsigned attempts, unsigned link, unsigned tag,
-    unsigned minimum_length, std::uint64_t allowance) const noexcept {
+    std::size_t position, std::size_t maximum, std::uint32_t attempts, std::uint32_t link, std::uint32_t tag,
+    std::uint32_t minimum_length, std::uint64_t allowance) const noexcept {
     Match best{};
     best.length = minimum_length;
     // Search visits at most 4096 candidates, each comparing at most 258
     // bytes. Its effort fits uint32; publish it once after this read-only
     // kernel, keeping stream-state stores out of the dependent lookup chain.
     const std::size_t oldest = position > window_size_ ? position - window_size_ : 0;
-    for (unsigned searched = 0; searched < attempts && (link & 65535U) != 65535U; ++searched) {
+    for (std::uint32_t searched = 0; searched < attempts && (link & 65535U) != 65535U; ++searched) {
         if constexpr (Checked) {
             if (best.work == allowance) {
                 best.exhausted = true;
@@ -196,7 +198,7 @@ template<bool Checked>
             }
         }
         ++best.work;
-        const unsigned candidate = link & 65535U;
+        const std::uint32_t candidate = link & 65535U;
         // Links are strictly older than this position. Compare with the
         // prepared lower bound; calculate a distance only for a winning match.
         if (candidate < oldest) break;
@@ -228,10 +230,10 @@ template<bool Checked>
                 if (left != right) {
                     const std::uint64_t difference = left ^ right;
                     if constexpr (std::endian::native == std::endian::little) {
-                        length += static_cast<unsigned>(std::countr_zero(difference)) / 8;
+                        length += static_cast<std::uint32_t>(std::countr_zero(difference)) / 8;
                         mismatch = true;
                     } else if constexpr (std::endian::native == std::endian::big) {
-                        length += static_cast<unsigned>(std::countl_zero(difference)) / 8;
+                        length += static_cast<std::uint32_t>(std::countl_zero(difference)) / 8;
                         mismatch = true;
                     }
                     break;
@@ -250,8 +252,8 @@ template<bool Checked>
                 ++length;
             }
             if (length >= 3 && length > best.length) {
-                best.length = static_cast<unsigned>(length);
-                best.distance = static_cast<unsigned>(position - candidate);
+                best.length = static_cast<std::uint32_t>(length);
+                best.distance = static_cast<std::uint32_t>(position - candidate);
                 if (length == maximum || length >= nice_length_) break;
             }
         }
@@ -260,21 +262,21 @@ template<bool Checked>
     return best;
 }
 [[gnu::noinline]] DeflateStream::Match DeflateStream::search_checked(
-    std::size_t position, std::size_t maximum, unsigned attempts, unsigned link,
-    unsigned tag, unsigned minimum_length, std::uint64_t allowance) const noexcept {
+    std::size_t position, std::size_t maximum, std::uint32_t attempts, std::uint32_t link,
+    std::uint32_t tag, std::uint32_t minimum_length, std::uint64_t allowance) const noexcept {
     // Keep the exact-budget fallback out of each expanded hot query. Its
     // semantics remain identical; only the placement of checks differs.
     const Match result = search_match<true>(position, maximum, attempts, link, tag, minimum_length, allowance);
     return result;
 }
 [[gnu::always_inline]] inline DeflateStream::Match DeflateStream::find_match(
-    std::size_t position, std::size_t end, unsigned link, unsigned tag,
-    unsigned minimum_length, std::uint64_t allowance) const noexcept {
+    std::size_t position, std::size_t end, std::uint32_t link, std::uint32_t tag,
+    std::uint32_t minimum_length, std::uint64_t allowance) const noexcept {
     Match result{};
     result.length = minimum_length;
     const std::size_t maximum = std::min<std::size_t>(258, end - position);
     if (maximum < 3 || maximum <= minimum_length || (link & 65535U) == 65535U) return result;
-    const unsigned attempts = minimum_length >= good_length_ ? chain_limit_ / 4 : chain_limit_;
+    const std::uint32_t attempts = minimum_length >= good_length_ ? chain_limit_ / 4 : chain_limit_;
     // One visit plus at most maximum byte work and one re-read word per
     // candidate, including the mixed-endian scalar fallback. Proving the
     // whole query fits removes changing quota checks from its inner loops;
@@ -287,7 +289,7 @@ template<bool Checked>
     }
     return result;
 }
-void DeflateStream::append_token(unsigned value, unsigned distance, std::size_t& count) noexcept {
+void DeflateStream::append_token(std::uint32_t value, std::uint32_t distance, std::size_t& count) noexcept {
     // Every token consumes at least one input byte. tokenize reserves work for
     // block_live_ appends, and block_live_ never exceeds tokens_.size().
     tokens_[count] = Token{static_cast<std::uint16_t>(value), static_cast<std::uint16_t>(distance)};
@@ -295,8 +297,8 @@ void DeflateStream::append_token(unsigned value, unsigned distance, std::size_t&
     if (distance == 0) {
         ++literal_frequency_[value];
     } else {
-        const unsigned length = length_symbols[value];
-        const unsigned code = distance_symbol(distance);
+        const std::uint32_t length = length_symbols[value];
+        const std::uint32_t code = distance_symbol(distance);
         ++literal_frequency_[257 + length];
         ++distance_frequency_[code];
         extra_cost_ += length_extra[length];
@@ -314,7 +316,7 @@ bool DeflateStream::tokenize() noexcept {
     if (!charge(block_live_)) return false;
     if (options_.strategy == DeflateStrategy::huffman_only) {
         for (std::size_t position = history_live_; position < end; ++position) {
-            append_token(std::to_integer<unsigned>(data_[position]), 0, count);
+            append_token(std::to_integer<std::uint32_t>(data_[position]), 0, count);
         }
         token_count_ = count;
         return true;
@@ -332,10 +334,10 @@ bool DeflateStream::tokenize() noexcept {
                 }
             }
             if (length >= 3) {
-                append_token(static_cast<unsigned>(length), 1, count);
+                append_token(static_cast<std::uint32_t>(length), 1, count);
                 position += length;
             } else {
-                append_token(std::to_integer<unsigned>(data_[position]), 0, count);
+                append_token(std::to_integer<std::uint32_t>(data_[position]), 0, count);
                 ++position;
             }
         }
@@ -346,12 +348,12 @@ bool DeflateStream::tokenize() noexcept {
     const std::size_t history_tail_count = std::min<std::size_t>(history_live_, 2);
     if (!charge(block_live_ + history_tail_count)) return false;
     std::size_t history_begin = history_live_ - history_tail_count;
-    const unsigned maximum_buckets = 1U << (options_.memory_level + 7);
-    const unsigned useful_buckets = std::bit_ceil(std::max(256U, 2 * static_cast<unsigned>(end)));
-    const unsigned desired_buckets = std::min(maximum_buckets, useful_buckets);
+    const std::uint32_t maximum_buckets = 1U << (options_.memory_level + 7);
+    const std::uint32_t useful_buckets = std::bit_ceil(std::max(256U, 2 * static_cast<std::uint32_t>(end)));
+    const std::uint32_t desired_buckets = std::min(maximum_buckets, useful_buckets);
     if (key_end != 0 && (!hash_ready_ || desired_buckets > hash_count_)) {
         hash_count_ = desired_buckets;
-        hash_shift_ = static_cast<unsigned>((std::bit_width(hash_count_ - 1) + 2) / 3);
+        hash_shift_ = static_cast<std::uint32_t>((std::bit_width(hash_count_ - 1) + 2) / 3);
         if (!charge(hash_count_ + history_live_)) return false;
         std::fill_n(heads_.begin(), hash_count_, absent);
         hash_ready_ = true;
@@ -371,7 +373,7 @@ bool DeflateStream::tokenize() noexcept {
     Match lookahead{};
     while (position < key_end) {
         const Prefix prefix = prefix_at(position);
-        const unsigned link = heads_[prefix.bucket];
+        const std::uint32_t link = heads_[prefix.bucket];
         // Probe and insert share the prefix calculation and head load. Search
         // starts from the saved old head, so it cannot match the current byte.
         previous_[position] = link;
@@ -405,7 +407,7 @@ bool DeflateStream::tokenize() noexcept {
             }
         }
         if (match.length < 3) {
-            append_token(std::to_integer<unsigned>(data_[position]), 0, count);
+            append_token(std::to_integer<std::uint32_t>(data_[position]), 0, count);
             ++position;
             continue;
         }
@@ -421,7 +423,7 @@ bool DeflateStream::tokenize() noexcept {
         }
         position += match.length;
     }
-    for (; position < end; ++position) append_token(std::to_integer<unsigned>(data_[position]), 0, count);
+    for (; position < end; ++position) append_token(std::to_integer<std::uint32_t>(data_[position]), 0, count);
     token_count_ = count;
     work_total_.value += allowance - remaining;
     return true;
@@ -432,38 +434,38 @@ bool DeflateStream::WeightOrder::operator()(const WeightedSymbol& left, const We
     return left.symbol < right.symbol;
 }
 bool DeflateStream::build_tree(std::span<const std::uint32_t> frequencies,
-    std::span<std::uint8_t> lengths, std::span<std::uint16_t> codes, unsigned maximum) noexcept {
-    const unsigned alphabet = static_cast<unsigned>(frequencies.size());
+    std::span<std::uint8_t> lengths, std::span<std::uint16_t> codes, std::uint32_t maximum) noexcept {
+    const std::uint32_t alphabet = static_cast<std::uint32_t>(frequencies.size());
     if (!charge(64U * alphabet + 512U)) return false;
     std::fill(lengths.begin(), lengths.end(), 0);
     std::fill(codes.begin(), codes.end(), 0);
-    unsigned active = 0;
-    for (unsigned symbol = 0; symbol < alphabet; ++symbol) {
+    std::uint32_t active = 0;
+    for (std::uint32_t symbol = 0; symbol < alphabet; ++symbol) {
         if (frequencies[symbol] == 0) continue;
         sorted_[active] = WeightedSymbol{frequencies[symbol], symbol};
         ++active;
     }
     // Two leaves give a complete tree even for empty/no-match blocks. Dummy
     // leaves affect the tree only; original frequencies still determine cost.
-    for (unsigned symbol = 0; active < 2 && symbol < alphabet; ++symbol) {
+    for (std::uint32_t symbol = 0; active < 2 && symbol < alphabet; ++symbol) {
         if (frequencies[symbol] != 0) continue;
         sorted_[active] = WeightedSymbol{1, symbol};
         ++active;
     }
     std::sort(sorted_.begin(), sorted_.begin() + active, WeightOrder{});
-    for (unsigned index = 0; index < active; ++index) {
+    for (std::uint32_t index = 0; index < active; ++index) {
         nodes_[index] = Node{sorted_[index].weight, 0, absent};
     }
     // Sorted leaves and newly formed parents are two monotone queues. Each
     // node is selected once. Equal weights prefer a leaf, then queue order;
     // this also minimizes maximum depth among unconstrained optimal trees.
-    unsigned leaf = 0;
-    unsigned parent = active;
-    unsigned next = active;
-    const unsigned node_count = 2 * active - 1;
+    std::uint32_t leaf = 0;
+    std::uint32_t parent = active;
+    std::uint32_t next = active;
+    const std::uint32_t node_count = 2 * active - 1;
     while (next < node_count) {
-        std::array<unsigned, 2> children{};
-        for (unsigned child = 0; child < 2; ++child) {
+        std::array<std::uint32_t, 2> children{};
+        for (std::uint32_t child = 0; child < 2; ++child) {
             if (leaf < active && (parent == next || nodes_[leaf].weight <= nodes_[parent].weight)) {
                 children[child] = leaf;
                 ++leaf;
@@ -479,23 +481,23 @@ bool DeflateStream::build_tree(std::span<const std::uint32_t> frequencies,
     }
     // Parent indices are greater than child indices. One reverse traversal
     // replaces walking from each leaf to the root separately.
-    for (unsigned index = node_count - 1; index != 0;) {
+    for (std::uint32_t index = node_count - 1; index != 0;) {
         --index;
         nodes_[index].depth = nodes_[nodes_[index].parent].depth + 1;
     }
-    std::array<unsigned, 16> counts{};
-    unsigned used = 0;
-    for (unsigned index = 0; index < active; ++index) {
-        const unsigned depth = std::min(nodes_[index].depth, maximum);
+    std::array<std::uint32_t, 16> counts{};
+    std::uint32_t used = 0;
+    for (std::uint32_t index = 0; index < active; ++index) {
+        const std::uint32_t depth = std::min(nodes_[index].depth, maximum);
         ++counts[depth];
         used += 1U << (maximum - depth);
     }
     // Repair the Kraft sum after clamping deep leaves. Splitting one shorter
     // leaf preserves its weight; removing one maximum-depth leaf reduces the
     // sum by exactly one slot while preserving the total number of leaves.
-    const unsigned capacity = 1U << maximum;
+    const std::uint32_t capacity = 1U << maximum;
     while (used > capacity) {
-        unsigned depth = maximum - 1;
+        std::uint32_t depth = maximum - 1;
         while (depth != 0 && counts[depth] == 0) --depth;
         if (depth == 0 || counts[maximum] == 0) return fail(DeflateError::workspace_overflow);
         --counts[depth];
@@ -503,21 +505,21 @@ bool DeflateStream::build_tree(std::span<const std::uint32_t> frequencies,
         --counts[maximum];
         --used;
     }
-    unsigned index = 0;
+    std::uint32_t index = 0;
     for (unsigned depth = maximum; depth != 0; --depth) {
-        for (unsigned count = 0; count < counts[depth]; ++count) {
+        for (std::uint32_t count = 0; count < counts[depth]; ++count) {
             lengths[sorted_[index].symbol] = static_cast<std::uint8_t>(depth);
             ++index;
         }
     }
-    std::array<unsigned, 16> next_code{};
-    unsigned code = 0;
-    for (unsigned depth = 1; depth <= maximum; ++depth) {
+    std::array<std::uint32_t, 16> next_code{};
+    std::uint32_t code = 0;
+    for (std::uint32_t depth = 1; depth <= maximum; ++depth) {
         code = (code + counts[depth - 1]) << 1U;
         next_code[depth] = code;
     }
-    for (unsigned symbol = 0; symbol < alphabet; ++symbol) {
-        const unsigned depth = lengths[symbol];
+    for (std::uint32_t symbol = 0; symbol < alphabet; ++symbol) {
+        const std::uint32_t depth = lengths[symbol];
         if (depth == 0) continue;
         codes[symbol] = static_cast<std::uint16_t>(reversed(next_code[depth], depth));
         ++next_code[depth];
@@ -535,13 +537,13 @@ bool DeflateStream::prepare_dynamic() noexcept {
     std::array<std::uint8_t, 316> lengths{};
     std::copy_n(literal_length_.begin(), literal_count_, lengths.begin());
     std::copy_n(distance_length_.begin(), distance_count_, lengths.begin() + literal_count_);
-    const unsigned count = literal_count_ + distance_count_;
+    const std::uint32_t count = literal_count_ + distance_count_;
     std::array<std::uint32_t, 19> frequencies{};
     run_count_ = 0;
-    unsigned position = 0;
+    std::uint32_t position = 0;
     while (position < count) {
-        const unsigned value = lengths[position];
-        unsigned remaining = 1;
+        const std::uint32_t value = lengths[position];
+        std::uint32_t remaining = 1;
         while (position + remaining < count && lengths[position + remaining] == value) ++remaining;
         position += remaining;
         if (value != 0) {
@@ -552,7 +554,7 @@ bool DeflateStream::prepare_dynamic() noexcept {
         }
         while (remaining != 0) {
             CodeRun run{value, 0, 0};
-            unsigned taken = 1;
+            std::uint32_t taken = 1;
             if (value == 0 && remaining >= 11) {
                 taken = std::min(remaining, 138U);
                 run = CodeRun{18, taken - 11, 7};
@@ -573,19 +575,19 @@ bool DeflateStream::prepare_dynamic() noexcept {
     code_count_ = 19;
     while (code_count_ > 4 && run_length_[code_order[code_count_ - 1]] == 0) --code_count_;
     dynamic_cost_ = 3 + 5 + 5 + 4 + 3 * code_count_ + extra_cost_;
-    for (unsigned symbol = 0; symbol < 286; ++symbol) {
+    for (std::uint32_t symbol = 0; symbol < 286; ++symbol) {
         dynamic_cost_ += std::uint64_t{literal_frequency_[symbol]} * literal_length_[symbol];
     }
-    for (unsigned symbol = 0; symbol < 30; ++symbol) {
+    for (std::uint32_t symbol = 0; symbol < 30; ++symbol) {
         dynamic_cost_ += std::uint64_t{distance_frequency_[symbol]} * distance_length_[symbol];
     }
-    for (unsigned index = 0; index < run_count_; ++index) {
+    for (std::uint32_t index = 0; index < run_count_; ++index) {
         dynamic_cost_ += run_length_[runs_[index].symbol] + runs_[index].bits;
     }
     return true;
 }
 
-bool DeflateStream::write_bits(unsigned value, unsigned count) noexcept {
+bool DeflateStream::write_bits(std::uint32_t value, std::uint32_t count) noexcept {
     if (!charge(1)) return false;
     // Callers supply at most 16 bits, with fewer than eight bits carried in.
     bit_buffer_ |= (value & ((1U << count) - 1U)) << bit_count_;
@@ -610,10 +612,10 @@ bool DeflateStream::emit_tokens(bool dynamic) noexcept {
     const std::span<const std::uint8_t> distance_lengths = dynamic ? distance_length_ : fixed_tables.distance_lengths;
     const std::span<const std::uint16_t> distance_codes = dynamic ? distance_code_ : fixed_tables.distance_codes;
     std::uint64_t token_bits = extra_cost_;
-    for (unsigned symbol = 0; symbol < literal_frequency_.size(); ++symbol) {
+    for (std::size_t symbol = 0; symbol < literal_frequency_.size(); ++symbol) {
         token_bits += literal_frequency_[symbol] * literal_lengths[symbol];
     }
-    for (unsigned symbol = 0; symbol < distance_frequency_.size(); ++symbol) {
+    for (std::size_t symbol = 0; symbol < distance_frequency_.size(); ++symbol) {
         token_bits += distance_frequency_[symbol] * distance_lengths[symbol];
     }
     const std::uint64_t whole_bytes = (bit_count_ + token_bits) / 8;
@@ -623,23 +625,23 @@ bool DeflateStream::emit_tokens(bool dynamic) noexcept {
     // has at most four fields (15 + 5 + 15 + 13 bits); the carried prefix has
     // fewer than eight. Pack once, drain whole bytes, and publish once.
     std::uint64_t buffered = bit_buffer_;
-    unsigned live = bit_count_;
+    std::uint32_t live = bit_count_;
     std::size_t written = pending_size_;
     for (std::size_t index = 0; index < token_count_; ++index) {
         const Token token = tokens_[index];
         std::uint64_t code = 0;
-        unsigned bits = 0;
+        std::uint32_t bits = 0;
         if (token.distance == 0) {
             code = literal_codes[token.value];
             bits = literal_lengths[token.value];
         } else {
-            const unsigned length = length_symbols[token.value];
-            const unsigned symbol = 257 + length;
+            const std::uint32_t length = length_symbols[token.value];
+            const std::uint32_t symbol = 257 + length;
             code = literal_codes[symbol];
             bits = literal_lengths[symbol];
             code |= static_cast<std::uint64_t>(token.value - length_base[length]) << bits;
             bits += length_extra[length];
-            const unsigned distance = distance_symbol(token.distance);
+            const std::uint32_t distance = distance_symbol(token.distance);
             code |= static_cast<std::uint64_t>(distance_codes[distance]) << bits;
             bits += distance_lengths[distance];
             code |= static_cast<std::uint64_t>(token.distance - distance_base[distance]) << bits;
@@ -661,9 +663,9 @@ bool DeflateStream::emit_tokens(bool dynamic) noexcept {
     return result;
 }
 bool DeflateStream::encode_block(bool final) noexcept {
-    const unsigned padding = (8 - ((bit_count_ + 3) % 8)) % 8;
+    const std::uint32_t padding = (8 - ((bit_count_ + 3) % 8)) % 8;
     const std::uint64_t stored_cost = 3 + padding + 32 + 8 * block_live_;
-    unsigned type = 0;
+    std::uint32_t type = 0;
     if (level_ != 0) {
         if (!tokenize()) return false;
         std::uint64_t best_cost = 3 + extra_cost_;
@@ -671,11 +673,11 @@ bool DeflateStream::encode_block(bool final) noexcept {
         // sequence; every used literal/length and distance needs at least one.
         // This lower bound can rule it out without building any Huffman tree.
         std::uint64_t dynamic_lower_bound = 29 + extra_cost_;
-        for (unsigned symbol = 0; symbol < 286; ++symbol) {
+        for (std::uint32_t symbol = 0; symbol < 286; ++symbol) {
             best_cost += std::uint64_t{literal_frequency_[symbol]} * fixed_length(symbol);
             dynamic_lower_bound += literal_frequency_[symbol];
         }
-        for (unsigned symbol = 0; symbol < 30; ++symbol) {
+        for (std::uint32_t symbol = 0; symbol < 30; ++symbol) {
             best_cost += std::uint64_t{distance_frequency_[symbol]} * 5;
             dynamic_lower_bound += distance_frequency_[symbol];
         }
@@ -698,7 +700,7 @@ bool DeflateStream::encode_block(bool final) noexcept {
     if (!write_bits((final ? 1U : 0U) | (type << 1U), 3)) return false;
     if (type == 0) {
         if (!align_bits()) return false;
-        const unsigned length = static_cast<unsigned>(block_live_);
+        const std::uint32_t length = static_cast<std::uint32_t>(block_live_);
         if (!write_bits(length, 16) || !write_bits(length ^ 65535U, 16)) return false;
         if (block_live_ > pending_.size() - pending_size_) return fail(DeflateError::workspace_overflow);
         if (!charge(block_live_)) return false;
@@ -709,10 +711,10 @@ bool DeflateStream::encode_block(bool final) noexcept {
     } else {
         if (!write_bits(literal_count_ - 257, 5) || !write_bits(distance_count_ - 1, 5) ||
             !write_bits(code_count_ - 4, 4)) return false;
-        for (unsigned index = 0; index < code_count_; ++index) {
+        for (std::uint32_t index = 0; index < code_count_; ++index) {
             if (!write_bits(run_length_[code_order[index]], 3)) return false;
         }
-        for (unsigned index = 0; index < run_count_; ++index) {
+        for (std::uint32_t index = 0; index < run_count_; ++index) {
             const CodeRun run = runs_[index];
             if (!write_bits(run_code_[run.symbol], run_length_[run.symbol])) return false;
             if (!write_bits(run.extra, run.bits)) return false;
@@ -729,9 +731,9 @@ bool DeflateStream::encode_block(bool final) noexcept {
                 if (!charge(retained + hash_count_)) return false;
                 rebase_links(std::span<const std::uint32_t>{previous_}.subspan(discarded, retained),
                     std::span<std::uint32_t>{previous_}.first(retained),
-                    static_cast<unsigned>(discarded), static_cast<unsigned>(retained));
+                    static_cast<std::uint32_t>(discarded), static_cast<std::uint32_t>(retained));
                 const std::span<std::uint32_t> heads = std::span<std::uint32_t>{heads_}.first(hash_count_);
-                rebase_links(heads, heads, static_cast<unsigned>(discarded), static_cast<unsigned>(retained));
+                rebase_links(heads, heads, static_cast<std::uint32_t>(discarded), static_cast<std::uint32_t>(retained));
             }
             std::memmove(data_.data(), data_.data() + discarded, retained);
         }

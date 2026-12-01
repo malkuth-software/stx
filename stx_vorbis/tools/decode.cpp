@@ -1,10 +1,12 @@
 #include "stx_vorbis/source.hpp"
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <vector>
 namespace {
-int run_program(const int argc, char** const argv) {
+std::int32_t run_program(const std::int32_t argc, char** const argv) {
     if (argc != 3 && argc != 4) return 2;
     stx_vorbis::Synthesis synthesis = stx_vorbis::Synthesis::automatic;
     if (argc == 4) {
@@ -26,7 +28,7 @@ int run_program(const int argc, char** const argv) {
             const stx_vorbis::Event event = decoder.event();
             // Nowhere to report a failed write to standard error.
             static_cast<void>(std::fprintf(stderr, "event=%u chain=%u rate=%u channels=%u frames=%llu memory=%zu\n",
-                static_cast<unsigned int>(event.kind), event.stream.chain_index, event.stream.sample_rate, event.stream.channels,
+                static_cast<std::uint32_t>(event.kind), event.stream.chain_index, event.stream.sample_rate, event.stream.channels,
                 static_cast<unsigned long long>(event.stream.emitted_frames), event.stream.memory.current_bytes));
             decoder.acknowledge_event(); continue;
         }

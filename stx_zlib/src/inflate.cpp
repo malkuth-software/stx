@@ -7,6 +7,8 @@
 
 #include <limits>
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 
 namespace stx_zlib {
@@ -30,20 +32,20 @@ bool overlaps(const void* first, std::size_t first_size,
     return overlap;
 }
 
-constexpr std::array<unsigned, 29> length_base{
+constexpr std::array<std::uint32_t, 29> length_base{
     3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27,
     31, 35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258};
-constexpr std::array<unsigned, 29> length_extra{
+constexpr std::array<std::uint32_t, 29> length_extra{
     0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2,
     2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0};
-constexpr std::array<unsigned, 30> distance_base{
+constexpr std::array<std::uint32_t, 30> distance_base{
     1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129,
     193, 257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097,
     6145, 8193, 12289, 16385, 24577};
-constexpr std::array<unsigned, 30> distance_extra{
+constexpr std::array<std::uint32_t, 30> distance_extra{
     0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6,
     6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13};
-constexpr std::array<unsigned, 19> alphabet_order{
+constexpr std::array<std::uint32_t, 19> alphabet_order{
     16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15};
 
 } // namespace
@@ -106,7 +108,7 @@ bool InflateStream::charge(std::uint64_t amount) noexcept {
     return true;
 }
 
-bool InflateStream::bits(Call& call, unsigned count, unsigned& value) noexcept {
+bool InflateStream::bits(Call& call, std::uint32_t count, std::uint32_t& value) noexcept {
     // All callers request at most 16 bits. At most seven surplus bits survive.
     while (bit_count_ < count) {
         if (call.read == call.input.size()) {
@@ -133,11 +135,11 @@ bool InflateStream::bits(Call& call, unsigned count, unsigned& value) noexcept {
     return true;
 }
 
-bool InflateStream::symbol(Call& call, const Tree& tree, unsigned& value) noexcept {
+bool InflateStream::symbol(Call& call, const Tree& tree, std::uint32_t& value) noexcept {
     if (code_.length == 1) {
         // Peek only live, budget-admitted bytes, without consuming a trailer or
         // the next stream. bits() below consumes exactly the matched code.
-        const unsigned bytes_needed = (16U - bit_count_) / 8U;
+        const std::uint32_t bytes_needed = (16U - bit_count_) / 8U;
         const std::size_t available = call.input.size() - call.read;
         const std::uint64_t budget = options_.limits.input_bytes.value - input_total_.value;
         if (available >= bytes_needed && budget >= bytes_needed) {
@@ -149,10 +151,10 @@ bool InflateStream::symbol(Call& call, const Tree& tree, unsigned& value) noexce
                 const std::uint32_t second = std::to_integer<std::uint32_t>(call.input[call.read + 1]);
                 peek |= second << (bit_count_ + 8U);
             }
-            const unsigned entry = tree.lookup[peek & 511U];
-            const unsigned length = entry & 15U;
+            const std::uint32_t entry = tree.lookup[peek & 511U];
+            const std::uint32_t length = entry & 15U;
             if (length != 0) {
-                unsigned discarded = 0;
+                std::uint32_t discarded = 0;
                 if (!bits(call, length, discarded)) return false;
                 value = entry >> 4U;
                 return true;
@@ -160,13 +162,13 @@ bool InflateStream::symbol(Call& call, const Tree& tree, unsigned& value) noexce
         }
     }
     while (code_.length <= tree.maximum_length) {
-        unsigned bit = 0;
+        std::uint32_t bit = 0;
         if (!bits(call, 1, bit)) return false;
         code_.code |= bit;
-        const unsigned count = tree.counts[code_.length];
-        const unsigned end = code_.first + count;
+        const std::uint32_t count = tree.counts[code_.length];
+        const std::uint32_t end = code_.first + count;
         if (code_.code >= code_.first && code_.code < end) {
-            const unsigned offset = code_.code - code_.first;
+            const std::uint32_t offset = code_.code - code_.first;
             value = tree.symbols[code_.index + offset];
             code_ = CodeCursor{};
             return true;
@@ -192,7 +194,7 @@ bool InflateStream::build_tree(Tree& tree, std::span<const std::uint8_t> lengths
     tree.lookup.fill(0);
     tree.maximum_length = 0;
     for (std::size_t i = 0; i < lengths.size(); ++i) {
-        const unsigned length = lengths[i];
+        const std::uint32_t length = lengths[i];
         ++tree.counts[length];
         if (length > tree.maximum_length) tree.maximum_length = length;
     }
@@ -203,8 +205,8 @@ bool InflateStream::build_tree(Tree& tree, std::span<const std::uint8_t> lengths
         }
         return true; // Empty distance alphabet is legal until a match uses it.
     }
-    int available = 1;
-    for (unsigned length = 1; length <= 15; ++length) {
+    std::int32_t available = 1;
+    for (std::uint32_t length = 1; length <= 15; ++length) {
         available *= 2;
         available -= tree.counts[length];
         if (available < 0) {
@@ -216,34 +218,34 @@ bool InflateStream::build_tree(Tree& tree, std::span<const std::uint8_t> lengths
         fail(InflateError::incomplete_tree);
         return false;
     }
-    std::array<unsigned, 16> offsets{};
-    for (unsigned length = 1; length < 15; ++length) {
+    std::array<std::uint32_t, 16> offsets{};
+    for (std::uint32_t length = 1; length < 15; ++length) {
         offsets[length + 1] = offsets[length] + tree.counts[length];
     }
     for (std::size_t i = 0; i < lengths.size(); ++i) {
-        const unsigned length = lengths[i];
+        const std::uint32_t length = lengths[i];
         if (length != 0) {
-            const unsigned offset = offsets[length];
+            const std::uint32_t offset = offsets[length];
             tree.symbols[offset] = static_cast<std::uint16_t>(i);
             ++offsets[length];
         }
     }
-    unsigned code = 0;
-    unsigned symbol_index = 0;
-    const unsigned root_length = std::min(tree.maximum_length, 9U);
-    for (unsigned length = 1; length <= root_length; ++length) {
-        const unsigned end = symbol_index + tree.counts[length];
+    std::uint32_t code = 0;
+    std::uint32_t symbol_index = 0;
+    const std::uint32_t root_length = std::min(tree.maximum_length, 9U);
+    for (std::uint32_t length = 1; length <= root_length; ++length) {
+        const std::uint32_t end = symbol_index + tree.counts[length];
         while (symbol_index < end) {
-            unsigned forward = code;
-            unsigned reversed = 0;
-            for (unsigned bit = 0; bit < length; ++bit) {
+            std::uint32_t forward = code;
+            std::uint32_t reversed = 0;
+            for (std::uint32_t bit = 0; bit < length; ++bit) {
                 reversed = (reversed << 1U) | (forward & 1U);
                 forward >>= 1U;
             }
-            const unsigned symbol_value = tree.symbols[symbol_index];
+            const std::uint32_t symbol_value = tree.symbols[symbol_index];
             const std::uint16_t entry = static_cast<std::uint16_t>((symbol_value << 4U) | length);
-            const unsigned stride = 1U << length;
-            for (unsigned index = reversed; index < 512; index += stride) tree.lookup[index] = entry;
+            const std::uint32_t stride = 1U << length;
+            for (std::uint32_t index = reversed; index < 512; index += stride) tree.lookup[index] = entry;
             ++code;
             ++symbol_index;
         }
@@ -256,16 +258,16 @@ constexpr InflateStream::Tree InflateStream::make_fixed_tree(bool distance_alpha
     // RFC 1951's immutable fixed alphabets are prepared at compile time. Their
     // canonical ordering is independent of input, stream lifetime or ISA.
     Tree tree{};
-    unsigned count = 288;
+    std::uint32_t count = 288;
     tree.maximum_length = 9;
     if (distance_alphabet) {
         count = 32;
         tree.maximum_length = 5;
     }
-    for (unsigned symbol_value = 0; symbol_value < count; ++symbol_value) {
-        unsigned length = 5;
-        unsigned code = symbol_value;
-        unsigned index = symbol_value;
+    for (std::uint32_t symbol_value = 0; symbol_value < count; ++symbol_value) {
+        std::uint32_t length = 5;
+        std::uint32_t code = symbol_value;
+        std::uint32_t index = symbol_value;
         if (!distance_alphabet) {
             if (symbol_value < 144) {
                 length = 8;
@@ -287,14 +289,14 @@ constexpr InflateStream::Tree InflateStream::make_fixed_tree(bool distance_alpha
         }
         ++tree.counts[length];
         tree.symbols[index] = static_cast<std::uint16_t>(symbol_value);
-        unsigned reversed = 0;
-        for (unsigned bit = 0; bit < length; ++bit) {
+        std::uint32_t reversed = 0;
+        for (std::uint32_t bit = 0; bit < length; ++bit) {
             reversed = (reversed << 1U) | (code & 1U);
             code >>= 1U;
         }
         const std::uint16_t entry = static_cast<std::uint16_t>((symbol_value << 4U) | length);
-        const unsigned stride = 1U << length;
-        for (unsigned slot = reversed; slot < 512; slot += stride) tree.lookup[slot] = entry;
+        const std::uint32_t stride = 1U << length;
+        for (std::uint32_t slot = reversed; slot < 512; slot += stride) tree.lookup[slot] = entry;
     }
     return tree;
 }
@@ -366,16 +368,16 @@ bool InflateStream::literal_run(Call& call) noexcept {
     std::size_t read = call.read;
     std::size_t written = 0;
     std::uint32_t buffer = bit_buffer_;
-    unsigned live_bits = bit_count_;
+    std::uint32_t live_bits = bit_count_;
     while (written < capacity) {
         const std::uint32_t low = std::to_integer<std::uint32_t>(call.input[read]);
         const std::uint32_t high = std::to_integer<std::uint32_t>(call.input[read + 1]);
         const std::uint32_t pair = low | (high << 8U);
         const std::uint32_t peek = buffer | (pair << live_bits);
-        const unsigned entry = literals_.lookup[peek & 511U];
+        const std::uint32_t entry = literals_.lookup[peek & 511U];
         if (entry == 0 || entry >= 4096) break;
-        const unsigned length = entry & 15U;
-        const unsigned consumed = (length + 7U - live_bits) / 8U;
+        const std::uint32_t length = entry & 15U;
+        const std::uint32_t consumed = (length + 7U - live_bits) / 8U;
         live_bits += consumed * 8U;
         live_bits -= length;
         const std::uint32_t mask = (std::uint32_t{1} << live_bits) - 1U;
@@ -421,7 +423,7 @@ bool InflateStream::stored_bytes(Call& call) noexcept {
     std::memcpy(call.output.data() + call.written, call.input.data() + call.read, count);
     call.read += count;
     input_total_.value += count;
-    stored_left_ -= static_cast<unsigned>(count);
+    stored_left_ -= static_cast<std::uint32_t>(count);
     publish(call, count);
     return true;
 }
@@ -435,7 +437,7 @@ bool InflateStream::copy_match(Call& call) noexcept {
     const std::size_t source = (history_next_ + history_.size() - match_distance_) % history_.size();
     std::byte* destination = call.output.data() + call.written;
     if (match_distance_ == 1) {
-        const int byte = std::to_integer<int>(history_[source]);
+        const std::int32_t byte = std::to_integer<std::int32_t>(history_[source]);
         std::memset(destination, byte, count);
     } else {
         const std::size_t seed = std::min<std::size_t>(count, match_distance_);
@@ -452,7 +454,7 @@ bool InflateStream::copy_match(Call& call) noexcept {
             filled += copied;
         }
     }
-    match_length_ -= static_cast<unsigned>(count);
+    match_length_ -= static_cast<std::uint32_t>(count);
     publish(call, count);
     return true;
 }
@@ -469,22 +471,22 @@ void InflateStream::end_block() noexcept {
 }
 
 bool InflateStream::step(Call& call) noexcept {
-    unsigned value = 0;
+    std::uint32_t value = 0;
     switch (phase_) {
     case Phase::header: {
         if (!bits(call, 16, value)) return false;
-        const unsigned cmf = value & 255U;
-        const unsigned flags = value >> 8U;
+        const std::uint32_t cmf = value & 255U;
+        const std::uint32_t flags = value >> 8U;
         if ((cmf & 15U) != 8) {
             fail(InflateError::invalid_method);
             return false;
         }
-        const unsigned window_bits = (cmf >> 4U) + 8U;
+        const std::uint32_t window_bits = (cmf >> 4U) + 8U;
         if (window_bits > options_.window_bits || window_bits > 15) {
             fail(InflateError::invalid_window);
             return false;
         }
-        const unsigned header = (cmf << 8U) | flags;
+        const std::uint32_t header = (cmf << 8U) | flags;
         if (header % 31U != 0) {
             fail(InflateError::invalid_header_check);
             return false;
@@ -506,7 +508,7 @@ bool InflateStream::step(Call& call) noexcept {
     case Phase::block: {
         if (!bits(call, 3, value)) return false;
         final_block_ = (value & 1U) != 0;
-        const unsigned type = value >> 1U;
+        const std::uint32_t type = value >> 1U;
         if (type == 3) {
             fail(InflateError::invalid_block_type);
             return false;
@@ -560,7 +562,7 @@ bool InflateStream::step(Call& call) noexcept {
     case Phase::code_lengths:
         if (length_index_ < alphabet_count_) {
             if (!bits(call, 3, value)) return false;
-            const unsigned index = alphabet_order[length_index_];
+            const std::uint32_t index = alphabet_order[length_index_];
             alphabet_lengths_[index] = static_cast<std::uint8_t>(value);
             ++length_index_;
             return true;
@@ -570,7 +572,7 @@ bool InflateStream::step(Call& call) noexcept {
         phase_ = Phase::expanded_lengths;
         return true;
     case Phase::expanded_lengths: {
-        const unsigned total = literal_count_ + distance_count_;
+        const std::uint32_t total = literal_count_ + distance_count_;
         if (length_index_ == total) {
             if (lengths_[256] == 0) {
                 fail(InflateError::missing_end_of_block);
@@ -598,8 +600,8 @@ bool InflateStream::step(Call& call) noexcept {
         return true;
     }
     case Phase::repeat: {
-        unsigned count_bits = 2;
-        unsigned base = 3;
+        std::uint32_t count_bits = 2;
+        std::uint32_t base = 3;
         std::uint8_t length = 0;
         if (repeat_symbol_ == 16) length = lengths_[length_index_ - 1];
         if (repeat_symbol_ == 17) count_bits = 3;
@@ -608,14 +610,14 @@ bool InflateStream::step(Call& call) noexcept {
             base = 11;
         }
         if (!bits(call, count_bits, value)) return false;
-        const unsigned repeat = base + value;
-        const unsigned remaining = literal_count_ + distance_count_ - length_index_;
+        const std::uint32_t repeat = base + value;
+        const std::uint32_t remaining = literal_count_ + distance_count_ - length_index_;
         if (repeat > remaining) {
             fail(InflateError::invalid_code_length_repeat);
             return false;
         }
         if (!charge(repeat)) return false;
-        for (unsigned i = 0; i < repeat; ++i) {
+        for (std::uint32_t i = 0; i < repeat; ++i) {
             lengths_[length_index_] = length;
             ++length_index_;
         }
@@ -634,7 +636,7 @@ bool InflateStream::step(Call& call) noexcept {
             return false;
         }
         if (value > 256) {
-            const unsigned index = value - 257U;
+            const std::uint32_t index = value - 257U;
             match_length_ = length_base[index];
             extra_bits_ = length_extra[index];
             phase_ = Phase::length_extra;

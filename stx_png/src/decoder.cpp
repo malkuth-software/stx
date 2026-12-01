@@ -4,6 +4,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -30,13 +32,13 @@ constexpr std::uint32_t gama = 0x67414d41U;
 constexpr std::uint32_t chrm = 0x6348524dU;
 // Colour chunks already seen, one bit each; every one may appear at most once,
 // and sRGB excludes iCCP.
-constexpr unsigned seen_srgb = 1U;
-constexpr unsigned seen_gamma = 2U;
-constexpr unsigned seen_chromaticities = 4U;
-constexpr unsigned seen_icc = 8U;
+constexpr std::uint32_t seen_srgb = 1U;
+constexpr std::uint32_t seen_gamma = 2U;
+constexpr std::uint32_t seen_chromaticities = 4U;
+constexpr std::uint32_t seen_icc = 8U;
 
-unsigned byte(std::byte value) noexcept {
-    return std::to_integer<unsigned>(value);
+std::uint32_t byte(std::byte value) noexcept {
+    return std::to_integer<std::uint32_t>(value);
 }
 std::uint32_t read32(std::span<const std::byte> data, std::size_t offset) noexcept {
     const std::uint32_t value = (byte(data[offset]) << 24U) |
@@ -44,8 +46,8 @@ std::uint32_t read32(std::span<const std::byte> data, std::size_t offset) noexce
         byte(data[offset + 3]);
     return value;
 }
-unsigned read16(std::span<const std::byte> data, std::size_t offset) noexcept {
-    const unsigned value = (byte(data[offset]) << 8U) | byte(data[offset + 1]);
+std::uint32_t read16(std::span<const std::byte> data, std::size_t offset) noexcept {
+    const std::uint32_t value = (byte(data[offset]) << 8U) | byte(data[offset + 1]);
     return value;
 }
 
@@ -61,15 +63,15 @@ struct Pass final {
 struct Plan final {
     PngSampleLayout layout{};
     std::array<Pass, 7> passes{};
-    unsigned pass_count = 0;
-    unsigned channels = 0;
-    unsigned filter_stride = 0;
+    std::uint32_t pass_count = 0;
+    std::uint32_t channels = 0;
+    std::uint32_t filter_stride = 0;
     // Palette shape: at most 256 entries, four expanded RGBA samples each.
     std::array<std::array<std::uint16_t, 4>, 256> palette{};
-    unsigned palette_count = 0;
+    std::uint32_t palette_count = 0;
     // The tRNS key colour of a grey (one sample) or truecolour image; none
     // without one. A palette image's tRNS is in the palette's alpha.
-    std::optional<std::array<unsigned, 3>> transparency{};
+    std::optional<std::array<std::uint32_t, 3>> transparency{};
     std::size_t idat_begin = 0;
     std::size_t idat_end = 0;
     std::uint64_t idat_bytes = 0;
@@ -107,7 +109,7 @@ PngDecodeError make_layout(std::span<const std::byte> header,
     layout.depth = byte(header[8]);
     layout.color = byte(header[9]);
     layout.interlaced = byte(header[12]) != 0;
-    const unsigned depth = layout.depth;
+    const std::uint32_t depth = layout.depth;
     switch (layout.color) {
         case 0: plan.channels = 1; break;
         case 2: plan.channels = 3; break;
@@ -136,8 +138,8 @@ PngDecodeError make_layout(std::span<const std::byte> header,
     constexpr std::array<std::uint32_t, 7> starts_y{0, 0, 4, 0, 2, 0, 1};
     constexpr std::array<std::uint32_t, 7> steps_x{8, 8, 4, 4, 2, 2, 1};
     constexpr std::array<std::uint32_t, 7> steps_y{8, 8, 8, 4, 4, 2, 2};
-    const unsigned count = layout.interlaced ? 7U : 1U;
-    for (unsigned index = 0; index < count; ++index) {
+    const std::uint32_t count = layout.interlaced ? 7U : 1U;
+    for (std::uint32_t index = 0; index < count; ++index) {
         Pass pass{};
         if (layout.interlaced) {
             pass.x = starts_x[index];
@@ -170,7 +172,7 @@ PngDecodeError make_layout(std::span<const std::byte> header,
 bool keyword_end(std::span<const std::byte> data, std::size_t& end) noexcept {
     bool space = true;
     for (std::size_t index = 0; index < data.size() && index <= 79; ++index) {
-        const unsigned value = byte(data[index]);
+        const std::uint32_t value = byte(data[index]);
         if (value == 0) {
             if (index == 0 || space) return false;
             end = index + 1;
@@ -194,13 +196,13 @@ bool valid_png_text(std::span<const std::byte> data) noexcept {
     } else {
         std::size_t offset = 0;
         while (offset < data.size()) {
-            const unsigned lead = byte(data[offset]);
+            const std::uint32_t lead = byte(data[offset]);
             ++offset;
             if (lead == 0) return false;
             if (lead < 0x80) continue;
-            unsigned count = 0;
-            unsigned lower = 0x80;
-            unsigned upper = 0xbf;
+            std::uint32_t count = 0;
+            std::uint32_t lower = 0x80;
+            std::uint32_t upper = 0xbf;
             if (lead >= 0xc2 && lead <= 0xdf) {
                 count = 1;
             } else if (lead >= 0xe0 && lead <= 0xef) {
@@ -215,11 +217,11 @@ bool valid_png_text(std::span<const std::byte> data) noexcept {
                 return false;
             }
             if (count > data.size() - offset) return false;
-            const unsigned second = byte(data[offset]);
+            const std::uint32_t second = byte(data[offset]);
             if (second < lower || second > upper) return false;
             ++offset;
-            for (unsigned index = 1; index < count; ++index) {
-                const unsigned continuation = byte(data[offset]);
+            for (std::uint32_t index = 1; index < count; ++index) {
+                const std::uint32_t continuation = byte(data[offset]);
                 if (continuation < 0x80 || continuation > 0xbf) return false;
                 ++offset;
             }
@@ -232,9 +234,9 @@ bool valid_png_text(std::span<const std::byte> data) noexcept {
 // Latin-1 PNG text has only the NUL exclusion; UTF-8 also checks shortest
 // encodings, scalar range and surrogate exclusion.
 struct TextScan final {
-    unsigned remaining = 0;
-    unsigned lower = 0x80;
-    unsigned upper = 0xbf;
+    std::uint32_t remaining = 0;
+    std::uint32_t lower = 0x80;
+    std::uint32_t upper = 0xbf;
 
     bool accept(std::span<const std::byte> data, bool unicode) noexcept {
         if (!unicode) {
@@ -242,7 +244,7 @@ struct TextScan final {
             return !has_nul;
         }
         for (std::byte item : data) {
-            const unsigned value = byte(item);
+            const std::uint32_t value = byte(item);
             if (value == 0) return false;
             if (remaining != 0) {
                 if (value < lower || value > upper) return false;
@@ -303,7 +305,7 @@ PngDecodeError metadata_field(std::uint32_t type, std::span<const std::byte> dat
     if (compressed && data[start + 1] != std::byte{0}) return PngDecodeError::invalid_metadata;
     start += 2;
     // Language-tag registry semantics remain outside this text-encoding check.
-    for (unsigned field = 0; field < 2; ++field) {
+    for (std::uint32_t field = 0; field < 2; ++field) {
         const std::size_t begin = start;
         while (start < data.size() && data[start] != std::byte{0}) ++start;
         if (start == data.size()) return PngDecodeError::invalid_metadata;
@@ -324,7 +326,7 @@ PngDecodeError parse(std::span<const std::byte> encoded,
                      const PngDecodeLimits& limits, Plan& plan) noexcept {
     if (!valid_limits(limits)) return PngDecodeError::invalid_argument;
     if (encoded.size() > limits.encoded_bytes) return PngDecodeError::resource_limit;
-    constexpr std::array<unsigned, 8> signature{137, 80, 78, 71, 13, 10, 26, 10};
+    constexpr std::array<std::uint32_t, 8> signature{137, 80, 78, 71, 13, 10, 26, 10};
     if (encoded.size() < signature.size()) return PngDecodeError::invalid_signature;
     for (std::size_t index = 0; index < signature.size(); ++index) {
         if (byte(encoded[index]) != signature[index]) return PngDecodeError::invalid_signature;
@@ -334,7 +336,7 @@ PngDecodeError parse(std::span<const std::byte> encoded,
     bool saw_idat = false;
     bool saw_transparency = false;
     bool ended_idat = false;
-    unsigned color_flags = 0;
+    std::uint32_t color_flags = 0;
     std::uint64_t raw_metadata = 0;
     std::size_t offset = 8;
     std::uint32_t count = 0;
@@ -348,7 +350,7 @@ PngDecodeError parse(std::span<const std::byte> encoded,
         }
         const Chunk chunk = chunk_at(encoded, offset);
         for (std::size_t index = offset + 4; index < offset + 8; ++index) {
-            const unsigned value = byte(encoded[index]);
+            const std::uint32_t value = byte(encoded[index]);
             if (!((value >= 65 && value <= 90) || (value >= 97 && value <= 122))) {
                 return PngDecodeError::invalid_chunk_type;
             }
@@ -385,8 +387,8 @@ PngDecodeError parse(std::span<const std::byte> encoded,
                 if (plan.layout.color == 3 && plan.palette_count > (1U << plan.layout.depth)) {
                     return PngDecodeError::invalid_palette;
                 }
-                for (unsigned entry = 0; entry < plan.palette_count; ++entry) {
-                    for (unsigned channel = 0; channel < 3; ++channel) {
+                for (std::uint32_t entry = 0; entry < plan.palette_count; ++entry) {
+                    for (std::uint32_t channel = 0; channel < 3; ++channel) {
                         plan.palette[entry][channel] = static_cast<std::uint16_t>(byte(data[entry * 3 + channel]) * 257U);
                     }
                     plan.palette[entry][3] = 65535;
@@ -396,18 +398,18 @@ PngDecodeError parse(std::span<const std::byte> encoded,
             }
             case trns: {
                 if (saw_transparency || saw_idat) return PngDecodeError::invalid_transparency;
-                const unsigned color = plan.layout.color;
+                const std::uint32_t color = plan.layout.color;
                 if (color == 3) {
                     if (!saw_palette || length == 0 || length > plan.palette_count) return PngDecodeError::invalid_transparency;
-                    for (unsigned entry = 0; entry < length; ++entry) {
+                    for (std::uint32_t entry = 0; entry < length; ++entry) {
                         plan.palette[entry][3] = static_cast<std::uint16_t>(byte(data[entry]) * 257U);
                     }
                 } else {
-                    const unsigned values = color == 0 ? 1U : 3U;
+                    const std::uint32_t values = color == 0 ? 1U : 3U;
                     if ((color != 0 && color != 2) || length != values * 2) return PngDecodeError::invalid_transparency;
-                    const unsigned maximum = (1U << plan.layout.depth) - 1;
-                    std::array<unsigned, 3> key{};
-                    for (unsigned channel = 0; channel < values; ++channel) {
+                    const std::uint32_t maximum = (1U << plan.layout.depth) - 1;
+                    std::array<std::uint32_t, 3> key{};
+                    for (std::uint32_t channel = 0; channel < values; ++channel) {
                         key[channel] = read16(data, channel * 2);
                         if (key[channel] > maximum) return PngDecodeError::invalid_transparency;
                     }
@@ -430,7 +432,7 @@ PngDecodeError parse(std::span<const std::byte> encoded,
                 if (chunk.next != encoded.size()) return PngDecodeError::trailing_data;
                 return PngDecodeError::none;
             case srgb: case gama: case chrm: case iccp: {
-                unsigned flag = seen_srgb;
+                std::uint32_t flag = seen_srgb;
                 if (chunk.type == gama) flag = seen_gamma;
                 if (chunk.type == chrm) flag = seen_chromaticities;
                 if (chunk.type == iccp) flag = seen_icc;
@@ -466,36 +468,36 @@ void unfilter_up(std::span<std::byte> row, std::span<const std::byte> previous) 
     detail::require_disjoint(row, previous);
     unfilter_up_bytes(row.data(), previous.data(), row.size());
 }
-unsigned paeth(unsigned left, unsigned above, unsigned corner) noexcept {
-    const int p = static_cast<int>(left) + static_cast<int>(above) - static_cast<int>(corner);
-    const int a = p - static_cast<int>(left);
-    const int b = p - static_cast<int>(above);
-    const int c = p - static_cast<int>(corner);
-    const int da = a < 0 ? -a : a;
-    const int db = b < 0 ? -b : b;
-    const int dc = c < 0 ? -c : c;
+std::uint32_t paeth(std::uint32_t left, std::uint32_t above, std::uint32_t corner) noexcept {
+    const std::int32_t p = static_cast<std::int32_t>(left) + static_cast<std::int32_t>(above) - static_cast<std::int32_t>(corner);
+    const std::int32_t a = p - static_cast<std::int32_t>(left);
+    const std::int32_t b = p - static_cast<std::int32_t>(above);
+    const std::int32_t c = p - static_cast<std::int32_t>(corner);
+    const std::int32_t da = a < 0 ? -a : a;
+    const std::int32_t db = b < 0 ? -b : b;
+    const std::int32_t dc = c < 0 ? -c : c;
     if (da <= db && da <= dc) return left;
     if (db <= dc) return above;
     return corner;
 }
 // Restricted parameters: no byte is reached through both (unfilter_left
 // checks it).
-template<unsigned Filter>
+template<std::uint32_t Filter>
 void unfilter_left_bytes(std::byte* STX_PNG_RESTRICT row_data, std::size_t row_size,
                          const std::byte* STX_PNG_RESTRICT previous_data, std::size_t previous_size,
-                         unsigned stride) noexcept {
+                         std::uint32_t stride) noexcept {
     const std::span<std::byte> row(row_data, row_size);
     const std::span<const std::byte> previous(previous_data, previous_size);
     const std::size_t prefix = std::min<std::size_t>(stride, row.size());
     for (std::size_t index = 0; index < prefix; ++index) {
-        unsigned predictor = 0;
+        std::uint32_t predictor = 0;
         if constexpr (Filter == 3) predictor = byte(previous[index]) / 2;
         if constexpr (Filter == 4) predictor = byte(previous[index]);
         row[index] = static_cast<std::byte>((byte(row[index]) + predictor) & 255U);
     }
     for (std::size_t index = prefix; index < row.size(); ++index) {
-        const unsigned left = byte(row[index - stride]);
-        unsigned predictor = left;
+        const std::uint32_t left = byte(row[index - stride]);
+        std::uint32_t predictor = left;
         if constexpr (Filter == 3) predictor = (left + byte(previous[index])) / 2;
         if constexpr (Filter == 4) predictor = paeth(left, byte(previous[index]), byte(previous[index - stride]));
         row[index] = static_cast<std::byte>((byte(row[index]) + predictor) & 255U);
@@ -503,46 +505,46 @@ void unfilter_left_bytes(std::byte* STX_PNG_RESTRICT row_data, std::size_t row_s
 }
 // Overlap rule: row and previous (empty for filter 1) share no byte
 // (asserted in debug and sanitizer builds).
-template<unsigned Filter>
+template<std::uint32_t Filter>
 void unfilter_left(std::span<std::byte> row, std::span<const std::byte> previous,
-                   unsigned stride) noexcept {
+                   std::uint32_t stride) noexcept {
     detail::require_disjoint(row, previous);
     unfilter_left_bytes<Filter>(row.data(), row.size(), previous.data(), previous.size(), stride);
 }
 // A 16-byte block contains independent channel-prefix sums. Each stage reads
 // only the previous stage, so the compiler sees parallel additions modulo 256.
-template<unsigned Shift>
+template<std::uint32_t Shift>
 std::array<std::uint8_t, 16> prefix_stage(const std::array<std::uint8_t, 16>& input) noexcept {
     std::array<std::uint8_t, 16> shifted{};
     std::copy_n(input.begin(), 16 - Shift, shifted.begin() + Shift);
     std::array<std::uint8_t, 16> output{};
-    for (unsigned lane = 0; lane < 16; ++lane) {
+    for (std::uint32_t lane = 0; lane < 16; ++lane) {
         output[lane] = static_cast<std::uint8_t>(input[lane] + shifted[lane]);
     }
     return output;
 }
-template<unsigned Stride>
+template<std::uint32_t Stride>
 void unfilter_sub(std::span<std::byte> row) noexcept {
     if (row.size() <= Stride) return;
     std::size_t index = Stride;
     for (; row.size() - index >= 16; index += 16) {
         std::array<std::uint8_t, 16> block{};
-        for (unsigned lane = 0; lane < 16; ++lane) block[lane] = static_cast<std::uint8_t>(row[index + lane]);
+        for (std::uint32_t lane = 0; lane < 16; ++lane) block[lane] = static_cast<std::uint8_t>(row[index + lane]);
         // Seed one value per channel from the preceding reconstructed bytes.
-        for (unsigned lane = 0; lane < Stride; ++lane) {
+        for (std::uint32_t lane = 0; lane < Stride; ++lane) {
             block[lane] = static_cast<std::uint8_t>(block[lane] + byte(row[index - Stride + lane]));
         }
         block = prefix_stage<Stride>(block);
         if constexpr (Stride * 2 < 16) block = prefix_stage<Stride * 2>(block);
         if constexpr (Stride * 4 < 16) block = prefix_stage<Stride * 4>(block);
         if constexpr (Stride * 8 < 16) block = prefix_stage<Stride * 8>(block);
-        for (unsigned lane = 0; lane < 16; ++lane) row[index + lane] = static_cast<std::byte>(block[lane]);
+        for (std::uint32_t lane = 0; lane < 16; ++lane) row[index + lane] = static_cast<std::byte>(block[lane]);
     }
     for (; index < row.size(); ++index) {
         row[index] = static_cast<std::byte>((byte(row[index]) + byte(row[index - Stride])) & 255U);
     }
 }
-void unfilter_sub_row(std::span<std::byte> row, unsigned stride) noexcept {
+void unfilter_sub_row(std::span<std::byte> row, std::uint32_t stride) noexcept {
     // Measured useful prefix widths. Other channel strides keep the original
     // recurrence: stride eight regressed, and two/three/six are not qualified.
     if (stride == 1) {
@@ -555,8 +557,8 @@ void unfilter_sub_row(std::span<std::byte> row, unsigned stride) noexcept {
     }
     unfilter_left<1>(row, {}, stride);
 }
-PngDecodeError unfilter(unsigned filter, std::span<std::byte> row,
-                        std::span<const std::byte> previous, unsigned stride) noexcept {
+PngDecodeError unfilter(std::uint32_t filter, std::span<std::byte> row,
+                        std::span<const std::byte> previous, std::uint32_t stride) noexcept {
     switch (filter) {
         case 0: break; // Filter type 0 (None): the row is stored as it is.
         case 1: unfilter_sub_row(row, stride); break;
@@ -568,48 +570,48 @@ PngDecodeError unfilter(unsigned filter, std::span<std::byte> row,
     return PngDecodeError::none;
 }
 
-template<unsigned Depth>
-unsigned sample(std::span<const std::byte> row, std::size_t index) noexcept {
+template<std::uint32_t Depth>
+std::uint32_t sample(std::span<const std::byte> row, std::size_t index) noexcept {
     if constexpr (Depth == 16) {
-        const unsigned value = read16(row, index * 2);
+        const std::uint32_t value = read16(row, index * 2);
         return value;
     } else if constexpr (Depth == 8) {
-        const unsigned value = byte(row[index]);
+        const std::uint32_t value = byte(row[index]);
         return value;
     } else {
         const std::size_t bit = index * Depth;
-        const unsigned shift = 8 - Depth - static_cast<unsigned>(bit % 8);
-        const unsigned value = (byte(row[bit / 8]) >> shift) & ((1U << Depth) - 1);
+        const std::uint32_t shift = 8 - Depth - static_cast<std::uint32_t>(bit % 8);
+        const std::uint32_t value = (byte(row[bit / 8]) >> shift) & ((1U << Depth) - 1);
         return value;
     }
 }
 
 // Restricted parameters: no byte is reached through both (scatter checks it).
-template<unsigned Color, unsigned Depth, bool Transparent>
+template<std::uint32_t Color, std::uint32_t Depth, bool Transparent>
 PngDecodeError scatter_samples(const Plan& plan, const Pass& pass, std::uint32_t row_index,
                                const std::byte* STX_PNG_RESTRICT row_data, std::size_t row_size,
                                std::uint16_t* STX_PNG_RESTRICT rgba_data, std::size_t rgba_size) noexcept {
     const std::span<const std::byte> row(row_data, row_size);
     const std::span<std::uint16_t> rgba(rgba_data, rgba_size);
-    constexpr unsigned channels = Color == 2 ? 3 : (Color == 4 ? 2 : (Color == 6 ? 4 : 1));
-    constexpr unsigned scale = 65535 / ((1U << Depth) - 1);
+    constexpr std::uint32_t channels = Color == 2 ? 3 : (Color == 4 ? 2 : (Color == 6 ? 4 : 1));
+    constexpr std::uint32_t scale = 65535 / ((1U << Depth) - 1);
     const std::size_t y = pass.y + row_index * pass.dy;
     std::size_t destination = (y * plan.layout.width + pass.x) * 4;
     const std::size_t destination_step = pass.dx * 4;
     // Read only by the Transparent instantiations, which select_scatter
     // chooses when the key is present.
-    const std::array<unsigned, 3> transparency = plan.transparency.value_or(std::array<unsigned, 3>{});
+    const std::array<std::uint32_t, 3> transparency = plan.transparency.value_or(std::array<std::uint32_t, 3>{});
     for (std::size_t x = 0; x < pass.width; ++x) {
         const std::size_t source = x * channels;
-        const unsigned first = sample<Depth>(row, source);
+        const std::uint32_t first = sample<Depth>(row, source);
         if constexpr (Color == 3) {
             if (first >= plan.palette_count) return PngDecodeError::invalid_palette_index;
-            for (unsigned channel = 0; channel < 4; ++channel) rgba[destination + channel] = plan.palette[first][channel];
+            for (std::uint32_t channel = 0; channel < 4; ++channel) rgba[destination + channel] = plan.palette[first][channel];
         } else {
-            unsigned red = first;
-            unsigned green = first;
-            unsigned blue = first;
-            unsigned alpha = 65535;
+            std::uint32_t red = first;
+            std::uint32_t green = first;
+            std::uint32_t blue = first;
+            std::uint32_t alpha = 65535;
             if constexpr (Color == 2 || Color == 6) {
                 green = sample<Depth>(row, source + 1);
                 blue = sample<Depth>(row, source + 2);
@@ -634,7 +636,7 @@ PngDecodeError scatter_samples(const Plan& plan, const Pass& pass, std::uint32_t
 // Overlap rule: the filtered row and the RGBA samples share no byte
 // (asserted in debug and sanitizer builds); decode_image keeps them in
 // separate storage.
-template<unsigned Color, unsigned Depth, bool Transparent>
+template<std::uint32_t Color, std::uint32_t Depth, bool Transparent>
 PngDecodeError scatter(const Plan& plan, const Pass& pass, std::uint32_t row_index,
                        std::span<const std::byte> row, std::span<std::uint16_t> rgba) noexcept {
     detail::require_disjoint(row, rgba);
@@ -644,8 +646,8 @@ PngDecodeError scatter(const Plan& plan, const Pass& pass, std::uint32_t row_ind
 }
 using Scatter = PngDecodeError (*)(const Plan&, const Pass&, std::uint32_t,
                                   std::span<const std::byte>, std::span<std::uint16_t>) noexcept;
-template<unsigned Color, bool Transparent = false>
-Scatter select_depth(unsigned depth) noexcept {
+template<std::uint32_t Color, bool Transparent = false>
+Scatter select_depth(std::uint32_t depth) noexcept {
     if (depth == 8) return &scatter<Color, 8, Transparent>;
     if constexpr (Color != 3) {
         if (depth == 16) return &scatter<Color, 16, Transparent>;
@@ -919,7 +921,7 @@ PngDecodeError decode_image(std::span<const std::byte> encoded, const PngDecodeL
     if (result.inflate_error != InflateError::none) return PngDecodeError::inflate_failure;
     IdatReader reader{.chunk_offset = plan.idat_begin};
     const Scatter scatter_row = select_scatter(plan);
-    for (unsigned index = 0; index < plan.pass_count; ++index) {
+    for (std::uint32_t index = 0; index < plan.pass_count; ++index) {
         const Pass& pass = plan.passes[index];
         std::span<std::byte> current = rows.first(pass.row_bytes + 1);
         std::span<std::byte> previous = rows.subspan(pass.row_bytes + 1, pass.row_bytes + 1);

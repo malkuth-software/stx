@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 #include <memory_resource>
 #include <numbers>
@@ -69,10 +71,10 @@ inline Status plan_failure_status(const stxlib::ErrorKind kind) noexcept {
 }
 
 // The block sizes identification parsing admits: powers of two in this range.
-inline constexpr unsigned int smallest_vorbis_block = 64;
-inline constexpr unsigned int largest_vorbis_block = 8192;
+inline constexpr std::uint32_t smallest_vorbis_block = 64;
+inline constexpr std::uint32_t largest_vorbis_block = 8192;
 
-inline bool vorbis_block(const unsigned int block) noexcept {
+inline bool vorbis_block(const std::uint32_t block) noexcept {
     const bool result = block >= smallest_vorbis_block && block <= largest_vorbis_block && (block & (block - 1)) == 0;
     return result;
 }
@@ -117,7 +119,7 @@ public:
     // The heap bytes STXlib's shifted plan for one block takes (M = block/2
     // points), as prepare charges it. Throws DecodeFailure when STXlib
     // refuses the query.
-    static std::size_t plan_bytes_for(const unsigned int block) {
+    static std::size_t plan_bytes_for(const std::uint32_t block) {
         stxlib::OperationResult<stxlib::usize> counted = Plan::bytes(block / 2, stxlib::fft::Mode::shifted);
         if (counted.failed()) {
             const stxlib::ErrorRecord* const record = counted.error();
@@ -134,18 +136,18 @@ public:
     // data cache (fft.hpp, Plan64::bytes). 0 when STXlib refuses a query
     // (prepare then fails the same way).
     static std::size_t largest_plan_bytes() noexcept {
-        constexpr unsigned int block_count = 8; // 64, 128, ..., 8192
+        constexpr std::uint32_t block_count = 8; // 64, 128, ..., 8192
         static_assert(smallest_vorbis_block << (block_count - 1) == largest_vorbis_block);
         std::array<std::size_t, block_count> each{};
-        for (unsigned int index = 0; index < block_count; ++index) {
-            const unsigned int block = smallest_vorbis_block << index;
+        for (std::uint32_t index = 0; index < block_count; ++index) {
+            const std::uint32_t block = smallest_vorbis_block << index;
             stxlib::OperationResult<stxlib::usize> counted = Plan::bytes(block / 2, stxlib::fft::Mode::shifted);
             if (counted.failed()) return 0;
             each[index] = *counted.value();
         }
         std::size_t largest = 0;
-        for (unsigned int small = 0; small < block_count; ++small) {
-            for (unsigned int large = small; large < block_count; ++large) {
+        for (std::uint32_t small = 0; small < block_count; ++small) {
+            for (std::uint32_t large = small; large < block_count; ++large) {
                 const std::size_t total = small == large ? each[small] : each[small] + each[large];
                 largest = std::max(largest, total);
             }
@@ -153,26 +155,26 @@ public:
         return largest;
     }
 
-    void prepare(const unsigned int small, const unsigned int large) {
+    void prepare(const std::uint32_t small, const std::uint32_t large) {
         release();
         require(vorbis_block(small) && vorbis_block(large) && small <= large, Status::invalid_header);
         const bool same_shape = small == large;
-        const unsigned int count = same_shape ? 1U : 2U;
-        const std::array<unsigned int, 2> blocks{small, large};
+        const std::uint32_t count = same_shape ? 1U : 2U;
+        const std::array<std::uint32_t, 2> blocks{small, large};
         std::size_t rotation_count = 0;
-        for (unsigned int index = 0; index < count; ++index) rotation_count += blocks[index] / 4;
+        for (std::uint32_t index = 0; index < count; ++index) rotation_count += blocks[index] / 4;
         rotations_.resize(rotation_count);
         spectrum_.resize(large / 4);
         samples_.resize(large / 2);
         dct_.resize(large / 2);
         // Both plans' bytes are charged before either is made.
         std::size_t charge = 0;
-        for (unsigned int index = 0; index < count; ++index) charge += plan_bytes_for(blocks[index]);
+        for (std::uint32_t index = 0; index < count; ++index) charge += plan_bytes_for(blocks[index]);
         (*memory_).charge(charge);
         plan_bytes_ = charge;
         std::size_t offset = 0;
-        for (unsigned int index = 0; index < count; ++index) {
-            const unsigned int block = blocks[index];
+        for (std::uint32_t index = 0; index < count; ++index) {
+            const std::uint32_t block = blocks[index];
             stxlib::OperationResult<Plan> made = Plan::make(block / 2, stxlib::fft::Mode::shifted);
             if (made.failed()) {
                 const stxlib::ErrorRecord* const record = made.error();
@@ -183,8 +185,8 @@ public:
             plans_[index] = static_cast<stxlib::OperationResult<Plan>&&>(made).take_value();
             blocks_[index] = block;
             offsets_[index] = offset;
-            const unsigned int quarter = block / 4;
-            for (unsigned int bin = 0; bin < quarter; ++bin) {
+            const std::uint32_t quarter = block / 4;
+            for (std::uint32_t bin = 0; bin < quarter; ++bin) {
                 const double angle = std::numbers::pi * (static_cast<double>(bin) + 0.5) / block;
                 rotations_[offset + bin] = Complex{static_cast<Real>(std::cos(angle)), static_cast<Real>(std::sin(angle))};
             }
@@ -224,7 +226,7 @@ public:
     // Overlap rule: output shares no element with input, and neither shares
     // one with this object's own rotations, spectrum, samples or DCT storage
     // (asserted in debug and sanitizer builds).
-    void execute(const unsigned int index, const std::span<const Real> input, const std::span<Real> output) noexcept {
+    void execute(const std::uint32_t index, const std::span<const Real> input, const std::span<Real> output) noexcept {
         detail::require_disjoint(input, output);
         const std::span<const Complex> rotations(rotations_);
         const std::span<const Complex> spectrum(spectrum_);
@@ -244,22 +246,22 @@ public:
 private:
     // execute's work. Restricted parameters: no element is reached through
     // both, nor through this object's members (execute checks it).
-    void execute_parts(const unsigned int index, const Real* STX_VORBIS_RESTRICT input_data,
+    void execute_parts(const std::uint32_t index, const Real* STX_VORBIS_RESTRICT input_data,
                        const std::size_t input_size, Real* STX_VORBIS_RESTRICT output_data,
                        const std::size_t output_size) noexcept {
         if (index >= 2 || !prepared()) std::abort();
-        const unsigned int slot = same_shape_ ? 0U : index;
+        const std::uint32_t slot = same_shape_ ? 0U : index;
         Plan& plan = plans_[slot];
-        const unsigned int block = blocks_[slot];
-        const unsigned int bins = block / 2;
-        const unsigned int quarter = block / 4;
+        const std::uint32_t block = blocks_[slot];
+        const std::uint32_t bins = block / 2;
+        const std::uint32_t quarter = block / 4;
         if (input_size != bins || output_size != block || plan.size() != bins || plan.bins() != quarter
             || spectrum_.size() < quarter || samples_.size() < bins || dct_.size() < bins)
             std::abort();
         const std::span<const Real> input(input_data, input_size);
         const std::span<Real> output(output_data, output_size);
         const std::span<const Complex> rotations = std::span<const Complex>(rotations_).subspan(offsets_[slot], quarter);
-        for (unsigned int bin = 0; bin < quarter; ++bin) {
+        for (std::uint32_t bin = 0; bin < quarter; ++bin) {
             const Real low = input[bin];
             const Real high = input[bins - 1 - bin];
             const Complex rotation = rotations[bin];
@@ -270,19 +272,19 @@ private:
                                                           stxlib::MutableView<Real>(samples_.data(), bins));
         if (status.failed()) std::abort();
         const Real scale = static_cast<Real>(quarter);
-        for (unsigned int bin = 0; bin < quarter; ++bin) {
+        for (std::uint32_t bin = 0; bin < quarter; ++bin) {
             dct_[2 * bin] = scale * samples_[bin];
             dct_[bins - 1 - 2 * bin] = -scale * samples_[quarter + bin];
         }
-        for (unsigned int sample = 0; sample < quarter; ++sample) output[sample] = dct_[quarter + sample];
-        for (unsigned int sample = 0; sample < bins; ++sample) output[quarter + sample] = -dct_[bins - 1 - sample];
-        for (unsigned int sample = 0; sample < quarter; ++sample) output[3 * quarter + sample] = -dct_[sample];
+        for (std::uint32_t sample = 0; sample < quarter; ++sample) output[sample] = dct_[quarter + sample];
+        for (std::uint32_t sample = 0; sample < bins; ++sample) output[quarter + sample] = -dct_[bins - 1 - sample];
+        for (std::uint32_t sample = 0; sample < quarter; ++sample) output[3 * quarter + sample] = -dct_[sample];
     }
 
     Memory* memory_;
     std::size_t plan_bytes_{0};
     std::array<Plan, 2> plans_{};
-    std::array<unsigned int, 2> blocks_{};
+    std::array<std::uint32_t, 2> blocks_{};
     std::array<std::size_t, 2> offsets_{};
     std::pmr::vector<Complex> rotations_;
     std::pmr::vector<Complex> spectrum_;
