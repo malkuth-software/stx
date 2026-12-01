@@ -41,7 +41,7 @@ BitReader bit_reader_make(const std::uint8_t* data, std::size_t size) {
 inline void bit_refill(BitReader& reader) {
     if (static_cast<std::size_t>(reader.end - reader.cursor) >= 8) {
         // Whole bytes that fit above the bits already held.
-        std::uint64_t word;
+        std::uint64_t word = 0;
         std::memcpy(&word, reader.cursor, 8);
         reader.bits |= word << reader.count;
         const std::uint32_t taken = (63u - reader.count) >> 3;
@@ -146,7 +146,7 @@ struct RansReader {
 };
 
 inline std::uint32_t rans_state(RansReader& reader) {
-    std::uint32_t state;
+    std::uint32_t state = 0;
     std::memcpy(&state, reader.cursor, 4);
     reader.cursor += 4;
     return state;
@@ -158,7 +158,7 @@ inline std::uint32_t rans_step(std::uint32_t& state, const DecodeTable& table, R
     const std::uint32_t info = table.symbol_info[symbol];
     const std::uint32_t next = (info & 0xFFFFu) * (state >> kProbBits) + slot - (info >> 16);
     // Renormalise without a branch: the unit is read either way and used only when needed.
-    std::uint16_t unit;
+    std::uint16_t unit = 0;
     std::memcpy(&unit, reader.cursor, 2);
     // An all-ones mask when the state needs a unit. Written with masks because a
     // conditional here compiles to a branch that mispredicts on about half the symbols.
@@ -586,12 +586,12 @@ bool stream_copy_matches(const StreamDecoder& decoder, std::uint8_t* out) {
             // Eight bytes at a time; the last eight end exactly at the match's end.
             std::uint32_t k = 0;
             while (k + 8 < length) {
-                std::uint64_t word;
+                std::uint64_t word = 0;
                 std::memcpy(&word, source + k, 8);
                 std::memcpy(cursor + k, &word, 8);
                 k += 8;
             }
-            std::uint64_t word;
+            std::uint64_t word = 0;
             std::memcpy(&word, source + length - 8, 8);
             std::memcpy(cursor + length - 8, &word, 8);
         }

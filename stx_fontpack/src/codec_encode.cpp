@@ -129,7 +129,7 @@ void normalise(const std::uint32_t* counts, std::uint32_t alphabet, std::uint16_
             if (f == 0 || (!grow && f == 1)) {
                 continue;
             }
-            double score;
+            double score = NAN;
             if (grow) {
                 score = static_cast<double>(counts[s]) * std::log2(static_cast<double>(f + 1) / f);
             } else {
@@ -571,8 +571,8 @@ void chain_build(const std::uint8_t* data, std::size_t size, std::vector<std::ui
 inline std::uint32_t match_extent(const std::uint8_t* a, const std::uint8_t* b, std::uint32_t limit) {
     std::uint32_t length = 0;
     while (length + 8 <= limit) {
-        std::uint64_t x;
-        std::uint64_t y;
+        std::uint64_t x = 0;
+        std::uint64_t y = 0;
         std::memcpy(&x, a + length, 8);
         std::memcpy(&y, b + length, 8);
         if (x != y) {
