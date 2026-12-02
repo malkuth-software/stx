@@ -1,7 +1,34 @@
 # stx
 
 The stx libraries: small, self-contained C++20 packages written for GUI.Forms
-and usable without it.
+and usable without it. Each directory is a complete CMake package that can
+be configured alone, or installed and consumed with
+`find_package(<package> CONFIG)`.
+
+[![stx packages](https://github.com/malkuth-software/stx/actions/workflows/stx-packages.yml/badge.svg)](https://github.com/malkuth-software/stx/actions/workflows/stx-packages.yml) [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE) ![C++20](https://img.shields.io/badge/C%2B%2B-20-00599C.svg)
+
+**[Get started](#get-started)** ·
+**[Building stx](docs/building.md)** ·
+**[Packages](#packages)** ·
+**[Contributing](#contributing)** ·
+**[Licence](#licence)**
+
+## Get started
+
+Build and install every package in one tree:
+
+```text
+cmake -S . -B .build/stx -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
+cmake --build .build/stx
+ctest --test-dir .build/stx --output-on-failure
+cmake --install .build/stx --prefix <prefix>
+```
+
+[Building stx](docs/building.md) lists the options that leave packages
+out, how STXlib is fetched, the pinned third-party sources and the
+toolchain.
+
+## Packages
 
 | Package | What it is |
 |---|---|
@@ -15,49 +42,31 @@ and usable without it.
 | `stx_vorbis` | Ogg Vorbis decoding (its inverse MDCT through STXlib's shifted FFT; needs `STX_WITH_STXLIB`) |
 | `stx_skia` | the CPU-only Skia derivative GUI.Forms draws with (pruned and converted from Skia `chrome/m152`) |
 
-Each directory is a complete CMake package: configure it alone, or install
-it and consume it with `find_package(<package> CONFIG)`. Its own README and
-LICENSE (and PROVENANCE.md, where it derives from other work) describe it. The root
-`CMakeLists.txt` builds all of them in one tree:
+Each package's own README and LICENSE (and PROVENANCE.md, where it derives
+from other work) describe it.
 
-```text
-cmake -S . -B .build/stx -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release
-cmake --build .build/stx
-ctest --test-dir .build/stx --output-on-failure
-cmake --install .build/stx --prefix <prefix>
-```
+## The GUI.Forms family
 
-`-DSTX_BUILD_TESTS=OFF` leaves the tests out; `-DSTX_WITH_VORBIS=OFF` leaves
-out `stx_vorbis`, `-DSTX_WITH_SKIA=OFF` leaves out `stx_skia`, and
-`-DSTX_SKIA_SWIZZLE_ONLY=ON` builds and installs only its red/blue swap kernel
-(`stx_skia::swizzle`, for a consumer that draws without Skia). `stx_skia`'s
-own profiles (the reference comparison, the instruction-set comparisons and
-the recorded timings) are `.github/workflows/stx-skia.yml`; its README,
-PROVENANCE.md and AGENTS.md describe it, and its house-style allowance is
-checked by `tools/check_stx_skia_style.py`. The codecs'
-oracle, fuzz and benchmark scripts are in `tools/` (`tools/CODEC_EXPERIMENTS.md`);
-`codec-differential.yml` runs the oracle comparisons weekly and on dispatch.
+To build an application, start with the devkit. To read the documentation
+or change the toolkit, start with GUI.Forms.
 
-`third_party/` holds pinned upstream sources that stx's consumers build from
-a local copy instead of downloading them: the Unicode 17.0.0 grapheme
-data's licence and provenance, and the Noto fallback fonts (FreeType, the
-last third-party library, was removed on 2026-11-16). Each is the upstream tree at its pin, byte for byte,
-except the paths its intake note leaves out; `third_party/README.md` lists them
-with their licences.
+| Repository | What it is |
+|---|---|
+| [GUI.Forms](https://github.com/malkuth-software/gui_forms) | The toolkit: controls, hosts, the CPU renderer, the C ABI and the SDK. |
+| [gui_forms_devkit](https://github.com/malkuth-software/gui_forms_devkit) | Where applications are built: the devkit harness and app template, Pocket Reference, the Gallery and the demonstrators. |
+| [STXlib](https://github.com/malkuth-software/stxlib) | The boundary library between GUI.Forms and the host: platform services, algorithms and the allocator. |
+| **stx** (this repository) | Small self-contained C++20 packages: zlib, PNG, the CPU Skia derivative and others. |
+| [template_harness](https://github.com/malkuth-software/template_harness) | The shared build harness: the pinned toolchain, caches, checkers and reusable CI. |
+| [gui_forms_tests](https://github.com/malkuth-software/gui_forms_tests) | GUI.Forms' tests, built against the test cache its CI publishes. |
+| [PyGUIForms](https://github.com/malkuth-software/pyguiforms) | Python over the C ABI. |
 
-STXlib (malkuth-software/stxlib, MIT) at the commit `stxlib.lock` pins is
-fetched and built with the root (`cmake/Stxlib.cmake`; `-DSTX_WITH_STXLIB=OFF`
-leaves it out): `stx_conv` selects its lane variants by STXlib's SIMD level,
-and the install carries STXlib's libraries, headers and its licences
-(`share/licenses/stxlib`, under stx's `<component>-LICENSE` names;
-`find_package(stxlib CONFIG)` sets `stxlib_LICENSE_DIR` and
-`stxlib_LICENSE_FILES`) for consumers such as GUI.Forms, which take STXlib
-from the stx install. `-DFETCHCONTENT_SOURCE_DIR_STXLIB=<dir>` builds a local
-STXlib checkout instead.
+## Contributing
 
-The toolchains (LLVM 22.1.8; the pinned CLANG64 archive on Windows) and the
-house-style and lifetime checkers come from template_harness at the commit
-`harness.lock` pins.
+C++ follows the house style. [`AGENTS.md`](AGENTS.md) states the
+repository's rules and the checkers to run before you push; `stx_skia/` has
+its own `AGENTS.md` and style allowance.
 
-The stx libraries are MIT licensed (LICENSE); each package's LICENSE also
-carries the notices of the work it derives from.
+## Licence
+
+The stx libraries are MIT licensed ([`LICENSE`](LICENSE)); each package's
+LICENSE also carries the notices of the work it derives from.
