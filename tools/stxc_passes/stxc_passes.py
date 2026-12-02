@@ -4,6 +4,8 @@
     stxc_passes.py list
     stxc_passes.py check  [--pass ID ...] [--text-only | --build BUILD_DIR]
                           [--changed-from REF] [--jobs N]
+                          [--shard K/N --report FILE]
+    stxc_passes.py check-shards REPORT ... [--pass ID ...]
     stxc_passes.py apply  [--pass ID ...] --build BUILD_DIR [--commit] [--jobs N]
     stxc_passes.py record --pass ID ... [--build BUILD_DIR] [--jobs N]
     stxc_passes.py build-tool [--llvm-dir DIR]
@@ -46,8 +48,17 @@ speaks foreign interfaces in their own types), `generated` (generated
 directories and every file whose first lines say it is generated: their
 generators change them), and any further paths.
 
+`check --shard K/N --report FILE` runs the clang passes over shard K of N
+of the selected units (gate_shards.py beside this script: the same partition in every
+shard, balanced by each unit's dependency count; the text passes run in
+shard 1) and writes the findings and the files read instead of comparing;
+`check-shards` joins the N reports and compares them with the baselines as
+`check` does (native.yml's source gates, through
+tools/collect_source_gates.py).
+
 Exit status: 0 clean, 1 findings (or a stale baseline entry), 2 the
-passes could not run (no build, no clang-tidy, a unit that did not parse).
+passes could not run (no build, no clang-tidy, a unit that did not parse,
+an incomplete set of shard reports).
 """
 from __future__ import annotations
 
@@ -70,6 +81,8 @@ import tempfile
 import tomllib
 
 HERE: Path = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import gate_shards  # noqa: E402
 DEFAULT_CONFIG: Path = HERE / 'passes.toml'
 SOURCE_SUFFIXES: frozenset[str] = frozenset(('.c', '.cc', '.cpp', '.cxx', '.h', '.hh', '.hpp', '.inc', '.ipp',
                                              '.m', '.mm', '.cppm'))
@@ -1658,11 +1671,104 @@ def gather(config: Config, chosen_passes: list[Pass], build: Path | None, jobs: 
     return findings, read
 
 
+def gather_shard(config: Config, chosen_passes: list[Pass], build: Path, jobs: int, reference: str,
+                 shard: tuple[int, int], report: Path) -> None:
+    """One shard of `check`: the clang passes over shard K of N of the selected
+    units, the text passes in shard 1, written to `report` (gate_shards.py)."""
+    scope: Scope = Scope(config)
+    findings: list[Finding] = []
+    chosen: Pass
+    if shard[0] == 1:
+        for chosen in chosen_passes:
+            if chosen.kind == 'text':
+                findings.extend(text_findings(config, chosen, scope))
+    clang_passes: list[Pass] = [chosen for chosen in chosen_passes if chosen.kind != 'text']
+    affected: list[Path] = []
+    checked: list[Path] = []
+    read_paths: set[str] = set()
+    every: bool = True
+    if clang_passes:
+        context: BuildContext = BuildContext.open(build, jobs)
+        selection: set[Path] | None = changed_selection(config, scope, context, reference) if reference else None
+        every = selection is None
+        affected = [unit for unit in units(context.database, scope, loosest(clang_passes), cxx_only=False)
+                    if selection is None or unit in selection]
+        checked = gate_shards.shard_by_cost(affected, shard[0], shard[1],
+                                            gate_shards.unit_costs(context.database, build))
+        print(f'stxc_passes: shard {shard[0]}/{shard[1]}: {len(checked)} of {len(affected)} unit(s)', flush=True)
+        found, read_paths = clang_findings(config, scope, clang_passes, context, set(checked))
+        findings.extend(found)
+    gate_shards.write_report(
+        report, 'stxc', shard, every, [scope.relative(unit) or str(unit) for unit in affected],
+        [scope.relative(unit) or str(unit) for unit in checked], [],
+        [dataclasses.asdict(finding) for finding in findings],
+        {'passes': [chosen.identifier for chosen in chosen_passes], 'read': sorted(read_paths)})
+
+
+def joined_shards(reports: list[dict[str, object]], chosen_passes: list[Pass]
+                  ) -> tuple[dict[str, list[Finding]], dict[str, set[str] | None]]:
+    """The findings of a gate's shard reports, joined, by pass, and per pass the files read (None: all)."""
+    findings: dict[str, list[Finding]] = {chosen.identifier: [] for chosen in chosen_passes}
+    unique: dict[tuple[str, str, int, int, str], Finding] = {}
+    report: dict[str, object]
+    for report in reports:
+        fields: dict[str, object]
+        for fields in report['findings']:
+            finding: Finding = Finding(**fields)
+            unique.setdefault((finding.identifier, finding.path, finding.line, finding.column, finding.rule), finding)
+    each: Finding
+    for each in unique.values():
+        if each.identifier in findings:
+            findings[each.identifier].append(each)
+    every: bool = all(bool(report['every']) for report in reports)
+    read_paths: set[str] = set()
+    for report in reports:
+        read_paths.update(str(path) for path in report.get('read', []))
+    read_paths.update(each.path for each in unique.values())
+    read: dict[str, set[str] | None] = {
+        chosen.identifier: None if every or chosen.kind == 'text' else read_paths for chosen in chosen_passes}
+    return findings, read
+
+
+def command_check_shards(config: Config, arguments: argparse.Namespace) -> int:
+    chosen_passes: list[Pass] = selected_passes(config, arguments.passes)
+    try:
+        by_gate: dict[str, list[dict[str, object]]] = gate_shards.read_reports(list(arguments.reports))
+    except (OSError, ValueError, KeyError) as error:
+        raise PassError(f'the shard reports cannot be read: {error}') from error
+    reports: list[dict[str, object]] = by_gate.get('stxc', [])
+    count: int = int(reports[0]['shard'][1]) if reports else 0
+    problems: list[str] = gate_shards.shard_problems('stxc', reports, count) if reports else ['stxc: no shard report']
+    if problems:
+        print('\n'.join(problems), file=sys.stderr)
+        return 2
+    passes: set[str] = {str(identifier) for identifier in reports[0].get('passes', [])}
+    chosen_passes = [chosen for chosen in chosen_passes if chosen.identifier in passes]
+    findings, read = joined_shards(reports, chosen_passes)
+    return report_verdicts(config, chosen_passes, findings, read)
+
+
 def command_check(config: Config, arguments: argparse.Namespace) -> int:
     chosen_passes: list[Pass] = selected_passes(config, arguments.passes)
     if arguments.text_only:
         chosen_passes = [chosen for chosen in chosen_passes if chosen.kind == 'text']
+    if arguments.shard or arguments.report:
+        if not (arguments.shard and arguments.report) or arguments.build is None:
+            raise PassError('check --shard takes --report and --build')
+        try:
+            shard: tuple[int, int] = gate_shards.parse_shard(arguments.shard)
+        except ValueError as error:
+            raise PassError(str(error)) from error
+        gather_shard(config, chosen_passes, arguments.build, arguments.jobs, arguments.changed_from or '', shard,
+                     arguments.report)
+        return 0
     findings, read = gather(config, chosen_passes, arguments.build, arguments.jobs, arguments.changed_from or '')
+    return report_verdicts(config, chosen_passes, findings, read)
+
+
+def report_verdicts(config: Config, chosen_passes: list[Pass], findings: dict[str, list[Finding]],
+                    read: dict[str, set[str] | None]) -> int:
+    """Compares each pass's findings with its baseline, prints the verdicts, and returns the exit status."""
     status: int = 0
     chosen: Pass
     for chosen in chosen_passes:
@@ -1786,6 +1892,11 @@ def main(argv: list[str] | None = None) -> int:
     check.add_argument('--text-only', action='store_true')
     check.add_argument('--changed-from', default='')
     check.add_argument('--jobs', type=int, default=os.cpu_count() or 4)
+    check.add_argument('--shard', default='', help='K/N: the clang passes over shard K of N of the selected units')
+    check.add_argument('--report', type=Path, default=None, help='with --shard: write the shard\'s findings here')
+    check_shards: argparse.ArgumentParser = commands.add_parser('check-shards')
+    check_shards.add_argument('reports', type=Path, nargs='+')
+    check_shards.add_argument('--pass', dest='passes', action='append')
     apply: argparse.ArgumentParser = commands.add_parser('apply')
     apply.add_argument('--pass', dest='passes', action='append')
     apply.add_argument('--build', type=Path, required=True)
@@ -1798,8 +1909,8 @@ def main(argv: list[str] | None = None) -> int:
     build_tool: argparse.ArgumentParser = commands.add_parser('build-tool')
     build_tool.add_argument('--llvm-dir', default='')
     arguments: argparse.Namespace = parser.parse_args(argv)
-    handlers = {'list': command_list, 'check': command_check, 'apply': command_apply, 'record': command_record,
-                'build-tool': command_build_tool}
+    handlers = {'list': command_list, 'check': command_check, 'check-shards': command_check_shards,
+                'apply': command_apply, 'record': command_record, 'build-tool': command_build_tool}
     try:
         config: Config = load_config(arguments.config.resolve())
         return handlers[arguments.command](config, arguments)
