@@ -108,7 +108,7 @@ bool operator==(const Link& left, const Link& right) noexcept;
 // run. Readers produce documents in normal form (check_normal_form) and
 // writers refuse any other. Equal content has exactly one normal-form
 // representation, so operator== compares field by field.
-class Document final {
+struct Document final {
 public:
     std::string text;
     std::vector<Block> blocks;

@@ -1,0 +1,3 @@
+# STXC D1 virtual-default-argument: no default argument on a virtual function or an overrider; a non-virtual overload supplies the default
+# Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
+# state: recorded

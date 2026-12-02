@@ -1,0 +1,3 @@
+# STXC D1 public-data-struct: a class with public data is a struct (JSF AV 67)
+# Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
+# state: recorded

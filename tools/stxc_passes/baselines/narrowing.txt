@@ -1,0 +1,4 @@
+# STXC D1 narrowing: no implicit narrowing or sign change
+# Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
+# state: recorded
+stx_vorbis/src/packet.cpp	clang-diagnostic-double-promotion	require(std::isfinite(value) && std::abs(value) <= std::numeric_limits<float>::max(), Status::invalid_packet);	unreviewed: implicit conversion increases floating-point precision: 'type' (aka 'float') to 'double'

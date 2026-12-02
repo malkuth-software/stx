@@ -30,8 +30,8 @@ struct PngDecodeLimits final {
 struct PngSampleLayout final {
     std::uint32_t width = 0;
     std::uint32_t height = 0;
-    unsigned depth = 0;
-    unsigned color = 0;
+    std::uint32_t depth = 0;
+    std::uint32_t color = 0;
     bool interlaced = false;
     std::size_t rgba_samples = 0;
     std::size_t row_storage_bytes = 0;

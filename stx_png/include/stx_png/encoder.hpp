@@ -25,7 +25,7 @@ enum class PngSourceAlpha : std::uint8_t {
 
 // Default compression level, chosen from measured size and time; see
 // notes:results/2026-10-21-png-encoder/README.md.
-inline constexpr int default_png_compression_level = 6;
+inline constexpr std::int32_t default_png_compression_level = 6;
 
 struct PngEncodeInput final {
     std::uint32_t width{};
@@ -38,7 +38,7 @@ struct PngEncodeInput final {
     PngSourceAlpha alpha{PngSourceAlpha::straight};
     // stx_zlib level, 0 (stored) to 9. Level 0 also writes every row with
     // filter type 0; other levels choose a filter per row.
-    int compression_level{default_png_compression_level};
+    std::int32_t compression_level{default_png_compression_level};
 };
 
 // Renderer-neutral PNG encoder used by every host: 8-bit truecolor(+alpha),

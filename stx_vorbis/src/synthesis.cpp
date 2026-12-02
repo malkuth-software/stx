@@ -1,6 +1,8 @@
 #include "synthesis.hpp"
 #include "restrict.hpp"
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <numbers>
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
@@ -8,9 +10,7 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #endif
-#if defined(STX_VORBIS_SIMD_LAYER)
 #include <stxlib/simd.hpp>
-#endif
 namespace stx_vorbis {
 bool synthesis_available(const Synthesis implementation) noexcept {
     if (implementation == Synthesis::automatic || implementation == Synthesis::scalar) return true;
@@ -19,34 +19,35 @@ bool synthesis_available(const Synthesis implementation) noexcept {
 #endif
 #if defined(__x86_64__) || defined(_M_X64)
     if (implementation == Synthesis::sse2) return true;
-#if (defined(__clang__) || defined(__GNUC__)) && defined(STX_VORBIS_SIMD_LAYER)
+#if defined(__clang__) || defined(__GNUC__)
     // STXlib's detection (CPUID with the operating system's AVX state),
     // lowered by STX_SIMD_LEVEL, as stx_conv and stx_fft dispatch.
     if (implementation == Synthesis::avx2) {
-        return static_cast<int>(stxlib::simd::selected_level()) >= static_cast<int>(stxlib::simd::Level::avx2_fma);
+        return static_cast<std::int32_t>(stxlib::simd::selected_level()) >=
+               static_cast<std::int32_t>(stxlib::simd::Level::avx2_fma);
     }
 #endif
 #endif
     return false;
 }
 namespace detail {
-void prepare_transform(Transform& transform, const unsigned int block) {
+void prepare_transform(Transform& transform, const std::uint32_t block) {
     transform.block = block;
     transform.fft_size = block;
-    const unsigned int size = transform.fft_size;
-    const unsigned int bits = ilog(size - 1);
+    const std::uint32_t size = transform.fft_size;
+    const std::uint32_t bits = ilog(size - 1);
     transform.permutation.resize(size);
-    for (unsigned int index = 0; index < size; ++index) {
-        unsigned int source = index;
-        unsigned int destination = 0;
-        for (unsigned int bit = 0; bit < bits; ++bit) { destination = 2 * destination + (source & 1U); source >>= 1; }
+    for (std::uint32_t index = 0; index < size; ++index) {
+        std::uint32_t source = index;
+        std::uint32_t destination = 0;
+        for (std::uint32_t bit = 0; bit < bits; ++bit) { destination = 2 * destination + (source & 1U); source >>= 1; }
         transform.permutation[index] = destination;
     }
     // Stage-major twiddles: each butterfly kernel reads contiguous coefficients.
     transform.cosine.resize(size - 1); transform.sine.resize(size - 1);
-    for (unsigned int width = 2; width <= size; width *= 2) {
-        const unsigned int half = width / 2;
-        for (unsigned int index = 0; index < half; ++index) {
+    for (std::uint32_t width = 2; width <= size; width *= 2) {
+        const std::uint32_t half = width / 2;
+        for (std::uint32_t index = 0; index < half; ++index) {
             const double angle = 2 * std::numbers::pi * index / width;
             transform.cosine[half - 1 + index] = std::cos(angle);
             transform.sine[half - 1 + index] = std::sin(angle);
@@ -54,20 +55,20 @@ void prepare_transform(Transform& transform, const unsigned int block) {
     }
     transform.pre_cosine.resize(block / 2); transform.pre_sine.resize(block / 2);
     transform.post_cosine.resize(block); transform.post_sine.resize(block);
-    for (unsigned int index = 0; index < block / 2; ++index) {
+    for (std::uint32_t index = 0; index < block / 2; ++index) {
         const double angle = std::numbers::pi * index / block;
         transform.pre_cosine[index] = std::cos(angle); transform.pre_sine[index] = std::sin(angle);
     }
-    for (unsigned int index = 0; index < block; ++index) {
+    for (std::uint32_t index = 0; index < block; ++index) {
         const double angle = std::numbers::pi * (index + block / 4 + 0.5) / block;
         transform.post_cosine[index] = std::cos(angle); transform.post_sine[index] = std::sin(angle);
     }
     prepare_window(transform, block);
 }
-void prepare_window(Transform& transform, const unsigned int block) {
+void prepare_window(Transform& transform, const std::uint32_t block) {
     transform.block = block;
     transform.window.resize(block / 2);
-    for (unsigned int index = 0; index < block / 2; ++index) {
+    for (std::uint32_t index = 0; index < block / 2; ++index) {
         const double inner = std::sin(std::numbers::pi * (static_cast<double>(index) + 0.5) / block);
         transform.window[index] = std::sin(0.5 * std::numbers::pi * inner * inner);
     }
@@ -266,16 +267,16 @@ void inverse_mdct_parts(const Transform& plan, const double* STX_VORBIS_RESTRICT
     const std::span<double> time(time_data, time_size);
     const std::span<double> real(real_data, real_size);
     const std::span<double> imaginary(imaginary_data, imaginary_size);
-    const unsigned int size = plan.fft_size;
+    const std::uint32_t size = plan.fft_size;
     std::fill_n(real.begin(), size, 0.0); std::fill_n(imaginary.begin(), size, 0.0);
-    const unsigned int bins = plan.block / 2;
-    for (unsigned int index = 0; index < bins; ++index) {
-        const unsigned int destination = plan.permutation[index];
+    const std::uint32_t bins = plan.block / 2;
+    for (std::uint32_t index = 0; index < bins; ++index) {
+        const std::uint32_t destination = plan.permutation[index];
         real[destination] = spectrum[index] * plan.pre_cosine[index];
         imaginary[destination] = spectrum[index] * plan.pre_sine[index];
     }
-    for (unsigned int width = 2; width <= size; width *= 2) {
-        const unsigned int half = width / 2;
+    for (std::uint32_t width = 2; width <= size; width *= 2) {
+        const std::uint32_t half = width / 2;
         const double* const cosine = plan.cosine.data() + half - 1;
         const double* const sine = plan.sine.data() + half - 1;
         butterfly(real.data(), imaginary.data(), cosine, sine, half, size);
@@ -283,14 +284,14 @@ void inverse_mdct_parts(const Transform& plan, const double* STX_VORBIS_RESTRICT
     // Expand cos(pi/M*(t+1/2+M/2)*(k+1/2)), M=N/2, into input
     // modulation, an N-point positive FFT, and output modulation. No transpose.
     // Two contiguous regions replace a runtime remainder for every sample.
-    const unsigned int offset = plan.block / 4;
-    const unsigned int split = size - offset;
-    for (unsigned int index = 0; index < split; ++index) {
-        const unsigned int source = index + offset;
+    const std::uint32_t offset = plan.block / 4;
+    const std::uint32_t split = size - offset;
+    for (std::uint32_t index = 0; index < split; ++index) {
+        const std::uint32_t source = index + offset;
         time[index] = real[source] * plan.post_cosine[index] - imaginary[source] * plan.post_sine[index];
     }
-    for (unsigned int index = split; index < size; ++index) {
-        const unsigned int source = index - split;
+    for (std::uint32_t index = split; index < size; ++index) {
+        const std::uint32_t source = index - split;
         time[index] = real[source] * plan.post_cosine[index] - imaginary[source] * plan.post_sine[index];
     }
 }

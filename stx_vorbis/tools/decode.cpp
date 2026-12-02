@@ -1,10 +1,12 @@
 #include "stx_vorbis/source.hpp"
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <exception>
 #include <vector>
 namespace {
-int run_program(const int argc, char** const argv) {
+std::int32_t run_program(const std::int32_t argc, char** const argv) {
     if (argc != 3 && argc != 4) return 2;
     stx_vorbis::Synthesis synthesis = stx_vorbis::Synthesis::automatic;
     if (argc == 4) {
@@ -26,7 +28,7 @@ int run_program(const int argc, char** const argv) {
             const stx_vorbis::Event event = decoder.event();
             // Nowhere to report a failed write to standard error.
             static_cast<void>(std::fprintf(stderr, "event=%u chain=%u rate=%u channels=%u frames=%llu memory=%zu\n",
-                static_cast<unsigned int>(event.kind), event.stream.chain_index, event.stream.sample_rate, event.stream.channels,
+                static_cast<std::uint32_t>(event.kind), event.stream.chain_index, event.stream.sample_rate, event.stream.channels,
                 static_cast<unsigned long long>(event.stream.emitted_frames), event.stream.memory.current_bytes));
             decoder.acknowledge_event(); continue;
         }
@@ -42,12 +44,24 @@ int run_program(const int argc, char** const argv) {
         }
         const stx_vorbis::PcmView pcm = decoder.output();
         const stx_vorbis::Status copied = stx_vorbis::copy_interleaved(pcm, interleaved);
-        if (copied != stx_vorbis::Status::ok) return 1;
+        if (copied != stx_vorbis::Status::ok) {
+            // The run fails anyway; the close only releases the stream (STXC F6).
+            static_cast<void>(std::fclose(output));
+            return 1;
+        }
         const std::size_t count = std::size_t{pcm.frames} * pcm.channels;
-        if (std::fwrite(interleaved.data(), sizeof(float), count, output) != count) return 1;
+        if (std::fwrite(interleaved.data(), sizeof(float), count, output) != count) {
+            // The run fails anyway; the close only releases the stream (STXC F6).
+            static_cast<void>(std::fclose(output));
+            return 1;
+        }
         frames += pcm.frames;
         const stx_vorbis::Status consumed = decoder.consume(pcm.frames);
-        if (consumed != stx_vorbis::Status::ok) return 1;
+        if (consumed != stx_vorbis::Status::ok) {
+            // The run fails anyway; the close only releases the stream (STXC F6).
+            static_cast<void>(std::fclose(output));
+            return 1;
+        }
     }
     // A failed close can lose buffered samples: the run fails.
     if (std::fclose(output) != 0) return 1;

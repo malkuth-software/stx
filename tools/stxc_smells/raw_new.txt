@@ -1,0 +1,28 @@
+# STXC E3 baseline: `new` not handed straight to an owner (tools/check_stxc_smells.py raw_new, GUI.Forms'
+# script; scope in scope.json). Verdicts: immortal, handoff (an API that takes and frees it), owner,
+# refcounted. Vendored Skia (stx_skia/skia) is out of scope. <path> | <key> | <verdict>; a TODO verdict still fails.
+stx_rtf2md/fuzz/markdown_round_trip_fuzz.cpp | static Workspace* workspace = new Workspace(); | immortal: the fuzz target's workspace, a static made on the first input and never destroyed (the fuzzer process exits)
+stx_rtf2md/fuzz/rtf_read_fuzz.cpp | static Workspace* workspace = new Workspace(); | immortal: the fuzz target's workspace, a static made on the first input and never destroyed (the fuzzer process exits)
+stx_skia/tests/bitmap_cache.cpp | SkDiscardableMemory* memory = new LostMemory(bytes); | handoff: the discardable-memory factory returns it to Skia's cache (SkDiscardableMemory::Create contract), which deletes it
+stx_skia/tests/cached_data.cpp | Discardable* memory = discardable ? new Discardable(events) : nullptr; | handoff: the discardable memory goes to the SkCachedData made on the next line, which deletes it
+stx_skia/tests/cached_data.cpp | Discardable* memory = new Discardable(events); | handoff: the discardable memory goes to the SkCachedData made on the next line, which deletes it
+stx_skia/tests/cached_data.cpp | const ObservedData* data = new const ObservedData(allocation, events); | refcounted: the test's subject; the object's last unref deletes it (objects_destroyed == 1 is the check)
+stx_skia/tests/mask_cache.cpp | Discardable* memory = new Discardable(bytes); | handoff: the discardable-memory factory returns it to Skia's cache (SkDiscardableMemory::Create contract), which deletes it
+stx_skia/tests/mipmap.cpp | SkDiscardableMemory* memory = new Discardable(bytes); | handoff: the discardable-memory factory returns it to Skia's cache (SkDiscardableMemory::Create contract), which deletes it
+stx_skia/tests/pixel_conversion.cpp | storage(new uint8_t[extent + 16]) { | owner: initialises the std::unique_ptr<uint8_t[]> member, an owner the lexical reader does not see in a member initialiser
+stx_skia/tests/resource_cache.cpp | cache.add(new Record(1, 10, stats)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | cache.add(new Record(2, 10, stats)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | cache.add(new Record(3, 10, stats)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | cache.add(new Record(4, 10, stats)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | Record* pinned = new Record(7, 20, original, true, 99); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | cache.add(new Record(7, 10, duplicate, false, 99), &installed); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | cache.add(new Record(7, 10, duplicate, false, 99)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | first.add(new Record(1, 10, stats, false, 512)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | second.add(new Record(1, 10, stats, false, 512)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | first.add(new Record(2, 10, stats, false, 513)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | for (uint32_t id = 0; id < 1025; ++id) cache.add(new Record(id, 1, stats)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | huge.add(new Record(1, std::numeric_limits<size_t>::max(), oversized, true)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | huge.add(new Record(2, 1, oversized)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | cache.add(new Record(id, 1, stats, false, shared)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_skia/tests/resource_cache.cpp | SkResourceCache::Add(new Record(id, 1, stats, false, shared)); | handoff: SkResourceCache::add (and Add) takes the record and deletes it when purged or refused
+stx_vorbis/src/c_adapter.cpp | if (allocation == nullptr) return new stb_vorbis(nullptr, 0, false); | handoff: the stb_vorbis C API returns the handle to its caller, and stb_vorbis_close deletes it (destroy_at when the caller lent the buffer)

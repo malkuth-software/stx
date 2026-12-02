@@ -37,10 +37,12 @@ endif()
 
 include(GNUInstallDirs)
 # STXlib (stxlib.lock, cmake/Stxlib.cmake): stxlib::algorithms holds the
-# process-wide SIMD level stx_conv selects its lane variants by (without it
-# only the v128 variant is built). It is installed beside the packages, so
-# stx_conv's config finds it, and GUI.Forms takes STXlib from there.
-option(STX_WITH_STXLIB "Build STXlib and stx_conv's lane selection over stxlib::simd" ON)
+# CONV surface stx_raster3d draws (stxlib::conv::Surface) and the CRC-32C
+# stx_fontpack checks with, and the shifted FFT stx_vorbis synthesizes
+# with; without it none of the three is built. It is installed
+# beside the packages, so their configs find it, and GUI.Forms takes STXlib
+# from there.
+option(STX_WITH_STXLIB "Build STXlib, and stx_raster3d, stx_fontpack and stx_vorbis over it" ON)
 if(STX_WITH_STXLIB)
     include(cmake/Stxlib.cmake)
 endif()
@@ -49,15 +51,18 @@ endif()
 add_subdirectory(stx_zlib)
 add_subdirectory(stx_png)
 add_subdirectory(stx_conv)
-# stx_raster3d finds stx_conv's target when it already exists.
-add_subdirectory(stx_raster3d)
+# stx_raster3d draws through stxlib::conv::Surface (stxlib::algorithms).
+if(STX_WITH_STXLIB)
+    add_subdirectory(stx_raster3d)
+endif()
 add_subdirectory(stx_map)
 # stx_fontpack checks its fonts with STXlib's CRC-32C (stxlib::algorithms).
 if(STX_WITH_STXLIB)
     add_subdirectory(stx_fontpack)
 endif()
 add_subdirectory(stx_rtf2md)
-if(STX_WITH_VORBIS)
+# stx_vorbis's inverse MDCT runs on STXlib's shifted FFT (stxlib::algorithms).
+if(STX_WITH_VORBIS AND STX_WITH_STXLIB)
     add_subdirectory(stx_vorbis)
 endif()
 if(STX_WITH_SKIA)

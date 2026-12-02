@@ -1,0 +1,3 @@
+# STXC E5 baseline: constructors callable with one argument and not explicit
+# (tools/check_stxc_smells.py implicit_ctor). stx's first-party code has none today (stx_conv's five
+# move constructors, spelt BasicX<Scalar>&&, are moves). <path> | <key> | <verdict>; a TODO verdict still fails.

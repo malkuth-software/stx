@@ -28,6 +28,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -115,7 +117,7 @@ std::string group_name(const stx_fontpack::PackGroup& group) {
     return name;
 }
 
-int command_rounds(const char* pack_path, std::uint32_t rounds, std::uint32_t threads) {
+std::int32_t command_rounds(const char* pack_path, std::uint32_t rounds, std::uint32_t threads) {
     Bytes pack;
     if (!read_file(pack_path, pack)) {
         std::printf("error cannot read %s\n", pack_path);
@@ -197,7 +199,7 @@ int command_rounds(const char* pack_path, std::uint32_t rounds, std::uint32_t th
     return 0;
 }
 
-int command_fresh(const char* pack_path, std::uint32_t threads) {
+std::int32_t command_fresh(const char* pack_path, std::uint32_t threads) {
     Bytes pack;
     if (!read_file(pack_path, pack)) {
         std::printf("error cannot read %s\n", pack_path);
@@ -220,8 +222,8 @@ int command_fresh(const char* pack_path, std::uint32_t threads) {
 }
 
 // Reads "--rounds N" and "--threads N" from argv[first...]; false on anything else.
-bool parse_options(int argc, char** argv, int first, std::uint32_t& rounds, std::uint32_t& threads) {
-    for (int k = first; k < argc; k += 2) {
+bool parse_options(std::int32_t argc, char** argv, std::int32_t first, std::uint32_t& rounds, std::uint32_t& threads) {
+    for (std::int32_t k = first; k < argc; k += 2) {
         if (k + 1 >= argc) {
             return false;
         }

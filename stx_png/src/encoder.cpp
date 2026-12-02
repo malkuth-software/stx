@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
 #include <limits>
 #include <memory>
 #include <new>
@@ -71,13 +72,13 @@ void gather_row(const PngEncodeInput& input, std::uint32_t row, std::span<std::b
     if (input.alpha == PngSourceAlpha::premultiplied) {
         for (std::uint32_t column = 0; column < input.width; ++column) {
             const std::byte* pixel = source + static_cast<std::size_t>(column) * 4U;
-            const unsigned alpha = std::to_integer<unsigned>(pixel[3]);
+            const std::uint32_t alpha = std::to_integer<std::uint32_t>(pixel[3]);
             std::array<std::byte, 3> colour{};
             if (alpha != 0U) {
                 const std::array<std::byte, 3> stored{pixel[red], pixel[1], pixel[blue]};
                 for (std::size_t channel = 0; channel < 3U; ++channel) {
-                    const unsigned value = std::to_integer<unsigned>(stored[channel]);
-                    const unsigned straight = std::min(255U, (value * 255U + alpha / 2U) / alpha);
+                    const std::uint32_t value = std::to_integer<std::uint32_t>(stored[channel]);
+                    const std::uint32_t straight = std::min(255U, (value * 255U + alpha / 2U) / alpha);
                     colour[channel] = static_cast<std::byte>(straight);
                 }
             }
@@ -99,25 +100,25 @@ void gather_row(const PngEncodeInput& input, std::uint32_t row, std::span<std::b
     }
 }
 
-unsigned distance(int first, int second) noexcept {
-    const int difference = first - second;
-    const unsigned result = static_cast<unsigned>(difference < 0 ? -difference : difference);
+std::uint32_t distance(std::int32_t first, std::int32_t second) noexcept {
+    const std::int32_t difference = first - second;
+    const std::uint32_t result = static_cast<std::uint32_t>(difference < 0 ? -difference : difference);
     return result;
 }
 
-unsigned paeth_predictor(unsigned left, unsigned above, unsigned corner) noexcept {
-    const int p = static_cast<int>(left) + static_cast<int>(above) - static_cast<int>(corner);
-    const unsigned a = distance(p, static_cast<int>(left));
-    const unsigned b = distance(p, static_cast<int>(above));
-    const unsigned c = distance(p, static_cast<int>(corner));
+std::uint32_t paeth_predictor(std::uint32_t left, std::uint32_t above, std::uint32_t corner) noexcept {
+    const std::int32_t p = static_cast<std::int32_t>(left) + static_cast<std::int32_t>(above) - static_cast<std::int32_t>(corner);
+    const std::uint32_t a = distance(p, static_cast<std::int32_t>(left));
+    const std::uint32_t b = distance(p, static_cast<std::int32_t>(above));
+    const std::uint32_t c = distance(p, static_cast<std::int32_t>(corner));
     if (a <= b && a <= c) return left;
     if (b <= c) return above;
     return corner;
 }
 
 // One filtered byte: the source byte less its prediction, modulo 256.
-std::byte filtered_byte(std::byte value, unsigned predicted) noexcept {
-    const std::byte result = static_cast<std::byte>((std::to_integer<unsigned>(value) - predicted) & 255U);
+std::byte filtered_byte(std::byte value, std::uint32_t predicted) noexcept {
+    const std::byte result = static_cast<std::byte>((std::to_integer<std::uint32_t>(value) - predicted) & 255U);
     return result;
 }
 
@@ -127,7 +128,7 @@ std::byte filtered_byte(std::byte value, unsigned predicted) noexcept {
 // neighbour, so their left and corner bytes are zero.
 // Restricted parameters: the output shares no byte with line or above
 // (filter_row checks it).
-void filter_row_bytes(unsigned filter, const std::byte* STX_PNG_RESTRICT line_data,
+void filter_row_bytes(std::uint32_t filter, const std::byte* STX_PNG_RESTRICT line_data,
                       const std::byte* STX_PNG_RESTRICT above_data, std::size_t line_size, std::size_t above_size,
                       std::size_t stride, std::byte* STX_PNG_RESTRICT output_data, std::size_t output_size) noexcept {
     const std::span<const std::byte> line(line_data, line_size);
@@ -139,36 +140,36 @@ void filter_row_bytes(unsigned filter, const std::byte* STX_PNG_RESTRICT line_da
     if (filter == 1U) {
         std::copy(line.begin(), line.begin() + static_cast<std::ptrdiff_t>(edge), filtered.begin());
         for (std::size_t index = edge; index < line.size(); ++index) {
-            filtered[index] = filtered_byte(line[index], std::to_integer<unsigned>(line[index - stride]));
+            filtered[index] = filtered_byte(line[index], std::to_integer<std::uint32_t>(line[index - stride]));
         }
         return;
     }
     if (filter == 2U) {
         for (std::size_t index = 0; index < line.size(); ++index) {
-            filtered[index] = filtered_byte(line[index], std::to_integer<unsigned>(above[index]));
+            filtered[index] = filtered_byte(line[index], std::to_integer<std::uint32_t>(above[index]));
         }
         return;
     }
     if (filter == 3U) {
         for (std::size_t index = 0; index < edge; ++index) {
-            filtered[index] = filtered_byte(line[index], std::to_integer<unsigned>(above[index]) / 2U);
+            filtered[index] = filtered_byte(line[index], std::to_integer<std::uint32_t>(above[index]) / 2U);
         }
         for (std::size_t index = edge; index < line.size(); ++index) {
-            const unsigned left = std::to_integer<unsigned>(line[index - stride]);
-            const unsigned up = std::to_integer<unsigned>(above[index]);
+            const std::uint32_t left = std::to_integer<std::uint32_t>(line[index - stride]);
+            const std::uint32_t up = std::to_integer<std::uint32_t>(above[index]);
             filtered[index] = filtered_byte(line[index], (left + up) / 2U);
         }
         return;
     }
     if (filter == 4U) {
         for (std::size_t index = 0; index < edge; ++index) {
-            const unsigned up = std::to_integer<unsigned>(above[index]);
+            const std::uint32_t up = std::to_integer<std::uint32_t>(above[index]);
             filtered[index] = filtered_byte(line[index], paeth_predictor(0U, up, 0U));
         }
         for (std::size_t index = edge; index < line.size(); ++index) {
-            const unsigned left = std::to_integer<unsigned>(line[index - stride]);
-            const unsigned up = std::to_integer<unsigned>(above[index]);
-            const unsigned corner = std::to_integer<unsigned>(above[index - stride]);
+            const std::uint32_t left = std::to_integer<std::uint32_t>(line[index - stride]);
+            const std::uint32_t up = std::to_integer<std::uint32_t>(above[index]);
+            const std::uint32_t corner = std::to_integer<std::uint32_t>(above[index - stride]);
             filtered[index] = filtered_byte(line[index], paeth_predictor(left, up, corner));
         }
         return;
@@ -179,7 +180,7 @@ void filter_row_bytes(unsigned filter, const std::byte* STX_PNG_RESTRICT line_da
 // Overlap rule: output shares no byte with line or above (asserted in debug
 // and sanitizer builds); the encoder gathers line and above into one vector
 // and filters into a separate candidates vector.
-void filter_row(unsigned filter, std::span<const std::byte> line, std::span<const std::byte> above,
+void filter_row(std::uint32_t filter, std::span<const std::byte> line, std::span<const std::byte> above,
                 std::size_t stride, std::span<std::byte> output) noexcept {
     detail::require_disjoint(output, line);
     detail::require_disjoint(output, above);
@@ -191,8 +192,8 @@ void filter_row(unsigned filter, std::span<const std::byte> line, std::span<cons
 std::uint64_t filter_cost(std::span<const std::byte> filtered) noexcept {
     std::uint64_t cost = 0;
     for (std::size_t index = 1; index < filtered.size(); ++index) {
-        const unsigned value = std::to_integer<unsigned>(filtered[index]);
-        const unsigned magnitude = value < 128U ? value : 256U - value;
+        const std::uint32_t value = std::to_integer<std::uint32_t>(filtered[index]);
+        const std::uint32_t magnitude = value < 128U ? value : 256U - value;
         cost += magnitude;
     }
     return cost;
@@ -288,12 +289,12 @@ bool encode_png(const PngEncodeInput& input, std::vector<std::byte>& output) {
         std::size_t produced = 0;
         for (std::uint32_t row = 0; row < input.height; ++row) {
             gather_row(input, row, line);
-            unsigned chosen = 0U;
+            std::uint32_t chosen = 0U;
             if (input.compression_level == 0) {
                 filter_row(0U, line, above, channels, std::span<std::byte>(candidates.data(), candidate_bytes));
             } else {
                 std::uint64_t best = std::numeric_limits<std::uint64_t>::max();
-                for (unsigned filter = 0; filter < 5U; ++filter) {
+                for (std::uint32_t filter = 0; filter < 5U; ++filter) {
                     const std::span<std::byte> candidate(candidates.data() + filter * candidate_bytes,
                                                          candidate_bytes);
                     filter_row(filter, line, above, channels, candidate);

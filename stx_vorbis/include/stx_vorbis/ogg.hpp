@@ -1,5 +1,6 @@
 #pragma once
 #include "types.hpp"
+#include <cstdint>
 #include <memory>
 #include <optional>
 namespace stx_vorbis {

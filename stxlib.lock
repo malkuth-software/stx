@@ -73,6 +73,10 @@
 # Then 0597e1f (STXC batch): the allocator's per-process tag value drawn
 # with a constinit atomic, not a magic static (macOS TSan false race).
 
+# Then claude/vorbis-plan-bytes: fft::Plan64::bytes and Plan32::bytes, a
+# plan's exact heap bytes before make, which stx_vorbis charges to its
+# memory limit.
+
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "e18d3aa38023388ddd6b6fd85591de65135b2d51"
+commit = "0a628de3ab02926d8d243496c527761a2feed063"

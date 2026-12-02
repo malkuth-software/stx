@@ -33,7 +33,7 @@ struct InflateLimits final {
 
 struct InflateOptions final {
     InflateFormat format = InflateFormat::zlib;
-    unsigned window_bits = 15;
+    std::uint32_t window_bits = 15;
     InflateLimits limits{};
 };
 
@@ -77,13 +77,13 @@ private:
         // Nine low-order stream bits select a packed symbol/length. Zero
         // entries use canonical traversal (long codes or an invalid prefix).
         std::array<std::uint16_t, 512> lookup{};
-        unsigned maximum_length = 0;
+        std::uint32_t maximum_length = 0;
     };
     struct CodeCursor final {
-        unsigned length = 1;
-        unsigned code = 0;
-        unsigned first = 0;
-        unsigned index = 0;
+        std::uint32_t length = 1;
+        std::uint32_t code = 0;
+        std::uint32_t first = 0;
+        std::uint32_t index = 0;
     };
     struct Call final {
         std::span<const std::byte> input{};
@@ -102,8 +102,8 @@ private:
 
     bool fail(InflateError error) noexcept;
     bool charge(std::uint64_t amount) noexcept;
-    bool bits(Call& call, unsigned count, unsigned& value) noexcept;
-    bool symbol(Call& call, const Tree& tree, unsigned& value) noexcept;
+    bool bits(Call& call, std::uint32_t count, std::uint32_t& value) noexcept;
+    bool symbol(Call& call, const Tree& tree, std::uint32_t& value) noexcept;
     bool build_tree(Tree& tree, std::span<const std::uint8_t> lengths,
                     bool code_alphabet) noexcept;
     bool fixed_trees() noexcept;
@@ -135,25 +135,25 @@ private:
     std::array<std::uint8_t, 19> alphabet_lengths_{};
     CodeCursor code_{};
     std::uint32_t bit_buffer_ = 0;
-    unsigned bit_count_ = 0;
-    unsigned literal_count_ = 0;
-    unsigned distance_count_ = 0;
-    unsigned alphabet_count_ = 0;
-    unsigned length_index_ = 0;
-    unsigned repeat_symbol_ = 0;
-    unsigned match_length_ = 0;
-    unsigned match_distance_ = 0;
-    unsigned extra_bits_ = 0;
-    unsigned literal_byte_ = 0;
-    unsigned stored_left_ = 0;
+    std::uint32_t bit_count_ = 0;
+    std::uint32_t literal_count_ = 0;
+    std::uint32_t distance_count_ = 0;
+    std::uint32_t alphabet_count_ = 0;
+    std::uint32_t length_index_ = 0;
+    std::uint32_t repeat_symbol_ = 0;
+    std::uint32_t match_length_ = 0;
+    std::uint32_t match_distance_ = 0;
+    std::uint32_t extra_bits_ = 0;
+    std::uint32_t literal_byte_ = 0;
+    std::uint32_t stored_left_ = 0;
     bool final_block_ = false;
     // Running Adler-32 of the output (stx_zlib/checksum.hpp).
     std::uint32_t adler_ = 1;
     std::uint32_t trailer_ = 0;
-    unsigned trailer_bytes_ = 0;
+    std::uint32_t trailer_bytes_ = 0;
     // Bytes of a requested dictionary identity read so far (0..3); separate
     // from trailer_bytes_ so each counter has one meaning.
-    unsigned dictionary_bytes_ = 0;
+    std::uint32_t dictionary_bytes_ = 0;
     std::uint32_t dictionary_id_ = 0;
 };
 

@@ -1,0 +1,208 @@
+# The STXC sweeping passes' configuration for stx (audit D1 and D2;
+# tools/stxc_passes/README.md). stxc_passes.py, rewrite/ and the tests are
+# GUI.Forms' tools/stxc_passes, the same files; this configuration and the
+# baselines are stx's own. .github/workflows/stx-stxc-passes.yml runs them.
+format = 1
+root = "../.."
+# Each package's library and tool sources; tests, fuzzers and benchmarks
+# are outside the D1 scope, as in GUI.Forms and STXlib.
+scanned = [
+    "stx_conv/include", "stx_conv/src", "stx_conv/tools",
+    "stx_fontpack/include", "stx_fontpack/src", "stx_fontpack/tools",
+    "stx_map/include", "stx_map/src", "stx_map/tools",
+    "stx_png/include", "stx_png/src",
+    "stx_raster3d/include", "stx_raster3d/src",
+    "stx_rtf2md/include", "stx_rtf2md/src",
+    "stx_skia/include", "stx_skia/src", "stx_skia/tools",
+    "stx_vorbis/include", "stx_vorbis/src", "stx_vorbis/tools",
+    "stx_zlib/include", "stx_zlib/src",
+    "tools",
+]
+# Vendored code; the Skia files still being converted (stx_skia/AGENTS.md,
+# with their own shrink-only allowance); recorded experiment output.
+excluded = ["third_party", "stx_vorbis/third_party", "stx_skia/skia", "tools/stxc_passes",
+            "stx_conv/results", "stx_skia/results", "tools/resampler_face_study"]
+tool_build = ".build/stxc-rewrite"
+
+[zones]
+# The host surface: stb_vorbis's C interface, which speaks C's types. stx
+# has no other platform code (no operating-system or framework header in
+# the scanned sources at rollup 2); platform code added later joins here.
+host = ["stx_vorbis/src/c_adapter.cpp", "stx_vorbis/include/stx_vorbis/stb_compatible.h"]
+# Generated files (those whose first lines say so, as heading_table.inc).
+generated = []
+c_language = ["*.h", "*.c", "*.m"]
+# Objective-C and Objective-C++: clang-tidy's fix-its do not model them
+# (init-variables takes a fast-enumeration variable for an uninitialised
+# one; implicit-bool reads BOOL differently by target; README, "Scope and
+# exemptions"). stx has no such file at rollup 2; the zone keeps one out of
+# those fixers if it comes.
+objc = ["*.mm", "*.m"]
+
+# D2: std's fixed-width names (stx's public headers already use them).
+[spelling]
+"int" = "std::int32_t"
+"unsigned int" = "std::uint32_t"
+"short" = "std::int16_t"
+"unsigned short" = "std::uint16_t"
+"size" = "std::size_t"
+
+
+[[pass]]
+id = "cctype"
+item = "D1"
+kind = "text"
+rules = ["cctype"]
+what = "no <cctype>: its functions follow the C locale and are undefined for a negative char; use stxlib/ascii.hpp"
+exempt = ["generated"]
+
+[[pass]]
+id = "virtual-default-argument"
+item = "D1"
+kind = "text"
+rules = ["virtual-default-argument"]
+what = "no default argument on a virtual function or an overrider; a non-virtual overload supplies the default"
+exempt = ["generated"]
+
+[[pass]]
+id = "macro"
+item = "D1"
+kind = "text"
+rules = ["macro"]
+what = "constexpr instead of #define constants and function-like macros; what must stay a macro has a verdict"
+exempt = ["host", "generated"]
+
+[[pass]]
+id = "thrown-type"
+item = "D1"
+kind = "tidy"
+checks = ["hicpp-exception-baseclass"]
+what = "every thrown type derives from std::exception"
+exempt = ["generated"]
+
+[[pass]]
+id = "switch-default"
+item = "D1"
+kind = "tidy"
+checks = ["bugprone-switch-missing-default-case", "clang-diagnostic-switch"]
+warnings = ["-Wswitch"]
+what = "every switch has a default or names every enumerator (house style, section 2)"
+exempt = ["generated"]
+
+[[pass]]
+id = "one-declarator"
+item = "D1"
+kind = "tidy"
+checks = ["readability-isolate-declaration"]
+fix = true
+what = "one declarator per declaration"
+exempt = ["generated"]
+
+[[pass]]
+id = "c-style-cast"
+item = "D1"
+kind = "tidy"
+checks = ["google-readability-casting"]
+fix = true
+what = "no C-style casts: the named cast says which conversion is meant"
+exempt = ["host", "generated", "c_language"]
+
+[[pass]]
+id = "initialised"
+item = "D1"
+kind = "tidy"
+checks = ["cppcoreguidelines-init-variables"]
+fix = true
+what = "every variable is initialised where it is declared"
+exempt = ["generated", "objc"]
+# The gate reads the host surface; the fixer leaves it to hand fixes: the
+# value a fix-it writes follows the platform type on the target it ran on.
+fix_exempt = ["host"]
+# NAN, the floating-point zero it writes, from <cmath> (not <math.h>).
+[pass.options]
+"cppcoreguidelines-init-variables.MathHeader" = "<cmath>"
+
+[[pass]]
+id = "implicit-bool"
+item = "D1"
+kind = "tidy"
+checks = ["readability-implicit-bool-conversion"]
+fix = true
+what = "no implicit conversion to or from bool (ledger M2)"
+exempt = ["host", "generated", "c_language", "objc"]
+[pass.options]
+"readability-implicit-bool-conversion.AllowIntegerConditions" = false
+"readability-implicit-bool-conversion.AllowPointerConditions" = false
+
+[[pass]]
+id = "comma"
+item = "D1"
+kind = "tool"
+rules = ["comma"]
+what = "no comma operator"
+exempt = ["generated"]
+
+[[pass]]
+id = "public-data-struct"
+item = "D1"
+kind = "tool"
+rules = ["public-data"]
+fix = true
+what = "a class with public data is a struct (JSF AV 67)"
+exempt = ["host", "generated", "c_language"]
+
+[[pass]]
+id = "shadow"
+item = "D1"
+kind = "tidy"
+checks = ["clang-diagnostic-shadow", "clang-diagnostic-shadow-field", "clang-diagnostic-shadow-field-in-constructor",
+          "clang-diagnostic-shadow-field-in-constructor-modified", "clang-diagnostic-shadow-uncaptured-local",
+          "clang-diagnostic-shadow-ivar"]
+warnings = ["-Wshadow-all"]
+what = "no declaration shadows another (-Wshadow-all)"
+exempt = ["generated"]
+
+[[pass]]
+id = "narrowing"
+item = "D1"
+kind = "tidy"
+checks = ["bugprone-narrowing-conversions", "clang-diagnostic-shorten-64-to-32", "clang-diagnostic-sign-conversion",
+          "clang-diagnostic-implicit-int-conversion", "clang-diagnostic-implicit-float-conversion",
+          "clang-diagnostic-float-conversion", "clang-diagnostic-implicit-int-float-conversion",
+          "clang-diagnostic-double-promotion"]
+warnings = ["-Wconversion", "-Wsign-conversion", "-Wdouble-promotion"]
+what = "no implicit narrowing or sign change"
+exempt = ["host", "generated"]
+
+[[pass]]
+id = "special-members"
+item = "D1"
+kind = "tidy"
+checks = ["cppcoreguidelines-special-member-functions"]
+what = "special member functions: all or none (AUTOSAR A12-0-1)"
+exempt = ["generated"]
+[pass.options]
+"cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor" = false
+"cppcoreguidelines-special-member-functions.AllowMissingMoveFunctions" = false
+
+[[pass]]
+id = "unused"
+item = "D1"
+kind = "tidy"
+checks = ["clang-diagnostic-unused-variable", "clang-diagnostic-unused-but-set-variable",
+          "clang-diagnostic-unused-parameter", "clang-diagnostic-unused-function",
+          "clang-diagnostic-unused-member-function", "clang-diagnostic-unused-private-field",
+          "clang-diagnostic-unused-const-variable", "clang-diagnostic-unused-local-typedef",
+          "clang-diagnostic-unused-lambda-capture", "clang-diagnostic-unused-template"]
+warnings = ["-Wunused", "-Wunused-parameter", "-Wunused-member-function", "-Wunused-template"]
+what = "no unused variable, parameter or function"
+exempt = ["generated"]
+
+[[pass]]
+id = "integer-types"
+item = "D2"
+kind = "tool"
+rules = ["integer"]
+fix = true
+what = "fixed-width integer types; container loop counters are std::size_t (JSF AV 209, AUTOSAR A3-9-1)"
+exempt = ["host", "generated", "c_language"]

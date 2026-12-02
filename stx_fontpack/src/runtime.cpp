@@ -1,6 +1,8 @@
 // stx_fontpack: the two default capabilities (runtime.hpp).
 #include "stx_fontpack/runtime.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <cstdlib>
 
 namespace stx_fontpack {

@@ -20,6 +20,8 @@
 #include "stx_fontpack/packer.hpp"
 #include "thread_executor.hpp"
 
+#include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -135,11 +137,11 @@ struct Arguments {
 };
 
 // Parses the options and file names after argv[first].
-bool parse_arguments(int argc, char** argv, int first, Arguments& arguments) {
+bool parse_arguments(std::int32_t argc, char** argv, std::int32_t first, Arguments& arguments) {
     arguments.manifest = nullptr;
     arguments.threads = 0;
     arguments.verbose = false;
-    for (int k = first; k < argc; k += 1) {
+    for (std::int32_t k = first; k < argc; k += 1) {
         const bool has_value = k + 1 < argc;
         if (std::strcmp(argv[k], "--manifest") == 0 && has_value) {
             arguments.manifest = argv[k + 1];
@@ -162,7 +164,7 @@ bool parse_arguments(int argc, char** argv, int first, Arguments& arguments) {
     return true;
 }
 
-int command_pack(const char* out_path, const Arguments& arguments) {
+std::int32_t command_pack(const char* out_path, const Arguments& arguments) {
     std::vector<stx_fontpack::PackInput> fonts;
     std::size_t total = 0;
     if (!read_fonts(arguments.paths, fonts, total) || fonts.empty()) {
@@ -211,7 +213,7 @@ int command_pack(const char* out_path, const Arguments& arguments) {
     return 0;
 }
 
-int command_verify(const char* pack_path, const Arguments& arguments) {
+std::int32_t command_verify(const char* pack_path, const Arguments& arguments) {
     Bytes pack;
     std::vector<stx_fontpack::PackInput> fonts;
     std::size_t total = 0;
@@ -229,7 +231,7 @@ int command_verify(const char* pack_path, const Arguments& arguments) {
     return same ? 0 : 1;
 }
 
-int command_unpack(const char* pack_path, const char* directory) {
+std::int32_t command_unpack(const char* pack_path, const char* directory) {
     Bytes pack;
     if (!read_file(pack_path, pack)) {
         std::printf("cannot read %s\n", pack_path);
@@ -261,7 +263,7 @@ int command_unpack(const char* pack_path, const char* directory) {
     return ok ? 0 : 1;
 }
 
-int command_embed(const char* pack_path, const char* out_path) {
+std::int32_t command_embed(const char* pack_path, const char* out_path) {
     Bytes pack;
     if (!read_file(pack_path, pack)) {
         std::printf("cannot read %s\n", pack_path);
@@ -278,7 +280,7 @@ int command_embed(const char* pack_path, const char* out_path) {
     text.reserve(text.size() + pack.size() * 4 + pack.size() / 24 + 1);
     char number[8];
     for (std::size_t k = 0; k < pack.size(); k += 1) {
-        const int written = std::snprintf(number, sizeof(number), "%u,", static_cast<unsigned>(pack[k]));
+        const std::int32_t written = std::snprintf(number, sizeof(number), "%u,", static_cast<std::uint32_t>(pack[k]));
         text.append(number, static_cast<std::size_t>(written));
         if (k % 24 == 23 || k + 1 == pack.size()) {
             text.push_back('\n');

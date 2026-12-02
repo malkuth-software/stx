@@ -16,10 +16,11 @@ endif()
 option(STX_RASTER3D_TESTS "Build the renderer's deterministic tests" ${STX_RASTER3D_TESTS_DEFAULT})
 
 # stx_raster3d's only dependency: CONV surfaces for the adaptive mesher and
-# exact picking. Under the stx root (or GUI.Forms) the sibling target exists;
-# a standalone build finds an installed stx_conv.
-if(NOT TARGET stx_conv::stx_conv)
-    find_package(stx_conv 1.0 CONFIG REQUIRED)
+# exact picking, stxlib::conv::Surface (in stxlib::algorithms; STXC J9, the
+# owner's D6 "b: do pull it"). Under the stx root (or GUI.Forms) the target
+# exists (cmake/Stxlib.cmake); a standalone build finds an installed STXlib.
+if(NOT TARGET stxlib::algorithms)
+    find_package(stxlib CONFIG REQUIRED)
 endif()
 
 add_library(stx_raster3d STATIC src/memory.cpp src/camera.cpp src/mesh.cpp src/raster.cpp src/picking.cpp)
@@ -29,7 +30,7 @@ set_target_properties(stx_raster3d PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPE
 target_include_directories(stx_raster3d PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
-target_link_libraries(stx_raster3d PUBLIC stx_conv::stx_conv)
+target_link_libraries(stx_raster3d PUBLIC stxlib::algorithms)
 # No contraction into fused multiply-add: pictures are the same bytes on
 # every architecture the compiler would otherwise fuse differently on.
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -46,6 +47,17 @@ if(STX_RASTER3D_TESTS)
         target_compile_options(stx_raster3d_tests PRIVATE -Wall -Wextra -Wshadow -ffp-contract=off)
     endif()
     add_test(NAME stx_raster3d_tests COMMAND stx_raster3d_tests)
+    # stxlib::conv::Surface against stx_conv's surface, bit for bit, while
+    # stx_conv still has its surface (the stx root builds both): the proof
+    # that the port leaves GUI.Forms' 3D plots unchanged.
+    if(TARGET stx_conv::stx_conv)
+        add_executable(stx_raster3d_surface_parity tests/surface_parity.cpp)
+        target_link_libraries(stx_raster3d_surface_parity PRIVATE stx_raster3d::stx_raster3d stx_conv::stx_conv)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(stx_raster3d_surface_parity PRIVATE -Wall -Wextra -Wshadow -ffp-contract=off)
+        endif()
+        add_test(NAME stx_raster3d_surface_parity COMMAND stx_raster3d_surface_parity)
+    endif()
 endif()
 
 install(TARGETS stx_raster3d EXPORT stx_raster3dTargets

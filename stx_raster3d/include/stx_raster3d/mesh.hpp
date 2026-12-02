@@ -12,7 +12,7 @@
 #include <cstdint>
 #include <span>
 
-namespace stx_conv::surface {
+namespace stxlib::conv {
 class Surface;
 }
 
@@ -119,7 +119,7 @@ struct TessellationOptions final {
 // the wrong length; too_large when the budget would be passed;
 // out_of_memory. On failure nothing is appended. `scratch` provides the
 // working storage, released before returning.
-[[nodiscard]] Status tessellate_surface(const stx_conv::surface::Surface& surface, const TessellationOptions& options,
+[[nodiscard]] Status tessellate_surface(const stxlib::conv::Surface& surface, const TessellationOptions& options,
                                         const Allocator& scratch, Mesh& mesh) noexcept;
 
 enum class GridShading : std::uint8_t {
