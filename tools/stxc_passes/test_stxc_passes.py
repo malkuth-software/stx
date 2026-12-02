@@ -508,7 +508,10 @@ class FixFileTests(unittest.TestCase):
             (fixes / '0.yaml').write_text(fix_file(unit, str(vendored), 5, ' != nullptr'), encoding='utf-8')
             (fixes / '1.yaml').write_text(fix_file(unit, str(own), 5, ' != nullptr'), encoding='utf-8')
             # One diagnostic with a vendored replacement whose text runs over
-            # lines, between two of the repository's own.
+            # lines, between two of the repository's own. Its path is
+            # double-quoted as LLVM's YAML writer quotes it, with each
+            # backslash escaped (a Windows path's separators).
+            quoted: str = str(vendored).replace('\\', '\\\\').replace('"', '\\"')
             mixed: list[str] = [
                 '---',
                 f"MainSourceFile:  '{unit}'",
@@ -523,7 +526,7 @@ class FixFileTests(unittest.TestCase):
                 '          Offset:          1',
                 '          Length:          0',
                 "          ReplacementText: 'a'",
-                f'        - FilePath:        "{vendored}"',
+                f'        - FilePath:        "{quoted}"',
                 '          Offset:          2',
                 '          Length:          0',
                 "          ReplacementText: 'int it''s;",
