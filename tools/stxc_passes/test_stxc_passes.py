@@ -927,7 +927,6 @@ OBJC_FIXTURE: str = '''\
     '''
 
 
-@unittest.skipUnless(llvm_bin() is not None, 'needs LLVM 22 (STXC_LLVM_BIN)')
 class ShardTests(unittest.TestCase):
     """check --shard K/N --report FILE and check-shards (gate_shards.py)."""
 
@@ -981,6 +980,7 @@ class ShardTests(unittest.TestCase):
                 self.assertEqual(passes.main(['check-shards', str(path)]), 2)
 
 
+@unittest.skipUnless(llvm_bin() is not None, 'needs LLVM 22 (STXC_LLVM_BIN)')
 class FixtureTests(unittest.TestCase):
     """The fixers on the shapes the first sweep broke: compiling and idempotent."""
 
