@@ -144,18 +144,29 @@ jobs:
       # Windows names a process by the link that first loaded the file: once
       # clang++ has run, clang.exe compiles C as C++ ("The CMAKE_C_COMPILER is
       # set to a C++ compiler", stx#16). Each program becomes a file of its
-      # own. template_harness 78172a2 does this when it extracts the
-      # toolchain (separate_hard_links); drop this step when harness.lock
-      # reaches it.
+      # own, and the driver pairs are checked after (template_harness#31: a
+      # toolchain extracted by an older harness kept the links). template_harness
+      # 5bfc229 does this on every extraction and reuse (ready_extraction);
+      # drop this step when harness.lock reaches it.
       - name: Separate the toolchain's hard-linked programs
         if: runner.os == 'Windows'
         run: |
           set -eu
           bin="$(dirname "$(command -v clang)")"
+          rm -f "$bin"/*.separate
           for program in "$bin"/*.exe; do
               if [ "$(stat -c %h "$program")" -gt 1 ]; then
                   cp -p "$program" "$program.separate"
                   mv -f "$program.separate" "$program"
+              fi
+          done
+          for pair in clang:clang++ clang:clang-cpp clang:clang-cl ld.lld:lld-link llvm-ar:llvm-ranlib; do
+              first="$bin/${pair%%:*}.exe"
+              second="$bin/${pair##*:}.exe"
+              if [ -f "$first" ] && [ -f "$second" ] && \
+                 { [ "$first" -ef "$second" ] || [ "$(stat -c %h "$first")" -gt 1 ]; }; then
+                  echo "::error::$first and $second still share one file; Windows would run one under the other's name" >&2
+                  exit 1
               fi
           done
       - name: Check the house-style allowance and the lifetime rules
