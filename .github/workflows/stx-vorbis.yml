@@ -96,6 +96,9 @@ jobs:
         run: |
           brew install llvm@22 cmake ninja pkg-config libvorbis
           echo "$(brew --prefix llvm@22)/bin" >> "$GITHUB_PATH"
+          # STXlib's macOS minimum (docs/building.md): build for it, not
+          # for the runner's newer macOS.
+          echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
       - name: Install Linux tools
         if: runner.os == 'Linux'
         run: |

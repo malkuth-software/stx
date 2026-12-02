@@ -23,7 +23,8 @@ bool synthesis_available(const Synthesis implementation) noexcept {
     // STXlib's detection (CPUID with the operating system's AVX state),
     // lowered by STX_SIMD_LEVEL, as stx_conv and stx_fft dispatch.
     if (implementation == Synthesis::avx2) {
-        return static_cast<int>(stxlib::simd::selected_level()) >= static_cast<int>(stxlib::simd::Level::avx2_fma);
+        return static_cast<std::int32_t>(stxlib::simd::selected_level()) >=
+               static_cast<std::int32_t>(stxlib::simd::Level::avx2_fma);
     }
 #endif
 #endif
