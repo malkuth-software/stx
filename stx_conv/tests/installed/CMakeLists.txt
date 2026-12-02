@@ -4,6 +4,6 @@ project(stx_conv_consumer LANGUAGES CXX)
 # with the library's compiler.
 find_package(stx_conv CONFIG REQUIRED)
 add_executable(consumer main.cpp)
-target_link_libraries(consumer PRIVATE stx_conv::stx_conv stx_conv::stream stx_conv::kernels)
+target_link_libraries(consumer PRIVATE stx_conv::stx_conv)
 enable_testing()
 add_test(NAME installed_consumer COMMAND consumer)

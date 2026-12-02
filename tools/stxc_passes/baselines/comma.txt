@@ -1,0 +1,4 @@
+# STXC D1 comma: no comma operator
+# Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
+# state: recorded
+stx_vorbis/src/packet.cpp	stxc-comma	for (std::uint32_t within = 0; within < group; ++within, ++partition) {	unreviewed: the comma operator

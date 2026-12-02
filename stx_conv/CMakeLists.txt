@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
-    project(stx_conv VERSION 0.1.0 LANGUAGES CXX)
+    project(stx_conv VERSION 1.0.4 LANGUAGES CXX)
 endif()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
@@ -11,7 +11,11 @@ else()
 endif()
 option(STX_CONV_TESTS "Build deterministic algorithm tests" ${STX_CONV_TESTS_DEFAULT})
 option(STX_CONV_SANITIZE "Instrument library and tests" OFF)
-add_library(stx_conv STATIC src/plan.cpp src/profile.cpp src/image.cpp)
+# The CONV surface. The 1-D plans, the image resize, the stream and the kernel
+# collection moved to deprecated_code (STXC J9, "replaced by stxlib::conv");
+# GUI.Forms' 3D plots draw stxlib::conv::Surface, which restates this surface
+# bit for bit (stx_raster3d/tests/surface_parity.cpp compares the two).
+add_library(stx_conv STATIC src/surface.cpp)
 add_library(stx_conv::stx_conv ALIAS stx_conv)
 target_compile_features(stx_conv PUBLIC cxx_std_20)
 set_target_properties(stx_conv PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
@@ -21,9 +25,6 @@ target_include_directories(stx_conv PUBLIC
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(stx_conv PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow -ffp-contract=off)
 endif()
-option(STX_CONV_FORCE_SCALAR "Build stream and kernels with the scalar backend, to compare with the 128-bit one" OFF)
-option(STX_CONV_BUILD_KERNEL_PROBES "Build the instruction probe object (tools/kernels)" OFF)
-option(STX_CONV_BUILD_KERNEL_BENCHMARKS "Build the prepared-batch kernel benchmark" OFF)
 if(STX_CONV_SANITIZE)
     if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         message(FATAL_ERROR "This sanitizer configuration needs Clang or GCC")
@@ -35,173 +36,22 @@ if(STX_CONV_SANITIZE)
     # The directory options reach only targets created after this point.
     target_compile_options(stx_conv PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
 endif()
-# The lane-loop kernels, once per SIMD variant (src/detail/conv_lane_kernels.hpp):
-# scalar, v128 (SSE2 or NEON) and, on x86-64 with Clang or GCC, avx2 lane
-# groups, each in its own namespace. src/lane_dispatch.cpp picks one table per
-# process from stx_auxlib::simd's level (STX_SIMD_LEVEL forces it). Without
-# that layer -- a standalone build that finds no stx_auxlib_simd package --
-# the v128 table runs alone.
-if(NOT TARGET stx_auxlib::simd)
-    find_package(stx_auxlib_simd CONFIG QUIET)
-endif()
-set(stx_conv_lane_flags -Wall -Wextra -Wpedantic -Wconversion -Wshadow -ffp-contract=off -fopenmp-simd)
-add_library(stx_conv_lanes STATIC src/lane_dispatch.cpp)
-add_library(stx_conv::lanes ALIAS stx_conv_lanes)
-set_target_properties(stx_conv_lanes PROPERTIES EXPORT_NAME lanes CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
-target_compile_features(stx_conv_lanes PUBLIC cxx_std_20)
-target_link_libraries(stx_conv_lanes PUBLIC stx_conv::stx_conv)
-set(stx_conv_lane_variants scalar v128)
-if(TARGET stx_auxlib::simd AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$"
-        AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU" AND NOT STX_CONV_FORCE_SCALAR)
-    list(APPEND stx_conv_lane_variants avx2)
-    target_compile_definitions(stx_conv_lanes PRIVATE STX_CONV_LANE_DISPATCH_AVX2=1)
-endif()
-if(TARGET stx_auxlib::simd)
-    set(STX_CONV_SIMD_LAYER ON)
-    target_compile_definitions(stx_conv_lanes PRIVATE STX_CONV_SIMD_LAYER=1)
-    target_link_libraries(stx_conv_lanes PUBLIC stx_auxlib::simd)
-    message(STATUS "stx_conv: lane variants ${stx_conv_lane_variants}, selected by stx_auxlib::simd")
-else()
-    set(STX_CONV_SIMD_LAYER OFF)
-    message(STATUS "stx_conv: no stx_auxlib::simd; the v128 lane variant runs alone")
-endif()
-foreach(variant IN LISTS stx_conv_lane_variants)
-    add_library(stx_conv_lanes_${variant} OBJECT src/lanes.cpp)
-    target_compile_features(stx_conv_lanes_${variant} PRIVATE cxx_std_20)
-    set_target_properties(stx_conv_lanes_${variant} PROPERTIES CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
-    target_include_directories(stx_conv_lanes_${variant} PRIVATE $<TARGET_PROPERTY:stx_conv,INTERFACE_INCLUDE_DIRECTORIES>)
-    target_compile_definitions(stx_conv_lanes_${variant} PRIVATE STX_CONV_ISA=${variant} STX_CONV_LANES_TABLE=${variant}_lanes)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-        target_compile_options(stx_conv_lanes_${variant} PRIVATE ${stx_conv_lane_flags})
-    endif()
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND (STX_CONV_SANITIZE OR CMAKE_CXX_FLAGS MATCHES "-fsanitize="))
-        target_compile_options(stx_conv_lanes_${variant} PRIVATE -Wno-pass-failed)
-    endif()
-    if(STX_CONV_SANITIZE)
-        target_compile_options(stx_conv_lanes_${variant} PRIVATE -fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer)
-    endif()
-    if(STX_CONV_FORCE_SCALAR)
-        target_compile_definitions(stx_conv_lanes_${variant} PRIVATE STX_CONV_FORCE_SCALAR=1)
-    endif()
-    target_sources(stx_conv_lanes PRIVATE $<TARGET_OBJECTS:stx_conv_lanes_${variant}>)
-endforeach()
-target_compile_definitions(stx_conv_lanes_scalar PRIVATE STX_CONV_SCALAR_LANES=1)
-if(TARGET stx_conv_lanes_avx2)
-    target_compile_definitions(stx_conv_lanes_avx2 PRIVATE STX_CONV_AVX2_LANES=1)
-endif()
-if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    target_compile_options(stx_conv_lanes PRIVATE ${stx_conv_lane_flags})
-endif()
-# The streaming resizer and the kernel collection (docs/KERNELS.md). Both
-# share src/detail/conv_simd_backend.hpp's backend: 128-bit NEON or SSE2 lane groups
-# with a scalar tail, or the scalar backend throughout when forced. No FP
-# contraction, so the backends agree bit for bit on finite data.
-foreach(component stream kernels)
-    add_library(stx_conv_${component} STATIC src/${component}.cpp)
-    add_library(stx_conv::${component} ALIAS stx_conv_${component})
-    set_target_properties(stx_conv_${component} PROPERTIES EXPORT_NAME ${component} CXX_EXTENSIONS OFF POSITION_INDEPENDENT_CODE ON)
-    target_compile_features(stx_conv_${component} PUBLIC cxx_std_20)
-    target_link_libraries(stx_conv_${component} PUBLIC stx_conv::stx_conv stx_conv::lanes)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-        target_compile_options(stx_conv_${component} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow -ffp-contract=off -fopenmp-simd)
-    endif()
-    # Instrumented loops do not vectorize; the omp simd hint then warns. The
-    # repository's sanitizer tree instruments through CMAKE_CXX_FLAGS instead
-    # of STX_CONV_SANITIZE.
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND (STX_CONV_SANITIZE OR CMAKE_CXX_FLAGS MATCHES "-fsanitize="))
-        target_compile_options(stx_conv_${component} PRIVATE -Wno-pass-failed)
-    endif()
-    if(STX_CONV_FORCE_SCALAR)
-        target_compile_definitions(stx_conv_${component} PRIVATE STX_CONV_FORCE_SCALAR=1)
-    endif()
-endforeach()
 if(STX_CONV_TESTS)
     enable_testing()
-    add_executable(stx_conv_tests tests/core.cpp)
-    target_link_libraries(stx_conv_tests PRIVATE stx_conv::stx_conv)
-    add_test(NAME stx_conv_core COMMAND stx_conv_tests)
-    add_executable(stx_conv_precision tests/precision.cpp)
-    target_link_libraries(stx_conv_precision PRIVATE stx_conv::stx_conv)
-    add_test(NAME stx_conv_precision COMMAND stx_conv_precision)
-    add_executable(stx_conv_sweep tests/sweep.cpp)
-    target_link_libraries(stx_conv_sweep PRIVATE stx_conv::stx_conv)
-    add_test(NAME stx_conv_sweep COMMAND stx_conv_sweep)
-    add_executable(stx_conv_fuzz_harness fuzz/conv_fuzz.cpp)
-    target_link_libraries(stx_conv_fuzz_harness PRIVATE stx_conv::stx_conv)
-    target_compile_definitions(stx_conv_fuzz_harness PRIVATE STX_CONV_FUZZ_STANDALONE=1)
-    add_test(NAME stx_conv_fuzz_harness COMMAND stx_conv_fuzz_harness)
-    # The Plan Paint float-oracle and differential tests were retired (owner,
-    # 2026-11-03): the design is proven; see PROVENANCE.md.
-    add_executable(stx_conv_kernel_tests tests/kernels.cpp)
-    target_link_libraries(stx_conv_kernel_tests PRIVATE stx_conv::kernels stx_conv::stream)
-    add_test(NAME stx_conv_kernels COMMAND stx_conv_kernel_tests)
-    # The capacity check compares the kernel with its scalar instantiation
-    # and with an independent 31-form threshold, so it reads src/detail.
-    add_executable(stx_conv_warp tests/warp.cpp)
-    target_link_libraries(stx_conv_warp PRIVATE stx_conv::kernels)
-    add_test(NAME stx_conv_warp COMMAND stx_conv_warp)
-    add_executable(stx_conv_capacity tests/capacity.cpp)
-    target_include_directories(stx_conv_capacity PRIVATE src)
-    target_link_libraries(stx_conv_capacity PRIVATE stx_conv::kernels)
-    add_test(NAME stx_conv_capacity COMMAND stx_conv_capacity)
-    add_executable(stx_conv_stream_contracts tests/stream/contracts.cpp)
-    target_link_libraries(stx_conv_stream_contracts PRIVATE stx_conv::stream)
-    add_test(NAME stx_conv_stream_contracts COMMAND stx_conv_stream_contracts)
-    add_library(stx_conv_stream_cases STATIC tests/stream/regression_cases.cpp tests/stream/sha256.cpp)
-    target_link_libraries(stx_conv_stream_cases PUBLIC stx_conv::stx_conv)
-    add_executable(stx_conv_stream_regression tests/stream/regression.cpp)
-    target_link_libraries(stx_conv_stream_regression PRIVATE stx_conv_stream_cases stx_conv::stream)
-    add_test(NAME stx_conv_stream_regression COMMAND stx_conv_stream_regression
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/stream/base_oracle.sha256
-        ${CMAKE_CURRENT_SOURCE_DIR}/tests/stream/bubble_record.sha256)
-    # Every lane variant gives the same bits: the dispatched tests run again
-    # at each forced level (the unforced run takes the hardware's).
-    if(STX_CONV_SIMD_LAYER)
-        foreach(level scalar vector128)
-            add_test(NAME stx_conv_kernels_${level} COMMAND stx_conv_kernel_tests)
-            add_test(NAME stx_conv_warp_${level} COMMAND stx_conv_warp)
-            add_test(NAME stx_conv_stream_regression_${level} COMMAND stx_conv_stream_regression
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/stream/base_oracle.sha256
-                ${CMAKE_CURRENT_SOURCE_DIR}/tests/stream/bubble_record.sha256)
-            set_tests_properties(stx_conv_kernels_${level} stx_conv_warp_${level} stx_conv_stream_regression_${level}
-                PROPERTIES ENVIRONMENT STX_SIMD_LEVEL=${level})
-        endforeach()
-    endif()
-    # The regression inputs are generated with correctly rounded operations
-    # only (tests/stream/oracle/cases.py); contraction into fused multiply-add
-    # would change them, and the checks' own arithmetic.
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-        foreach(test_target stx_conv_kernel_tests stx_conv_warp stx_conv_capacity stx_conv_stream_contracts stx_conv_stream_cases
-                stx_conv_stream_regression)
-            target_compile_options(${test_target} PRIVATE -ffp-contract=off)
-        endforeach()
-    endif()
+    # CONV surfaces against the stream model's reference lines, and their
+    # interpolation, closure, seam, derivative and refusal contracts.
+    add_executable(stx_conv_surface tests/surface/surface.cpp)
+    target_link_libraries(stx_conv_surface PRIVATE stx_conv::stx_conv)
+    target_compile_options(stx_conv_surface PRIVATE $<$<CXX_COMPILER_ID:Clang,AppleClang,GNU>:-ffp-contract=off>)
+    add_test(NAME stx_conv_surface COMMAND stx_conv_surface ${CMAKE_CURRENT_SOURCE_DIR}/tests/surface/line_reference.txt)
 endif()
-if(STX_CONV_BUILD_KERNEL_PROBES)
-    # Stable C symbols for assembly inspection (tools/kernels/inspect.sh).
-    add_library(stx_conv_kernel_probes OBJECT tools/kernels/probes.cpp)
-    target_include_directories(stx_conv_kernel_probes PRIVATE src include)
-    target_compile_features(stx_conv_kernel_probes PRIVATE cxx_std_20)
-    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-        target_compile_options(stx_conv_kernel_probes PRIVATE -O3 -ffp-contract=off)
-    endif()
-    if(STX_CONV_FORCE_SCALAR)
-        target_compile_definitions(stx_conv_kernel_probes PRIVATE STX_CONV_FORCE_SCALAR=1)
-    endif()
-endif()
-if(STX_CONV_BUILD_KERNEL_BENCHMARKS)
-    add_executable(stx_conv_kernel_benchmark benchmarks/kernels.cpp)
-    target_link_libraries(stx_conv_kernel_benchmark PRIVATE stx_conv::kernels)
-    add_executable(stx_conv_warp_benchmark benchmarks/warp.cpp)
-    target_link_libraries(stx_conv_warp_benchmark PRIVATE stx_conv::kernels)
-endif()
-install(TARGETS stx_conv stx_conv_lanes stx_conv_stream stx_conv_kernels EXPORT stx_convTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+install(TARGETS stx_conv EXPORT stx_convTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT stx_convTargets NAMESPACE stx_conv:: DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stx_conv)
 configure_package_config_file(cmake/stx_convConfig.cmake.in ${CMAKE_CURRENT_BINARY_DIR}/stx_convConfig.cmake
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stx_conv)
 write_basic_package_version_file(${CMAKE_CURRENT_BINARY_DIR}/stx_convConfigVersion.cmake
-    VERSION 0.1.0 COMPATIBILITY SameMajorVersion)
+    VERSION 1.0.4 COMPATIBILITY SameMajorVersion)
 install(FILES ${CMAKE_CURRENT_BINARY_DIR}/stx_convConfig.cmake ${CMAKE_CURRENT_BINARY_DIR}/stx_convConfigVersion.cmake
     DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stx_conv)
 install(FILES LICENSE PROVENANCE.md DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/stx_conv)

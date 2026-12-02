@@ -4,6 +4,7 @@
 #include "src/core/SkCpu.h"
 
 #include <atomic>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 

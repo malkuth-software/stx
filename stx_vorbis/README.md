@@ -3,7 +3,8 @@
 Independent C++20 Ogg/Vorbis I decoder. It does not call or link stb_vorbis,
 libvorbis, Tremor, miniaudio, GUI.Forms, or platform audio APIs. Those decoders
 are test oracles only. GUI.Forms audio defaults to this decoder when audio is
-enabled. Its automatic synthesis path embeds the pinned BFFT BODFT kernel.
+enabled. Its automatic synthesis path runs on STXlib's shifted FFT
+(`stxlib::fft`), its one dependency.
 
 This is a new implementation undergoing validation, not a security certification.
 See [validation](docs/VALIDATION.md) for measured coverage, reference disagreements,
@@ -15,12 +16,18 @@ allocation, numerical, and ownership review.
 ## Build and import
 
 ```sh
-cmake -S stx_vorbis -B build/stx -DCMAKE_BUILD_TYPE=Release
+cmake -S cmake/stxlib-package -B build/stxlib -DCMAKE_BUILD_TYPE=Release -DSTXLIB_STATE_SHARED=OFF
+cmake --build build/stxlib --parallel && cmake --install build/stxlib --prefix build/stxlib-sdk
+cmake -S stx_vorbis -B build/stx -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH=$PWD/build/stxlib-sdk
 cmake --build build/stx --parallel
 ctest --test-dir build/stx --output-on-failure
 ```
 
-Use `add_subdirectory(path/to/stx_vorbis)` and link `stx_vorbis::stx_vorbis`.
+stx_vorbis requires STXlib's `stxlib::algorithms`: inside a build that already
+has the target (the stx root, which fetches STXlib at `stxlib.lock`'s commit, or
+GUI.Forms) it is used as is, and a standalone build finds an installed STXlib
+(`find_package(stxlib CONFIG REQUIRED)`; `cmake/stxlib-package` installs one, as
+above). Use `add_subdirectory(path/to/stx_vorbis)` and link `stx_vorbis::stx_vorbis`.
 The library requires C++20, IEEE binary32/binary64, and exception support at the
 construction/parser failure boundary. Ordinary streaming errors are status values.
 A C caller links `stx_vorbis::stx_vorbis_stb` instead and includes
@@ -28,9 +35,10 @@ A C caller links `stx_vorbis::stx_vorbis_stb` instead and includes
 the adapter deliberately exports the same C symbol names.
 
 `cmake --install build/stx --prefix <prefix>` installs both static libraries,
-headers, licenses, and a `find_package(stx_vorbis CONFIG)` package. BODFT is a
-private part of the codec archive: no separate BFFT target, headers, checkout,
-or link flag is required by consumers. There is no requirement to compile the
+headers, licenses, and a `find_package(stx_vorbis CONFIG)` package, which finds
+STXlib (`find_dependency(stxlib CONFIG)`) and links `stxlib::algorithms`
+through `stx_vorbis::stx_vorbis`; install STXlib into the same prefix or name its
+prefix in `CMAKE_PREFIX_PATH`. There is no requirement to compile the
 consumer with `-mavx2`. See [production wiring and PlaySuite adoption](docs/PRODUCTION.md).
 No compiler caches, GUI.Forms pins, backend pins, or audio/threading targets are
 changed by this directory. The standalone workflow tests LLVM 22 on the provider's
@@ -63,8 +71,9 @@ macOS version; they are never linked into the decoder.
   trimming, gap diagnostics, and explicit `position_known` after recovery.
 - Immutable validated setup, entry-order Huffman trees plus 10-bit prefix tables,
   prepared VQ vectors, MDCT plans, windows, floor-1 neighbors and floor-0 Bark maps.
-- `Synthesis::automatic` uses the prepared double-precision BFFT BODFT inverse
-  MDCT. Explicit `scalar`, `neon`, `sse2`, and `avx2` retain the original complex
+- `Synthesis::automatic` computes the inverse MDCT through STXlib's double-precision
+  shifted (odd-frequency) FFT, `stxlib::fft::Plan64` in `Mode::shifted`, with plans
+  made per decoder at setup. Explicit `scalar`, `neon`, `sse2`, and `avx2` retain the original complex
   FFT implementation; unavailable explicit modes return `unsupported` during
   setup. Selection and provisioning precede packet synthesis, which allocates
   no transform storage. No blanket fast-math or FMA contraction is enabled.
@@ -112,7 +121,11 @@ the decoder; its own synchronization policy remains the caller's responsibility.
 
 ## Bounds, allocation, and diagnostics
 
-Default limits are 128 MiB total decoder-owned storage, 256 KiB buffered input,
+Default limits are 128 MiB total decoder-owned storage plus the bytes of the
+shifted FFT plans the largest legal stream needs (`base_memory_bytes +
+transform_plan_bytes()`, `default_memory_bytes()`; the plans' bytes are STXlib's
+query on the running machine, since they depend on its first-level data cache),
+256 KiB buffered input,
 16 MiB assembled packet, 1 MiB metadata text, 16,384 comments, 16 concurrent Ogg
 serials, 4,096 chains, 1,048,576 entries per codebook, 8,388,608 expanded values per
 book, 1 MiB resynchronization distance, and 32 Mi abstract packet work units.
@@ -132,7 +145,12 @@ counts, chain/serial identity, granule origin, emitted frames, next sample coord
 status, and exact requested allocation bytes. `setup_bytes` includes the setup
 object and retained setup allocations; `workspace_bytes` counts retained workspace
 capacities. `current_bytes` and `peak_bytes` include decoder/Ogg state, input,
-metadata, setup, and scratch. They exclude allocator bookkeeping, caller-owned
+metadata, setup, and scratch, and the shifted FFT plans: STXlib allocates their
+state, tables and workspace itself, so the decoder asks STXlib for their exact
+bytes (`stxlib::fft::Plan64::bytes`) before making them and charges those bytes
+to `memory_bytes` like any other allocation (a charge over the limit fails as
+`resource_limit` before either plan is made); `workspace_bytes` includes them and
+`transform_plan_bytes` reports them alone. They exclude allocator bookkeeping, caller-owned
 Source/PullDecoder objects (including the 32 KiB pull buffer), C adapter objects and
 its arena/pool overhead, and C library FILE internals. Peak is lifetime peak; it
 is not reset at chain boundaries. Totals stay unknown until an EOS page is read.

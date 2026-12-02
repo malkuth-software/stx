@@ -105,7 +105,7 @@ void append_items(std::string& out, const SpanKey& key) {
         }
         out.append("size=");
         out.push_back(key.size_step > 0 ? '+' : '-');
-        const int magnitude = key.size_step > 0 ? key.size_step : -key.size_step;
+        const std::int32_t magnitude = key.size_step > 0 ? key.size_step : -key.size_step;
         out.push_back(static_cast<char>('0' + magnitude));
         first = false;
     }

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "stx_zlib/inflate.hpp"
+#include <cstddef>
+#include <cstdint>
 
 namespace stx_zlib {
 
@@ -15,9 +17,9 @@ enum class DeflateError {
 struct DeflateOptions final {
     DeflateFormat format = DeflateFormat::zlib;
     DeflateStrategy strategy = DeflateStrategy::normal;
-    int level = 6;
-    unsigned window_bits = 15;
-    unsigned memory_level = 8;
+    std::int32_t level = 6;
+    std::uint32_t window_bits = 15;
+    std::uint32_t memory_level = 8;
     ByteCount input_limit{};
     ByteCount output_limit{};
     WorkCount work_limit{};
@@ -53,15 +55,15 @@ private:
     static constexpr std::size_t block_capacity = 32768;
     struct Token final { std::uint16_t value = 0; std::uint16_t distance = 0; };
     struct Match final {
-        unsigned length = 0;
-        unsigned distance = 0;
+        std::uint32_t length = 0;
+        std::uint32_t distance = 0;
         std::uint32_t work = 0;
         bool exhausted = false;
     };
-    struct Prefix final { unsigned bucket = 0; unsigned tag = 0; };
-    struct CodeRun final { unsigned symbol = 0; unsigned extra = 0; unsigned bits = 0; };
-    struct Node final { std::uint64_t weight = 0; unsigned depth = 0; unsigned parent = 0; };
-    struct WeightedSymbol final { std::uint32_t weight = 0; unsigned symbol = 0; };
+    struct Prefix final { std::uint32_t bucket = 0; std::uint32_t tag = 0; };
+    struct CodeRun final { std::uint32_t symbol = 0; std::uint32_t extra = 0; std::uint32_t bits = 0; };
+    struct Node final { std::uint64_t weight = 0; std::uint32_t depth = 0; std::uint32_t parent = 0; };
+    struct WeightedSymbol final { std::uint32_t weight = 0; std::uint32_t symbol = 0; };
     struct WeightOrder final {
         bool operator()(const WeightedSymbol& left, const WeightedSymbol& right) const noexcept;
     };
@@ -72,21 +74,21 @@ private:
     Prefix prefix_at(std::size_t position) const noexcept;
     void insert(std::size_t position) noexcept;
     void rebase_links(std::span<const std::uint32_t> source,
-        std::span<std::uint32_t> destination, unsigned discarded, unsigned retained) noexcept;
-    Match find_match(std::size_t position, std::size_t end, unsigned link,
-        unsigned tag, unsigned minimum_length, std::uint64_t allowance) const noexcept;
+        std::span<std::uint32_t> destination, std::uint32_t discarded, std::uint32_t retained) noexcept;
+    Match find_match(std::size_t position, std::size_t end, std::uint32_t link,
+        std::uint32_t tag, std::uint32_t minimum_length, std::uint64_t allowance) const noexcept;
     template<bool Checked>
-    Match search_match(std::size_t position, std::size_t maximum, unsigned attempts,
-        unsigned link, unsigned tag, unsigned minimum_length, std::uint64_t allowance) const noexcept;
-    Match search_checked(std::size_t position, std::size_t maximum, unsigned attempts,
-        unsigned link, unsigned tag, unsigned minimum_length, std::uint64_t allowance) const noexcept;
+    Match search_match(std::size_t position, std::size_t maximum, std::uint32_t attempts,
+        std::uint32_t link, std::uint32_t tag, std::uint32_t minimum_length, std::uint64_t allowance) const noexcept;
+    Match search_checked(std::size_t position, std::size_t maximum, std::uint32_t attempts,
+        std::uint32_t link, std::uint32_t tag, std::uint32_t minimum_length, std::uint64_t allowance) const noexcept;
     bool tokenize() noexcept;
-    void append_token(unsigned value, unsigned distance, std::size_t& count) noexcept;
+    void append_token(std::uint32_t value, std::uint32_t distance, std::size_t& count) noexcept;
     bool build_tree(std::span<const std::uint32_t> frequencies,
         std::span<std::uint8_t> lengths, std::span<std::uint16_t> codes,
-        unsigned maximum) noexcept;
+        std::uint32_t maximum) noexcept;
     bool prepare_dynamic() noexcept;
-    bool write_bits(unsigned value, unsigned count) noexcept;
+    bool write_bits(std::uint32_t value, std::uint32_t count) noexcept;
     bool align_bits() noexcept;
     bool emit_tokens(bool dynamic) noexcept;
     bool encode_block(bool final) noexcept;
@@ -98,13 +100,13 @@ private:
     ByteCount input_total_{};
     ByteCount output_total_{};
     WorkCount work_total_{};
-    unsigned level_ = 6;
-    unsigned hash_count_ = 32768;
-    unsigned hash_shift_ = 5;
-    unsigned chain_limit_ = 128;
-    unsigned nice_length_ = 128;
-    unsigned good_length_ = 8;
-    unsigned lazy_limit_ = 16;
+    std::uint32_t level_ = 6;
+    std::uint32_t hash_count_ = 32768;
+    std::uint32_t hash_shift_ = 5;
+    std::uint32_t chain_limit_ = 128;
+    std::uint32_t nice_length_ = 128;
+    std::uint32_t good_length_ = 8;
+    std::uint32_t lazy_limit_ = 16;
     std::size_t window_size_ = 32768;
     // Live prefix: history_live_ bytes followed by block_live_ input bytes.
     std::array<std::byte, 2 * block_capacity> data_{};
@@ -126,10 +128,10 @@ private:
     std::array<std::uint8_t, 19> run_length_{};
     std::array<std::uint16_t, 19> run_code_{};
     std::array<CodeRun, 316> runs_{};
-    unsigned run_count_ = 0;
-    unsigned literal_count_ = 257;
-    unsigned distance_count_ = 1;
-    unsigned code_count_ = 4;
+    std::uint32_t run_count_ = 0;
+    std::uint32_t literal_count_ = 257;
+    std::uint32_t distance_count_ = 1;
+    std::uint32_t code_count_ = 4;
     std::uint64_t extra_cost_ = 0;
     std::uint64_t dynamic_cost_ = 0;
     // Reused Huffman construction storage; largest alphabet is 286 symbols.
@@ -140,7 +142,7 @@ private:
     std::size_t pending_size_ = 0;
     std::size_t pending_read_ = 0;
     std::uint32_t bit_buffer_ = 0;
-    unsigned bit_count_ = 0;
+    std::uint32_t bit_count_ = 0;
     // Running Adler-32 of the input (stx_zlib/checksum.hpp).
     std::uint32_t adler_ = 1;
 };

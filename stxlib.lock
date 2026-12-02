@@ -1,0 +1,82 @@
+# The STXlib commit stx builds with (its state library shared, one per
+# process; cmake/Stxlib.cmake): its process-wide SIMD level
+# (include/stxlib/simd.hpp, in stxlib::algorithms), which stx_conv selects
+# its lane variants through, and everything that level needs (stxlib::boundary
+# and stxlib_state). cmake/Stxlib.cmake fetches this commit and installs those
+# targets beside the stx packages; a local checkout replaces it with
+# -DFETCHCONTENT_SOURCE_DIR_STXLIB=<dir>. GUI.Forms takes STXlib from the stx
+# package (its row height index links stxlib::algorithms), so stx.lock is
+# GUI.Forms' only pin for both.
+#
+# 5e9d1d6 is STXlib main: 23a0025 (the glyph face: stxlib::glyphs, the
+# program's Typeface and a thread's Face, face_profile_version 1;
+# stxlib::markdown), then 0fa7629 (the cmap format 6 and slot_of fix, the
+# exact ink box, turned text, the shaper, unused by GUI.Forms until its
+# parity hand-in, the appliance body, stx_minmallocpp's object-surface
+# check, a web-build fix), then the glyph audit fixes with the
+# malformed-font coverage and the Markdown audit fixes. State layout 13, as
+# 23a0025: every module of a program takes STXlib from this one commit. It
+# installs the same notices as 23a0025 (glyphs-NOTICE, markdown-NOTICE,
+# whatwg-entities-LICENSE and the rest).
+#
+# c123370 is STXlib main: 5e9d1d6, then stxlib::textlayout (UAX #9, UAX
+# #14 and UAX #24 at Unicode 18.0.0), which replaces SheenBidi and
+# libunibreak in GUI.Forms, with Paragraph/Line::bytes_held, bytes_peak and
+# reset_peak and four audit fixes (45d1d1a), vocab-copy (89c3ed6), sb3's
+# font tables (12354dd), which replace FreeType in GUI.Forms, and the
+# rename of Status and Result to OperationStatus and OperationResult (the
+# specific-names rule; Xlib defines Status; 399c226), then Thread::abandon
+# and each Thread ending its thread records when its body ends. STXlib
+# carries no third-party
+# code (its third_party holds data only). State layout 13, as 5e9d1d6; the
+# same installed notices. Then the audit records, the MSVC runtime fold
+# (STXLIB_MSVC_RUNTIME, default OFF; 40ac0b1) and the static state archive
+# without dllexport directives (4d1ae28): layout 13 unchanged. Then the
+# Windows no-MinGW pieces (b78906e): STXlib's own C library and Windows API
+# headers and runtime for x86_64-pc-windows-msvc. Then STXlib main 196f639
+# (checkpoint stx5, PR #6): stx3, stx4 and stx5 with the final CONV a0279e8, the FFT speed work,
+# stxlib::syntax, sincosd, the threading additions and stx_mcp; GUI.Forms
+# checkpoint 37 pins it. Then STXlib main 6f6df28 (checkpoint stx6, PR #7):
+# stxlib_outline_atomics as an object library absorbed into the installed
+# libraries, so a consumer of the installed package links without it, and
+# an install-and-consume check; layout 13 unchanged. Then STXlib main e501fa0
+# (STXlib 1.0.0, PR #9; owner, 2026-11-24: STXlib and stx share GUI.Forms'
+# numbering from 1.0): the abi registry's allocation-tag table freed at module
+# end, the own runtime's float.h and PROPERTYKEY_DEFINED, and the Windows API
+# headers regenerated for GUI.Forms 1.0's own-runtime target (appmodel.h,
+# directmanipulation.h, dxgi.h, eventtoken.h, OLE drag and drop); layout 13
+# unchanged. Then STXlib main dd17aae (STXlib 1.0.1, PR #10): the Windows API
+# headers cover the whole API of every system DLL STXlib ships a .def for,
+# the C library headers declare the CRT's POSIX names, and operator new and
+# delete are one archive member each; layout 13 unchanged.
+# Then STXlib main 5ddef57 (STXlib 1.0.2, PR #11): a coclass's GUID constant
+# is CLSID_<name> beside the class declaration, not a bare GUID object that
+# hid the class from __uuidof; layout 13 unchanged.
+# Then STXlib main 98cff2b (STXlib 1.0.3, PR #12): the secure stdio family
+# (sprintf_s, vsnprintf_s, sscanf_s, ... and the wide forms) and _scprintf
+# inline over ucrtbase's common entries; layout 13 unchanged.
+# Then STXlib main ce44834 (STXlib 1.0.4, PR #13): windows.h's default
+# include set complete, Winsock 2 and AF_UNIX (ws2_32.dll, afunix.h,
+# ws2def.h), and an empty m.lib in the own runtime; layout 13 unchanged.
+# Then STXlib claude/optional-clone 63165f4 (integration branch for the
+# 1.0.7 Optional rewrite, not a release): Optional::clone() and
+# stxlib::FallibleCopy (0dfde5e), and the guarded copy of a Value whose copy
+# may throw (520c06f, marked temporary; decision
+# 2026-11-28-optional-guarded-copy), then 63165f4: one behaviour with and
+# without exceptions, the guard compiled once in src/core/optional_copy.cpp;
+# then d9d4826 (claude/optional-clone-integration, the integrator's fix on
+# top: the exception-flag check tests membership in the two-source recorder
+# list); layout 13 unchanged.
+# Then 52d0232 (STXC batch): the GenMC record taken again after the ESBMC
+# guard rename in page.hpp; proofs only, no library change.
+
+# Then 0597e1f (STXC batch): the allocator's per-process tag value drawn
+# with a constinit atomic, not a magic static (macOS TSan false race).
+
+# Then claude/vorbis-plan-bytes: fft::Plan64::bytes and Plan32::bytes, a
+# plan's exact heap bytes before make, which stx_vorbis charges to its
+# memory limit.
+
+[stxlib]
+repository = "malkuth-software/stxlib"
+commit = "0a628de3ab02926d8d243496c527761a2feed063"

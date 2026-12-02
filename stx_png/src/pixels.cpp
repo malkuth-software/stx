@@ -1,6 +1,8 @@
 #include "stx_png/pixels.hpp"
 
 #include "restrict.hpp"
+#include <cstddef>
+#include <cstdint>
 
 namespace stx_png {
 namespace {

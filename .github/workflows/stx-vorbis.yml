@@ -18,8 +18,55 @@ concurrency:
   group: stx-vorbis-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # The push to main repeats nothing the merged pull request's run did (owner,
+  # 2026-11-30: "it runs once on the actual merge and once on the pr. so it is
+  # actually excess work"). A pull request or merge group run records the tree
+  # it checked out (tools/ci_main_coverage.py write); a push to main whose tree
+  # an older such run of this workflow built, when that whole run completed
+  # with success (never a cancelled, failed or unfinished one), skips the
+  # native job below: this workflow publishes nothing, so the pull request's
+  # run stays the gate and main needs no build of its own. Any other event,
+  # and any failed lookup, runs in full.
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      covered: ${{ steps.lookup.outputs.covered }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the coverage lookup
+        run: python3 -B -m unittest discover -s tools -p test_ci_main_coverage.py
+      - name: Record the tree this run checks
+        id: record
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        continue-on-error: true
+        run: python3 -B tools/ci_main_coverage.py write --kind stx-vorbis --out .ci/tree-receipt
+      - uses: actions/upload-artifact@v4
+        if: steps.record.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: ${{ steps.record.outputs.artifact }}
+          path: .ci/tree-receipt/receipt.json
+          include-hidden-files: true
+          retention-days: 30
+      - name: Find the merged pull request's run of this tree
+        id: lookup
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -B tools/ci_main_coverage.py lookup --kind stx-vorbis --workflow .github/workflows/stx-vorbis.yml
+          --job "vorbis (macos-15)"
+          --job "vorbis (ubuntu-24.04)"
+          --job "vorbis (ubuntu-24.04-arm)"
+          --job "vorbis (windows-2022)"
   native:
     name: vorbis (${{ matrix.runner }})
+    needs: coverage
+    if: ${{ !cancelled() && needs.coverage.outputs.covered != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -49,6 +96,9 @@ jobs:
         run: |
           brew install llvm@22 cmake ninja pkg-config libvorbis
           echo "$(brew --prefix llvm@22)/bin" >> "$GITHUB_PATH"
+          # STXlib's macOS minimum (docs/building.md): build for it, not
+          # for the runner's newer macOS.
+          echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
       - name: Install Linux tools
         if: runner.os == 'Linux'
         run: |
@@ -77,13 +127,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TOOLCHAIN_PYTHON: ${{ steps.toolchain-python.outputs.python-path }}
         run: '"$TOOLCHAIN_PYTHON" template_harness/harness/windows_toolchain.py restore'
+      # stx_vorbis's one dependency, STXlib's stxlib::algorithms (the shifted
+      # FFT of its inverse MDCT), at stxlib.lock's commit, installed as the
+      # stx root installs it (cmake/stxlib-package). The state library is
+      # static: every program here is one module.
+      - name: Build and install STXlib
+        run: |
+          cmake -S cmake/stxlib-package -B .build/stxlib -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DSTXLIB_STATE_SHARED=OFF
+          cmake --build .build/stxlib --parallel 4
+          cmake --install .build/stxlib --prefix "$GITHUB_WORKSPACE/.build/stxlib-sdk"
       - name: Compile and test the independent library
         run: |
           clang++ --version
           python template_harness/harness/check_house_style.py stx_vorbis
           reference=ON
           if [ "$RUNNER_OS" = Windows ]; then reference=OFF; fi
-          cmake -S stx_vorbis -B .build/stx-vorbis -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DSTX_VORBIS_REFERENCE=$reference -DSTX_VORBIS_BENCHMARKS=ON
+          cmake -S stx_vorbis -B .build/stx-vorbis -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DSTX_VORBIS_REFERENCE=$reference -DSTX_VORBIS_BENCHMARKS=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
           cmake --build .build/stx-vorbis --parallel 4
           ctest --test-dir .build/stx-vorbis --output-on-failure
           if [ "$reference" = ON ]; then
@@ -94,12 +153,14 @@ jobs:
           decoder=.build/stx-vorbis/stx_vorbis_decode
           if [ "$RUNNER_OS" = Windows ]; then decoder="$decoder.exe"; fi
           if [ "$RUNNER_OS" != Windows ]; then
-            python stx_vorbis/bench/bfft/check_pcm.py --build .build/stx-vorbis --baseline "$decoder" --baseline-scalar --input stx_vorbis/bench/corpus/stereo-10s.ogg stx_vorbis/bench/corpus/surround-10s.ogg --output .build/stx-production-pcm
+            python stx_vorbis/bench/shifted_fft/check_pcm.py --build .build/stx-vorbis --baseline "$decoder" --baseline-scalar --input stx_vorbis/bench/corpus/stereo-10s.ogg stx_vorbis/bench/corpus/surround-10s.ogg --output .build/stx-production-pcm
           fi
           cmake --install .build/stx-vorbis --prefix "$GITHUB_WORKSPACE/.build/stx-sdk-original"
+          # STXlib beside it in the one prefix, as the stx root installs both.
+          cmake --install .build/stxlib --prefix "$GITHUB_WORKSPACE/.build/stx-sdk-original"
           mv .build/stx-sdk-original .build/stx-sdk-relocated
-          test -f .build/stx-sdk-relocated/share/licenses/stx_vorbis/BFFT-LICENSE.txt
-          test -f .build/stx-sdk-relocated/share/licenses/stx_vorbis/BFFT-provenance.json
+          test -f .build/stx-sdk-relocated/share/licenses/stx_vorbis/LICENSE
+          test ! -e .build/stx-sdk-relocated/share/licenses/stx_vorbis/BFFT-LICENSE.txt
           cmake -S stx_vorbis/tests/installed -B .build/stx-installed-test -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stx-sdk-relocated"
           cmake --build .build/stx-installed-test --parallel 4
           ctest --test-dir .build/stx-installed-test --output-on-failure
@@ -109,7 +170,7 @@ jobs:
         # sanitized run at checkpoint fold time is the gate.
         if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.run_sanitizers
         run: |
-          cmake -S stx_vorbis -B .build/stx-sanitize -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTX_VORBIS_SANITIZERS=ON -DSTX_VORBIS_FUZZ=ON
+          cmake -S stx_vorbis -B .build/stx-sanitize -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTX_VORBIS_SANITIZERS=ON -DSTX_VORBIS_FUZZ=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
           cmake --build .build/stx-sanitize --parallel 4
           ctest --test-dir .build/stx-sanitize --output-on-failure
           python stx_vorbis/tools/seed_fuzz.py .build/stx-seeds stx_vorbis/tests/corpus/*.ogg .build/stx-differential/*.ogg

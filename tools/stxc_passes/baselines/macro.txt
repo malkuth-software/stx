@@ -1,0 +1,13 @@
+# STXC D1 macro: constexpr instead of #define constants and function-like macros; what must stay a macro has a verdict
+# Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
+# state: recorded
+stx_png/src/restrict.hpp	macro.flag	#define STX_PNG_RESTRICT	stays: the empty form of an attribute or export macro
+stx_png/src/restrict.hpp	macro.object	#define STX_PNG_RESTRICT __restrict	stays: an attribute or keyword spelled per compiler; constexpr cannot carry one
+stx_png/src/restrict.hpp	macro.object	#define STX_PNG_RESTRICT __restrict__	stays: an attribute or keyword spelled per compiler; constexpr cannot carry one
+stx_png/src/restrict.hpp	macro.object	#define STX_PNG_RESTRICT_SANITIZED 1	stays: a build switch read by #if
+stx_png/src/restrict.hpp	macro.object	#define STX_PNG_RESTRICT_SANITIZED 1	stays: a build switch read by #if
+stx_vorbis/src/restrict.hpp	macro.flag	#define STX_VORBIS_RESTRICT	stays: the empty form of an attribute or export macro
+stx_vorbis/src/restrict.hpp	macro.object	#define STX_VORBIS_RESTRICT __restrict	stays: an attribute or keyword spelled per compiler; constexpr cannot carry one
+stx_vorbis/src/restrict.hpp	macro.object	#define STX_VORBIS_RESTRICT __restrict__	stays: an attribute or keyword spelled per compiler; constexpr cannot carry one
+stx_vorbis/src/restrict.hpp	macro.object	#define STX_VORBIS_RESTRICT_SANITIZED 1	stays: a build switch read by #if
+stx_vorbis/src/restrict.hpp	macro.object	#define STX_VORBIS_RESTRICT_SANITIZED 1	stays: a build switch read by #if

@@ -1,0 +1,3 @@
+# STXC D1 switch-default: every switch has a default or names every enumerator (house style, section 2)
+# Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
+# state: recorded

@@ -1,0 +1,3 @@
+# STXC D1 thrown-type: every thrown type derives from std::exception
+# Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
+# state: recorded

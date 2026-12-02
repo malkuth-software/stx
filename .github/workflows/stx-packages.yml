@@ -2,7 +2,7 @@ name: stx packages standalone
 # Each package builds and tests on its own, installs, is relocated, and is
 # consumed through find_package alone: stx_zlib and stx_conv by themselves,
 # stx_rtf2md by itself, stx_png through its config's dependency on stx_zlib.
-# stx_conv's oracle, sanitizer and face-study checks run in stx-conv.yml.
+# stx_conv's surface tests and sanitizer run in stx-conv.yml.
 on:
   # The whole repository is stx: every change runs every package, so the
   # required checks always report.
@@ -17,8 +17,55 @@ concurrency:
   group: stx-packages-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
+  # The push to main repeats nothing the merged pull request's run did (owner,
+  # 2026-11-30: "it runs once on the actual merge and once on the pr. so it is
+  # actually excess work"). A pull request or merge group run records the tree
+  # it checked out (tools/ci_main_coverage.py write); a push to main whose tree
+  # an older such run of this workflow built, when that whole run completed
+  # with success (never a cancelled, failed or unfinished one), skips the
+  # native job below: this workflow publishes nothing, so the pull request's
+  # run stays the gate and main needs no build of its own. Any other event,
+  # and any failed lookup, runs in full.
+  coverage:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      covered: ${{ steps.lookup.outputs.covered }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the coverage lookup
+        run: python3 -B -m unittest discover -s tools -p test_ci_main_coverage.py
+      - name: Record the tree this run checks
+        id: record
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        continue-on-error: true
+        run: python3 -B tools/ci_main_coverage.py write --kind stx-packages --out .ci/tree-receipt
+      - uses: actions/upload-artifact@v4
+        if: steps.record.outcome == 'success'
+        continue-on-error: true
+        with:
+          name: ${{ steps.record.outputs.artifact }}
+          path: .ci/tree-receipt/receipt.json
+          include-hidden-files: true
+          retention-days: 30
+      - name: Find the merged pull request's run of this tree
+        id: lookup
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          python3 -B tools/ci_main_coverage.py lookup --kind stx-packages --workflow .github/workflows/stx-packages.yml
+          --job "packages (macos-15)"
+          --job "packages (ubuntu-24.04)"
+          --job "packages (ubuntu-24.04-arm)"
+          --job "packages (windows-2022)"
   native:
     name: packages (${{ matrix.runner }})
+    needs: coverage
+    if: ${{ !cancelled() && needs.coverage.outputs.covered != 'true' }}
     strategy:
       fail-fast: false
       matrix:
@@ -43,11 +90,22 @@ jobs:
       - uses: ./.github/actions/harness-checkout
         with:
           product-path: .
+      # STXC group E: the smell triggers (tools/check_stxc_smells.py, GUI.Forms'
+      # script; scope and reviewed verdicts in tools/stxc_smells/). Only a new
+      # smell, a TODO verdict or a stale line fails. Lexical, so one runner.
+      - name: STXC smell triggers
+        if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          python3 -B -m unittest discover -s tools -p test_check_stxc_smells.py
+          python3 -B tools/check_stxc_smells.py
       - name: Install macOS tools
         if: runner.os == 'macOS'
         run: |
           brew install llvm@22 cmake ninja
           echo "$(brew --prefix llvm@22)/bin" >> "$GITHUB_PATH"
+          # STXlib's macOS minimum (docs/building.md): build for it, not
+          # for the runner's newer macOS.
+          echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
       - name: Install Linux tools
         if: runner.os == 'Linux'
         run: |

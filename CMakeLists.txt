@@ -1,10 +1,10 @@
 cmake_minimum_required(VERSION 3.24)
-# The stx libraries in one build: stx_zlib, stx_png, stx_conv, stx_rtf2md,
-# stx_vorbis and stx_skia. Each directory is also a complete CMake package on its own
+# The stx libraries in one build: stx_zlib, stx_png, stx_conv, stx_raster3d, stx_map,
+# stx_rtf2md, stx_vorbis and stx_skia. Each directory is also a complete CMake package on its own
 # (configure it alone, or consume its installed config with find_package);
 # this root only adds them together so one configure builds, tests and
 # installs all of them into one prefix.
-project(stx VERSION 0.1.0 LANGUAGES C CXX)
+project(stx VERSION 1.0.4 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -22,6 +22,9 @@ option(STX_SKIA_SWIZZLE_ONLY "Build only stx_skia's red/blue swap kernel" OFF)
 set(STX_ZLIB_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build standalone codec tests")
 set(STX_PNG_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build standalone codec tests")
 set(STX_CONV_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build deterministic algorithm tests")
+set(STX_RASTER3D_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build the renderer's deterministic tests")
+set(STX_MAP_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build the map decoder's tests")
+set(STX_FONTPACK_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build the font pack tests")
 set(STX_RTF2MD_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build standalone rich-text tests")
 set(STX_VORBIS_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build standalone codec tests")
 set(STX_SKIA_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build the stx_skia contract and corpus tests")
@@ -33,20 +36,33 @@ if(STX_BUILD_TESTS)
 endif()
 
 include(GNUInstallDirs)
-# stx_auxlib::simd, the process-wide SIMD level stx_conv selects its lane
-# variants by (without it only the v128 variant is built). It is installed
-# beside the packages, so stx_conv's config finds it.
-option(STX_WITH_AUXLIB_SIMD "Build stx_conv's lane selection over stx_auxlib::simd" ON)
-if(STX_WITH_AUXLIB_SIMD)
-    include(cmake/StxAuxlib.cmake)
+# STXlib (stxlib.lock, cmake/Stxlib.cmake): stxlib::algorithms holds the
+# CONV surface stx_raster3d draws (stxlib::conv::Surface) and the CRC-32C
+# stx_fontpack checks with, and the shifted FFT stx_vorbis synthesizes
+# with; without it none of the three is built. It is installed
+# beside the packages, so their configs find it, and GUI.Forms takes STXlib
+# from there.
+option(STX_WITH_STXLIB "Build STXlib, and stx_raster3d, stx_fontpack and stx_vorbis over it" ON)
+if(STX_WITH_STXLIB)
+    include(cmake/Stxlib.cmake)
 endif()
 
 # stx_png finds stx_zlib's target when it already exists, so zlib comes first.
 add_subdirectory(stx_zlib)
 add_subdirectory(stx_png)
 add_subdirectory(stx_conv)
+# stx_raster3d draws through stxlib::conv::Surface (stxlib::algorithms).
+if(STX_WITH_STXLIB)
+    add_subdirectory(stx_raster3d)
+endif()
+add_subdirectory(stx_map)
+# stx_fontpack checks its fonts with STXlib's CRC-32C (stxlib::algorithms).
+if(STX_WITH_STXLIB)
+    add_subdirectory(stx_fontpack)
+endif()
 add_subdirectory(stx_rtf2md)
-if(STX_WITH_VORBIS)
+# stx_vorbis's inverse MDCT runs on STXlib's shifted FFT (stxlib::algorithms).
+if(STX_WITH_VORBIS AND STX_WITH_STXLIB)
     add_subdirectory(stx_vorbis)
 endif()
 if(STX_WITH_SKIA)

@@ -1,6 +1,8 @@
 #include "stx_vorbis/decoder.hpp"
 #include "packet.hpp"
 #include <cmath>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <string>
 namespace stx_vorbis {
@@ -28,9 +30,9 @@ struct Decoder::State final {
     StreamInfo info{};
     Diagnostic error{};
     Event pending_event{};
-    unsigned int header{0};
-    unsigned int next_chain{0};
-    unsigned int consumed{0};
+    std::uint32_t header{0};
+    std::uint32_t next_chain{0};
+    std::uint32_t consumed{0};
     bool active{false};
     bool event_pending{false};
     bool end_pending{false};
@@ -42,7 +44,8 @@ struct Decoder::State final {
     std::size_t workspace_bytes{0};
 
     MemoryReport report_memory() const noexcept {
-        return MemoryReport{setup_bytes, workspace_bytes, memory.current + sizeof(State), memory.peak + sizeof(State)};
+        return MemoryReport{setup_bytes, workspace_bytes, memory.current + sizeof(State), memory.peak + sizeof(State),
+                            workspace.imdct.plan_bytes()};
     }
     Status fail(const Status status, const OggPacket& packet, const std::size_t bit = 0) noexcept {
         error = Diagnostic{status, packet.byte_offset, packet.index, packet.serial, packet.sequence, bit, false};
@@ -84,12 +87,12 @@ struct Decoder::State final {
         std::uint32_t framing = 0;
         detail::require(reader.read(1, framing) && framing == 1);
     }
-    unsigned int packet_block(const std::span<const std::uint8_t> bytes) const {
+    std::uint32_t packet_block(const std::span<const std::uint8_t> bytes) const {
         BitReader reader(bytes);
         std::uint32_t audio = 0; std::uint32_t mode = 0;
         detail::require(reader.read(1, audio) && audio == 0, Status::invalid_packet);
         const detail::Setup& configuration = *setup;
-        const unsigned int bits = detail::ilog(static_cast<std::uint32_t>(configuration.modes.size() - 1));
+        const std::uint32_t bits = detail::ilog(static_cast<std::uint32_t>(configuration.modes.size() - 1));
         detail::require(reader.read(bits, mode) && mode < configuration.modes.size(), Status::invalid_packet);
         return configuration.identification.blocks[configuration.modes[mode].large ? 1 : 0];
     }
@@ -98,9 +101,9 @@ struct Decoder::State final {
         const std::uint64_t page_granule = *packet.page_granule;
         detail::require(page_granule <= INT64_MAX, Status::invalid_packet);
         if (packet.page_ending && checked_end_page == packet.byte_offset) return;
-        unsigned int previous = workspace.previous_block;
-        unsigned int block = packet_block(packet.bytes);
-        unsigned int last_span = previous == 0 ? 0 : (previous + block) / 4;
+        std::uint32_t previous = workspace.previous_block;
+        std::uint32_t block = packet_block(packet.bytes);
+        std::uint32_t last_span = previous == 0 ? 0 : (previous + block) / 4;
         std::uint64_t available = last_span;
         previous = block;
         std::size_t start = 0; std::size_t end = 0;
@@ -181,7 +184,8 @@ struct Decoder::State final {
                         .sample_rate = identification.rate, .channels = identification.channels,
                         .small_block = identification.blocks[0], .large_block = identification.blocks[1]};
                     ++next_chain;
-                    setup.reset(); vendor.clear(); comments.clear(); detail::reset_overlap(workspace);
+                    // The plans go with the setup they were made for, and their charge with them.
+                    setup.reset(); workspace.imdct.release(); vendor.clear(); comments.clear(); detail::reset_overlap(workspace);
                     setup_bytes = 0; workspace_bytes = 0; consumed = 0; anchored = false; leading_discard = 0; checked_end_page = UINT64_MAX;
                     active = true; header = 1;
                     detail::require(!packet.ending);
@@ -212,8 +216,8 @@ struct Decoder::State final {
                     workspace_bytes = (workspace.spectrum.capacity() + workspace.floor_curve.capacity()
                         + workspace.time.capacity() + workspace.previous.capacity() + workspace.real.capacity()
                         + workspace.imaginary.capacity()) * sizeof(double)
-                        + workspace.pcm.capacity() * sizeof(float) + workspace.classifications.capacity() * sizeof(unsigned int)
-                        + workspace.bfft_workspace.bytes();
+                        + workspace.pcm.capacity() * sizeof(float) + workspace.classifications.capacity() * sizeof(std::uint32_t)
+                        + workspace.imdct.bytes();
                     info.codebooks = static_cast<std::uint32_t>((*prepared).books.size());
                     info.floors = static_cast<std::uint32_t>((*prepared).floors.size());
                     info.residues = static_cast<std::uint32_t>((*prepared).residues.size());
@@ -226,27 +230,37 @@ struct Decoder::State final {
                 if (packet.discontinuity) { detail::reset_overlap(workspace); consumed = 0; info.timeline_discontinuous = true; info.position_known = false; }
                 anchor_page(packet);
                 detail::decode_packet(workspace, *setup, packet.bytes);
-                consumed = static_cast<unsigned int>(std::min<std::uint64_t>(leading_discard, workspace.frames));
+                consumed = static_cast<std::uint32_t>(std::min<std::uint64_t>(leading_discard, workspace.frames));
                 leading_discard -= consumed;
+                // consumed <= workspace.frames holds from here on: every place that
+                // lowers frames lowers consumed with it, so frames - consumed (the
+                // PCM output() hands out) never wraps (A-stx-codecs-02-F1).
                 if (info.total_known) {
                     detail::require(info.total_frames >= info.next_sample, Status::invalid_packet);
                     const std::uint64_t remaining = info.total_frames - info.next_sample;
-                    if (remaining < workspace.frames - consumed) workspace.frames = consumed + static_cast<unsigned int>(remaining);
+                    const std::uint32_t available = workspace.frames - consumed;
+                    if (remaining < available) workspace.frames = consumed + static_cast<std::uint32_t>(remaining);
                 }
                 if (packet.granule.has_value()) {
                     const std::uint64_t packet_granule = *packet.granule;
                     detail::require(packet_granule >= info.granule_origin, Status::invalid_packet);
                     const std::uint64_t local_granule = packet_granule - info.granule_origin;
                     if (!info.position_known) {
-                        if (local_granule < workspace.frames) workspace.frames = static_cast<unsigned int>(local_granule);
-                        info.next_sample = local_granule - workspace.frames;
+                        // After a recovery the granule places the packet's end. Frames
+                        // past it are dropped, and a leading discard larger than what
+                        // is left keeps nothing. The first frame handed out (at
+                        // consumed) then lies frames - consumed before the granule.
+                        if (local_granule < workspace.frames) workspace.frames = static_cast<std::uint32_t>(local_granule);
+                        if (consumed > workspace.frames) consumed = workspace.frames;
+                        info.next_sample = local_granule - (workspace.frames - consumed);
                         info.position_known = true;
                     }
                     if (packet.ending) {
                         detail::require(local_granule >= info.next_sample, Status::invalid_packet);
                         const std::uint64_t remaining = local_granule - info.next_sample;
-                        if (remaining < workspace.frames - consumed) workspace.frames = consumed + static_cast<unsigned int>(remaining);
-                        else detail::require(remaining == workspace.frames - consumed || info.timeline_discontinuous, Status::invalid_packet);
+                        const std::uint32_t available = workspace.frames - consumed;
+                        if (remaining < available) workspace.frames = consumed + static_cast<std::uint32_t>(remaining);
+                        else detail::require(remaining == available || info.timeline_discontinuous, Status::invalid_packet);
                         info.total_frames = local_granule; info.total_known = true;
                     }
                 }
@@ -330,7 +344,9 @@ std::string_view Decoder::tag(const std::string_view key, const std::size_t occu
             if (ascii_upper(static_cast<unsigned char>(value[index])) != ascii_upper(static_cast<unsigned char>(key[index]))) { equal = false; break; }
         }
         if (!equal) continue;
-        if (found == occurrence) return std::string_view(value).substr(key.size() + 1);
+        // value.size() > key.size() above, so the view stays in range and
+        // nothing throws (substr's std::out_of_range; STXC A5).
+        if (found == occurrence) return std::string_view(value.data() + key.size() + 1, value.size() - key.size() - 1);
         ++found;
     }
     return {};
@@ -347,7 +363,8 @@ Status Decoder::discontinuity() noexcept {
 }
 void Decoder::reset() noexcept {
     State& state = *state_;
-    state.demux.reset(); state.setup.reset(); detail::reset_overlap(state.workspace); state.memory.limited = false;
+    state.demux.reset(); state.setup.reset(); state.workspace.imdct.release(); detail::reset_overlap(state.workspace);
+    state.memory.limited = false;
     state.vendor.clear(); state.comments.clear(); state.info = StreamInfo{}; state.error = Diagnostic{};
     state.header = 0; state.next_chain = 0; state.consumed = 0; state.active = false;
     state.event_pending = false; state.end_pending = false; state.failed = false;
@@ -373,25 +390,25 @@ bool valid_view(const PcmView source) noexcept {
 }
 Status copy_interleaved(const PcmView source, const std::span<float> destination) noexcept {
     if (!valid_view(source) || source.frames > destination.size() / std::max(source.channels, 1U)) return Status::invalid_argument;
-    for (unsigned int channel = 0; channel < source.channels; ++channel) {
+    for (std::uint32_t channel = 0; channel < source.channels; ++channel) {
         const std::span<const float> input = source.channel(channel);
-        for (unsigned int frame = 0; frame < source.frames; ++frame) destination[std::size_t{frame} * source.channels + channel] = input[frame];
+        for (std::uint32_t frame = 0; frame < source.frames; ++frame) destination[std::size_t{frame} * source.channels + channel] = input[frame];
     }
     return Status::ok;
 }
 Status copy_interleaved(const PcmView source, const std::span<std::int16_t> destination) noexcept {
     if (!valid_view(source) || source.frames > destination.size() / std::max(source.channels, 1U)) return Status::invalid_argument;
-    for (unsigned int channel = 0; channel < source.channels; ++channel) {
+    for (std::uint32_t channel = 0; channel < source.channels; ++channel) {
         const std::span<const float> input = source.channel(channel);
-        for (unsigned int frame = 0; frame < source.frames; ++frame) destination[std::size_t{frame} * source.channels + channel] = to_int16(input[frame]);
+        for (std::uint32_t frame = 0; frame < source.frames; ++frame) destination[std::size_t{frame} * source.channels + channel] = to_int16(input[frame]);
     }
     return Status::ok;
 }
 Status copy_planar(const PcmView source, const std::span<std::span<float>> destination) noexcept {
     if (!valid_view(source) || destination.size() < source.channels) return Status::invalid_argument;
-    for (unsigned int channel = 0; channel < source.channels; ++channel)
+    for (std::uint32_t channel = 0; channel < source.channels; ++channel)
         if (destination[channel].size() < source.frames) return Status::invalid_argument;
-    for (unsigned int channel = 0; channel < source.channels; ++channel) {
+    for (std::uint32_t channel = 0; channel < source.channels; ++channel) {
         const std::span<const float> input = source.channel(channel);
         std::copy(input.begin(), input.end(), destination[channel].begin());
     }
@@ -399,11 +416,11 @@ Status copy_planar(const PcmView source, const std::span<std::span<float>> desti
 }
 Status copy_planar(const PcmView source, const std::span<std::span<std::int16_t>> destination) noexcept {
     if (!valid_view(source) || destination.size() < source.channels) return Status::invalid_argument;
-    for (unsigned int channel = 0; channel < source.channels; ++channel)
+    for (std::uint32_t channel = 0; channel < source.channels; ++channel)
         if (destination[channel].size() < source.frames) return Status::invalid_argument;
-    for (unsigned int channel = 0; channel < source.channels; ++channel) {
+    for (std::uint32_t channel = 0; channel < source.channels; ++channel) {
         const std::span<const float> input = source.channel(channel);
-        for (unsigned int frame = 0; frame < source.frames; ++frame) destination[channel][frame] = to_int16(input[frame]);
+        for (std::uint32_t frame = 0; frame < source.frames; ++frame) destination[channel][frame] = to_int16(input[frame]);
     }
     return Status::ok;
 }

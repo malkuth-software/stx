@@ -1,5 +1,10 @@
 # BFFT-backed inverse MDCT experiment
 
+**Retired 2026-12-01:** stx no longer vendors BFFT. `Synthesis::automatic`
+runs the same transform identity on STXlib's shifted FFT (`stxlib::fft`,
+`src/shifted_imdct.hpp`); the PCM check moved to
+[`../shifted_fft/`](../shifted_fft/README.md). This page is the BFFT record.
+
 **Historical evidence, superseded 2026-10-08:** production now uses this
 adaptation for `Synthesis::automatic`; see [production wiring](../../docs/PRODUCTION.md).
 The projection harness and prototype copies were retired. Reproduce the

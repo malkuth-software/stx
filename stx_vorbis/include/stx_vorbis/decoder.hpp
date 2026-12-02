@@ -1,5 +1,7 @@
 #pragma once
 #include "ogg.hpp"
+#include <cstddef>
+#include <cstdint>
 #include <string_view>
 namespace stx_vorbis {
 struct StreamInfo final {

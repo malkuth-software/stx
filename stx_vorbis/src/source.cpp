@@ -1,5 +1,7 @@
 #include "stx_vorbis/source.hpp"
 #include <algorithm>
+#include <cstddef>
+#include <cstdint>
 #include <limits>
 namespace stx_vorbis {
 MemorySource::MemorySource(const std::span<const std::uint8_t> bytes) noexcept : bytes_(bytes) {}
@@ -35,7 +37,8 @@ Status FileSource::attach(std::FILE* const file, const bool take_ownership) noex
     return Status::ok;
 }
 void FileSource::close() noexcept {
-    if (file_ != nullptr && owned_) std::fclose(file_);
+    // The file is only read: a failed close loses nothing.
+    if (file_ != nullptr && owned_) static_cast<void>(std::fclose(file_));
     file_ = nullptr; owned_ = false; origin_ = 0;
 }
 Status FileSource::read(const std::span<std::uint8_t> destination, std::size_t& count) noexcept {
@@ -53,7 +56,7 @@ Status FileSource::seek(const std::uint64_t byte_offset) noexcept {
     const int result = _fseeki64(file_, static_cast<std::int64_t>(absolute), SEEK_SET);
 #else
     if (absolute > static_cast<std::uint64_t>(std::numeric_limits<off_t>::max())) return Status::invalid_argument;
-    const int result = fseeko(file_, static_cast<off_t>(absolute), SEEK_SET);
+    const std::int32_t result = fseeko(file_, static_cast<off_t>(absolute), SEEK_SET);
 #endif
     if (result != 0) return Status::io_error;
     return Status::ok;

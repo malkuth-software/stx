@@ -1,24 +1,45 @@
 #include "stx_vorbis/ogg.hpp"
 #include "memory.hpp"
 #include <array>
+#include <cassert>
+#include <cstddef>
+#include <cstdint>
 #include <cstring>
 #include <limits>
+#include <new>
+#include <stdexcept>
 #include <vector>
 namespace stx_vorbis {
 namespace {
 constexpr std::size_t maximum_page = 65307;
 std::uint32_t little32(const std::uint8_t* const bytes) noexcept {
     std::uint32_t value = 0;
-    for (unsigned int index = 0; index < 4; ++index) value |= std::uint32_t{bytes[index]} << (8 * index);
+    for (std::uint32_t index = 0; index < 4; ++index) value |= std::uint32_t{bytes[index]} << (8 * index);
     return value;
 }
 std::uint64_t little64(const std::uint8_t* const bytes) noexcept {
     std::uint64_t value = 0;
-    for (unsigned int index = 0; index < 8; ++index) value |= std::uint64_t{bytes[index]} << (8 * index);
+    for (std::uint32_t index = 0; index < 8; ++index) value |= std::uint64_t{bytes[index]} << (8 * index);
     return value;
 }
 struct LogicalStream final {
     explicit LogicalStream(std::pmr::memory_resource* const memory) : assembly(memory) {}
+    LogicalStream(LogicalStream&& other) noexcept = default;
+    // A demuxer's streams all assemble in its one memory resource (asserted
+    // in debug builds), so a move exchanges the assembly buffers and never
+    // copies them: the implicit move would copy across resources, which can
+    // throw (STXC A5).
+    LogicalStream& operator=(LogicalStream&& other) noexcept {
+        assert(assembly.get_allocator() == other.assembly.get_allocator());
+        assembly.swap(other.assembly);
+        serial = other.serial;
+        expected_sequence = other.expected_sequence;
+        packet_index = other.packet_index;
+        beginning = other.beginning;
+        discontinuity = other.discontinuity;
+        skip_continuation = other.skip_continuation;
+        return *this;
+    }
     std::pmr::vector<std::uint8_t> assembly;
     std::uint32_t serial{0};
     std::uint32_t expected_sequence{0};
@@ -33,7 +54,7 @@ std::uint32_t ogg_crc(const std::span<const std::uint8_t> page) noexcept {
     for (std::size_t index = 0; index < page.size(); ++index) {
         const std::uint8_t byte = index >= 22 && index < 26 ? 0 : page[index];
         crc ^= std::uint32_t{byte} << 24;
-        for (unsigned int bit = 0; bit < 8; ++bit) {
+        for (std::uint32_t bit = 0; bit < 8; ++bit) {
             const bool high = (crc & 0x80000000U) != 0;
             crc <<= 1;
             if (high) crc ^= 0x04c11db7U;
@@ -64,9 +85,9 @@ struct OggDemuxer::State final {
     std::size_t page_size{0};
     std::size_t page_body{0};
     std::size_t stream_index{0};
-    unsigned int segment{0};
-    unsigned int segment_count{0};
-    int final_packet_segment{-1};
+    std::uint32_t segment{0};
+    std::uint32_t segment_count{0};
+    std::int32_t final_packet_segment{-1};
     std::uint64_t granule{0};
     std::uint32_t sequence{0};
     bool page_eos{false};
@@ -84,7 +105,8 @@ struct OggDemuxer::State final {
         if (cursor == 0 || page_size != 0) return;
         const std::size_t remaining = input.size() - cursor;
         if (remaining != 0) std::memmove(input.data(), input.data() + cursor, remaining);
-        input.resize(remaining);
+        // Shrinks only, so nothing is allocated (resize's growth path throws).
+        input.erase(input.begin() + static_cast<std::ptrdiff_t>(remaining), input.end());
         base_offset += cursor;
         cursor = 0;
     }
@@ -124,9 +146,9 @@ struct OggDemuxer::State final {
         }
         std::size_t size = header_size;
         final_packet_segment = -1;
-        for (unsigned int index = 0; index < segment_count; ++index) {
+        for (std::uint32_t index = 0; index < segment_count; ++index) {
             size += page[27 + index];
-            if (page[27 + index] < 255) final_packet_segment = static_cast<int>(index);
+            if (page[27 + index] < 255) final_packet_segment = static_cast<std::int32_t>(index);
         }
         if (available < size) {
             if (final_input) return report(Status::truncated, false);
@@ -178,7 +200,7 @@ struct OggDemuxer::State final {
         if (hole) return report(Status::sequence_gap, true, serial);
         return Status::ok;
     }
-    Status emit_packet(OggPacket& packet, const std::span<const std::uint8_t> bytes, const unsigned int current_segment) noexcept {
+    Status emit_packet(OggPacket& packet, const std::span<const std::uint8_t> bytes, const std::uint32_t current_segment) noexcept {
         LogicalStream& stream = streams[stream_index];
         const std::uint8_t* const page = input.data() + cursor;
         packet.bytes = bytes;
@@ -191,7 +213,7 @@ struct OggDemuxer::State final {
         stream.beginning = false;
         packet.discontinuity = stream.discontinuity;
         stream.discontinuity = false;
-        const bool last = static_cast<int>(current_segment) == final_packet_segment;
+        const bool last = static_cast<std::int32_t>(current_segment) == final_packet_segment;
         const bool page_states_granule = granule != std::numeric_limits<std::uint64_t>::max();
         if (page_states_granule) packet.page_granule = granule;
         if (last && page_states_granule) packet.granule = granule;
@@ -215,7 +237,7 @@ struct OggDemuxer::State final {
             const std::uint8_t* const page = input.data() + cursor;
             while (segment < segment_count) {
                 if (stream.assembly.empty() && !stream.skip_continuation) {
-                    unsigned int end_segment = segment;
+                    std::uint32_t end_segment = segment;
                     std::size_t bytes = 0;
                     while (end_segment < segment_count) {
                         const std::uint8_t lace = page[27 + end_segment];
@@ -230,7 +252,7 @@ struct OggDemuxer::State final {
                         return emit_packet(packet, contiguous, end_segment - 1);
                     }
                 }
-                const unsigned int current_segment = segment;
+                const std::uint32_t current_segment = segment;
                 const std::size_t count = page[27 + segment];
                 ++segment;
                 const std::size_t source = page_body;
@@ -280,8 +302,17 @@ FeedResult OggDemuxer::push(const std::span<const std::uint8_t> bytes, const boo
     if (state.final_input) return FeedResult{Status::invalid_argument, 0};
     state.compact();
     const std::size_t count = std::min(bytes.size(), state.limits.input_bytes - state.input.size());
-    // Capacity was acquired at construction, so this insertion cannot allocate.
-    state.input.insert(state.input.end(), bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(count));
+    // Capacity was acquired at construction, so this insertion does not
+    // allocate; the library's growth path is still reachable, and a failure
+    // there is reported as next_packet reports one (STXC A5).
+    try {
+        state.input.insert(state.input.end(), bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t>(count));
+    } catch (const std::bad_alloc&) {
+        const Status status = state.memory.limited ? Status::resource_limit : Status::allocation_failed;
+        return FeedResult{state.report(status, false), 0};
+    } catch (const std::length_error&) {
+        return FeedResult{state.report(Status::resource_limit, false), 0};
+    }
     if (final && count == bytes.size()) state.final_input = true;
     const Status status = count < bytes.size() ? Status::need_output : Status::ok;
     return FeedResult{status, count};

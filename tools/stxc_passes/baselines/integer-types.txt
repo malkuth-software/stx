@@ -1,0 +1,19 @@
+# STXC D2 integer-types: fixed-width integer types; container loop counters are std::size_t (JSF AV 209, AUTOSAR A3-9-1)
+# Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
+# state: recorded
+stx_fontpack/tools/fontpack.cpp	stxc-integer-platform	const long size = ok ? std::ftell(file) : -1;	unreviewed: `long` has no fixed-width spelling here (its width differs between targets): choose one by hand
+stx_fontpack/tools/fontpack.cpp	stxc-integer-platform	const long value = std::strtol(argv[k + 1], nullptr, 10);	unreviewed: `long` has no fixed-width spelling here (its width differs between targets): choose one by hand
+stx_fontpack/tools/fontpack.cpp	stxc-integer-platform	if (value < 0 || value > static_cast<long>(stx_fontpack::kMaxWorkers)) {	unreviewed: `long` has no fixed-width spelling here (its width differs between targets): choose one by hand
+stx_fontpack/tools/fontpack_bench.cpp	stxc-integer-platform	const long size = ok ? std::ftell(file) : -1;	unreviewed: `long` has no fixed-width spelling here (its width differs between targets): choose one by hand
+stx_fontpack/tools/fontpack_bench.cpp	stxc-integer-platform	const unsigned long value = std::strtoul(argv[k + 1], &end, 10);	unreviewed: `unsigned long` has no fixed-width spelling here (its width differs between targets): choose one by hand
+stx_fontpack/tools/fontpack_bench.cpp	stxc-integer-platform	static_cast<unsigned long long>(group.font_bytes), group.body_size);	unreviewed: `unsigned long long` has no fixed-width spelling here (its width differs between targets): choose one by hand
+stx_vorbis/src/packet.cpp	stxc-integer-count-down	for (unsigned int digit = classbook.dimensions; digit > 0; --digit) {	unreviewed: a count-down loop counter: choose its type by hand
+stx_vorbis/src/setup.cpp	stxc-integer-count-down	for (unsigned int level = length; level > 0; --level) {	unreviewed: a count-down loop counter: choose its type by hand
+stx_vorbis/tools/decode.cpp	stxc-integer-platform	static_cast<unsigned long long>(error.packet_index), error.bit_offset,	unreviewed: `unsigned long long` has no fixed-width spelling here (its width differs between targets): choose one by hand
+stx_vorbis/tools/decode.cpp	stxc-integer-platform	static_cast<unsigned long long>(event.stream.emitted_frames), event.stream.memory.current_bytes));	unreviewed: `unsigned long long` has no fixed-width spelling here (its width differs between targets): choose one by hand
+stx_vorbis/tools/decode.cpp	stxc-integer-platform	static_cast<unsigned long long>(frames)));	unreviewed: `unsigned long long` has no fixed-width spelling here (its width differs between targets): choose one by hand
+stx_vorbis/tools/decode.cpp	stxc-integer-platform	static_cast<void>(std::fprintf(stderr, "decoded %llu frames\n", static_cast<unsigned long long>(frames)));	unreviewed: `unsigned long long` has no fixed-width spelling here (its width differs between targets): choose one by hand
+stx_vorbis/tools/decode.cpp	stxc-integer-platform	stx_vorbis::status_name(status), static_cast<unsigned long long>(error.byte_offset),	unreviewed: `unsigned long long` has no fixed-width spelling here (its width differs between targets): choose one by hand
+stx_zlib/src/deflate.cpp	stxc-integer-count-down	for (unsigned depth = maximum; depth != 0; --depth) {	unreviewed: a count-down loop counter: choose its type by hand
+stx_zlib/src/deflate.cpp	stxc-integer-count-down	for (unsigned shift = 24; ; shift -= 8) {	unreviewed: a count-down loop counter: choose its type by hand
+stx_zlib/src/deflate.cpp	stxc-integer-counter-use	for (unsigned index = 0; index < length_base.size(); ++index) {	unreviewed: a container loop counter used as other than an index, a size or a comparison (subtracted, stored or passed on): choose its type by hand
