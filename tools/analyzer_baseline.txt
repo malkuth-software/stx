@@ -4,5 +4,4 @@
 # Triage of the K1 audit run (2026-11-29): stx's three, plus stx_fontpack's dead store (reported
 # under gui_forms before J7 moved it). Fixed on claude/stxc-leftovers: stx_vorbis/tools/decode.cpp
 # left its output open on three failure returns; format.hpp's dead store.
-stx_conv/src/stream.cpp | clang-analyzer-core.DivideZero | std::int64_t cell = numerator / denominator; | contract: build_line_plan calls validate_length (plan.cpp) on both lengths first, which refuses 0, so the point sample's denominator targets - 1 is reached only with source and targets at least 2; the analyser does not see across the translation unit
 stx_vorbis/src/setup.cpp | clang-analyzer-core.DivideZero | if (lookup == 1) { index = quotient % count; quotient /= static_cast<std::uint32_t>(count); } | contract: for lookup type 1, count is lookup_count, which starts at 1 and only rises

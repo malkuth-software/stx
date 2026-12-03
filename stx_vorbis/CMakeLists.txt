@@ -41,7 +41,7 @@ target_include_directories(stx_vorbis PUBLIC
 stx_warnings(stx_vorbis)
 # The AVX2 synthesis is offered when STXlib's CPU detection says the process
 # runs at the AVX2 tier (stxlib::simd::selected_level in stxlib::algorithms;
-# STX_SIMD_LEVEL lowers it), the one detector stx_conv and stx_fft dispatch
+# STX_SIMD_LEVEL lowers it), the one detector stx_fft dispatches
 # on too, rather than through __builtin_cpu_supports, which needs
 # compiler-rt's __cpu_model (absent from the Windows own runtime). The same
 # level picks the shifted FFT's kernels when its plans are made. PUBLIC: the

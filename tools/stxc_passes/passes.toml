@@ -7,7 +7,6 @@ root = "../.."
 # Each package's library and tool sources; tests, fuzzers and benchmarks
 # are outside the D1 scope, as in GUI.Forms and STXlib.
 scanned = [
-    "stx_conv/include", "stx_conv/src", "stx_conv/tools",
     "stx_fontpack/include", "stx_fontpack/src", "stx_fontpack/tools",
     "stx_map/include", "stx_map/src", "stx_map/tools",
     "stx_png/include", "stx_png/src",
@@ -21,7 +20,7 @@ scanned = [
 # Vendored code; the Skia files still being converted (stx_skia/AGENTS.md,
 # with their own shrink-only allowance); recorded experiment output.
 excluded = ["third_party", "stx_vorbis/third_party", "stx_skia/skia", "tools/stxc_passes",
-            "stx_conv/results", "stx_skia/results", "tools/resampler_face_study"]
+            "stx_skia/results", "tools/resampler_face_study"]
 tool_build = ".build/stxc-rewrite"
 
 [zones]

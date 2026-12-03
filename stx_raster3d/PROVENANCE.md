@@ -30,4 +30,5 @@ captures depend on the Utah data, so they are not this package's
 regression oracle; the tests here state their own expectations.
 
 The CONV surfaces themselves are `stxlib::conv::Surface` (STXlib; until STXC J9 they were
-`stx_conv::surface`, which it restates bit for bit).
+stx_conv's surface, which it restates bit for bit; stx_conv, the duplicate, is archived in
+deprecated_code, entry J10).
