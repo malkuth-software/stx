@@ -972,6 +972,25 @@ class ShardTests(unittest.TestCase):
         findings, read = passes.joined_shards(narrowed, chosen)
         self.assertEqual(read[identifier], {'src/a.cpp', 'src/b.cpp', 'include/x.hpp'})
 
+    def test_no_units_read_leaves_live_baseline_entries_alone(self) -> None:
+        # A pull request touching no C++: the narrowed selection holds no unit,
+        # and shard 1's text passes still find a baselined site in a file whose
+        # tool-pass entries are live. Nothing is stale.
+        config: passes.Config = passes.load_config(passes.DEFAULT_CONFIG)
+        text: passes.Pass = next(each for each in config.passes if each.kind == 'text')
+        tool: passes.Pass = next(each for each in config.passes if each.kind != 'text')
+        site: dict[str, object] = {'identifier': text.identifier, 'path': 'src/g.cpp', 'line': 4, 'column': 1,
+                                   'rule': 'r', 'message': 'm', 'text': '#define X 1'}
+        reports: list[dict[str, object]] = [
+            dict(self.report(1, 2, [site], [], every=False), affected=[], checked=[]),
+            dict(self.report(2, 2, [], [], every=False), affected=[], checked=[])]
+        findings, read = passes.joined_shards(reports, [text, tool])
+        self.assertEqual(findings[tool.identifier], [])
+        self.assertEqual(read[tool.identifier], set())
+        baseline: passes.Baseline = passes.Baseline(state=passes.RECORDED, entries=[
+            ('src/g.cpp', 'stxc-x', 'long y;', 'ok'), ('src/g.cpp', 'stxc-x', 'long z;', 'ok')])
+        self.assertEqual(passes.compare(findings[tool.identifier], baseline, read[tool.identifier]).stale, [])
+
     def test_check_shards_refuses_an_incomplete_set(self) -> None:
         with tempfile.TemporaryDirectory() as scratch:
             path: Path = Path(scratch) / 'stxc-1.json'

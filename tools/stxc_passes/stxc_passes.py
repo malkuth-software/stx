@@ -1724,7 +1724,11 @@ def joined_shards(reports: list[dict[str, object]], chosen_passes: list[Pass]
     read_paths: set[str] = set()
     for report in reports:
         read_paths.update(str(path) for path in report.get('read', []))
-    read_paths.update(each.path for each in unique.values())
+    # A clang finding's file was read by a unit; a text pass reads every file
+    # whatever the selection, so its findings say nothing of what the units
+    # read, and must not make another pass's baseline entries stale there.
+    clang: set[str] = {chosen.identifier for chosen in chosen_passes if chosen.kind != 'text'}
+    read_paths.update(each.path for each in unique.values() if each.identifier in clang)
     read: dict[str, set[str] | None] = {
         chosen.identifier: None if every or chosen.kind == 'text' else read_paths for chosen in chosen_passes}
     return findings, read
