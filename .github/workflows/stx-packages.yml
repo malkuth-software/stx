@@ -1,8 +1,8 @@
 name: stx packages standalone
 # Each package builds and tests on its own, installs, is relocated, and is
-# consumed through find_package alone: stx_zlib and stx_conv by themselves,
-# stx_rtf2md by itself, stx_png through its config's dependency on stx_zlib.
-# stx_conv's surface tests and sanitizer run in stx-conv.yml.
+# consumed through find_package alone: stx_zlib by itself, stx_rtf2md by
+# itself, stx_png through its config's dependency on stx_zlib. (stx_conv, the
+# duplicate of stxlib::conv, is archived in deprecated_code, entry J10.)
 on:
   # The whole repository is stx: every change runs every package, so the
   # required checks always report.
@@ -135,7 +135,7 @@ jobs:
         run: |
           set -eu
           clang++ --version
-          python -B template_harness/harness/check_house_style.py stx_zlib stx_png stx_conv stx_rtf2md
+          python -B template_harness/harness/check_house_style.py stx_zlib stx_png stx_rtf2md
           sdk="$GITHUB_WORKSPACE/.build/stx-sdk-original"
           common="-G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release"
           cmake -S stx_zlib -B .build/stx-zlib $common -DCMAKE_INSTALL_PREFIX="$sdk"
@@ -146,10 +146,6 @@ jobs:
           cmake --build .build/stx-png --parallel 4
           ctest --test-dir .build/stx-png --output-on-failure
           cmake --install .build/stx-png
-          cmake -S stx_conv -B .build/stx-conv $common -DCMAKE_INSTALL_PREFIX="$sdk"
-          cmake --build .build/stx-conv --parallel 4
-          ctest --test-dir .build/stx-conv --output-on-failure
-          cmake --install .build/stx-conv
           cmake -S stx_rtf2md -B .build/stx-rtf2md $common -DCMAKE_INSTALL_PREFIX="$sdk"
           cmake --build .build/stx-rtf2md --parallel 4
           ctest --test-dir .build/stx-rtf2md --output-on-failure
@@ -160,11 +156,11 @@ jobs:
           relocated="$GITHUB_WORKSPACE/.build/stx-sdk-relocated"
           mv .build/stx-sdk-original "$relocated"
           for file in stx_zlib/LICENSE stx_zlib/LICENSE-puff.txt stx_zlib/LICENSE-zlib.txt stx_zlib/PROVENANCE.md \
-                      stx_png/LICENSE stx_png/PROVENANCE.md stx_conv/LICENSE stx_conv/PROVENANCE.md \
+                      stx_png/LICENSE stx_png/PROVENANCE.md \
                       stx_rtf2md/LICENSE stx_rtf2md/PROVENANCE.md; do
             test -f "$relocated/share/licenses/$file"
           done
-          for package in stx_zlib stx_png stx_conv stx_rtf2md; do
+          for package in stx_zlib stx_png stx_rtf2md; do
             cmake -S $package/tests/installed -B .build/installed-$package -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
               -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$relocated"
             cmake --build .build/installed-$package --parallel 4

@@ -47,17 +47,10 @@ if(STX_RASTER3D_TESTS)
         target_compile_options(stx_raster3d_tests PRIVATE -Wall -Wextra -Wshadow -ffp-contract=off)
     endif()
     add_test(NAME stx_raster3d_tests COMMAND stx_raster3d_tests)
-    # stxlib::conv::Surface against stx_conv's surface, bit for bit, while
-    # stx_conv still has its surface (the stx root builds both): the proof
-    # that the port leaves GUI.Forms' 3D plots unchanged.
-    if(TARGET stx_conv::stx_conv)
-        add_executable(stx_raster3d_surface_parity tests/surface_parity.cpp)
-        target_link_libraries(stx_raster3d_surface_parity PRIVATE stx_raster3d::stx_raster3d stx_conv::stx_conv)
-        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-            target_compile_options(stx_raster3d_surface_parity PRIVATE -Wall -Wextra -Wshadow -ffp-contract=off)
-        endif()
-        add_test(NAME stx_raster3d_surface_parity COMMAND stx_raster3d_surface_parity)
-    endif()
+    # stx_raster3d_tests draws on stxlib::conv::Surface itself; the surface's
+    # own contracts are STXlib's tests/conv_surface_tests.cpp. The one-time
+    # parity proof against stx_conv's copy of the surface (STXC J9) left with
+    # stx_conv (deprecated_code, entry J10).
 endif()
 
 install(TARGETS stx_raster3d EXPORT stx_raster3dTargets

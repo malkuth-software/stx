@@ -309,8 +309,8 @@ def first_line(step: str) -> str:
 
 # The stx workflows that run on a push to main, each with its matrix job's
 # name and the runners it lists.
-STX_WORKFLOWS: tuple[tuple[str, str], ...] = (('stx-conv', 'conv'), ('stx-packages', 'packages'),
-                                              ('stx-skia', 'skia'), ('stx-vorbis', 'vorbis'))
+STX_WORKFLOWS: tuple[tuple[str, str], ...] = (('stx-packages', 'packages'), ('stx-skia', 'skia'),
+                                              ('stx-vorbis', 'vorbis'))
 SKIP: str = "if: ${{ !cancelled() && needs.coverage.outputs.covered != 'true' }}"
 
 

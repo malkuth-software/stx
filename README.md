@@ -34,7 +34,6 @@ toolchain.
 |---|---|
 | `stx_zlib` | DEFLATE and zlib streams (inflate, deflate, checksums) |
 | `stx_png` | PNG decoding and encoding (through `stx_zlib`) |
-| `stx_conv` | the CONV surface (its 1-D and image resampling moved to deprecated_code, replaced by `stxlib::conv`) |
 | `stx_raster3d` | deterministic CPU rendering of 3D plots (through `stxlib::conv::Surface`) |
 | `stx_map` | a small built-in world map (Natural Earth 1:50m, TMAP 2) and its integer decoder |
 | `stx_fontpack` | the font pack: packs font files into one compressed container (FPK3) and loads them back byte for byte (through STXlib's CRC-32C; needs `STX_WITH_STXLIB`) |

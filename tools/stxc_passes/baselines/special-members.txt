@@ -1,7 +1,6 @@
 # STXC D1 special-members: special member functions: all or none (AUTOSAR A12-0-1)
 # Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
 # state: recorded
-stx_conv/include/stx_conv/surface.hpp	cppcoreguidelines-special-member-functions	class Surface final {	unreviewed: class 'Surface' defines a copy constructor, a copy assignment operator, a move constructor and a move assignment operator but does not define a destructor
 stx_raster3d/include/stx_raster3d/mesh.hpp	cppcoreguidelines-special-member-functions	class Mesh final {	unreviewed: class 'Mesh' defines a copy constructor, a copy assignment operator, a move constructor and a move assignment operator but does not define a destructor
 stx_raster3d/include/stx_raster3d/raster.hpp	cppcoreguidelines-special-member-functions	class Renderer final {	unreviewed: class 'Renderer' defines a copy constructor, a copy assignment operator, a move constructor and a move assignment operator but does not define a destructor
 stx_vorbis/include/stx_vorbis/decoder.hpp	cppcoreguidelines-special-member-functions	class Decoder final {	unreviewed: class 'Decoder' defines a default destructor, a copy constructor and a copy assignment operator but does not define a move constructor or a move assignment operator

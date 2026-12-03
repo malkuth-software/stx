@@ -10,7 +10,7 @@
 format = 1
 root = ".."
 profile = "consumer"
-paths = ["stx_conv/include", "stx_conv/src", "stx_fontpack/include", "stx_fontpack/src", "stx_map/include", "stx_map/src", "stx_png/include", "stx_png/src", "stx_raster3d/include", "stx_raster3d/src", "stx_rtf2md/include", "stx_rtf2md/src", "stx_skia/include", "stx_skia/src", "stx_vorbis/include", "stx_vorbis/src", "stx_zlib/include", "stx_zlib/src"]
+paths = ["stx_fontpack/include", "stx_fontpack/src", "stx_map/include", "stx_map/src", "stx_png/include", "stx_png/src", "stx_raster3d/include", "stx_raster3d/src", "stx_rtf2md/include", "stx_rtf2md/src", "stx_skia/include", "stx_skia/src", "stx_vorbis/include", "stx_vorbis/src", "stx_zlib/include", "stx_zlib/src"]
 exclude = ["*/tests/*", "tests/*", "*/test/*", "test/*", "*_test.cpp", "*_tests.cpp", "*/fuzz/*", "*/bench/*", "*/benchmarks/*", "*/tools/*", "tools/*", "incoming/*", "experiments/*", "third_party/*"]
 allowance = "tools/std_rules_allowance.txt"
 disable = ["regex", "rand", "strtok", "strerror", "broken-down-time", "clock", "setjmp", "qsort", "ato", "random-engines", "tmpnam", "system", "locale-change", "locale-text", "fenv", "execution-policy", "special-functions", "valarray", "unbounded-copy", "c-threads", "pthread", "wide-text"]
