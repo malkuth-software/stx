@@ -675,9 +675,37 @@ void nine_row(const NinePatch& patch, const std::int32_t y, const std::int32_t l
     }
 }
 
-// Blends `coverage` in `colour` over the pixels of `limit`.
-ShadowStatus blend(const blit::BlitTarget& target, const blit::BlitClip& clip, const SkIRect& limit,
-                   const Coverage& coverage, const blit::StraightColour colour, ShadowScratch& scratch) noexcept {
+// Where a walk's rows go: blended in `colour` onto `target` under `clip`,
+// or, with no target, stored into `mask` (one byte a pixel, rows
+// `mask_row_bytes` apart, its first byte at device pixel `mask_box`'s
+// top-left).
+struct RowSink final {
+    const blit::BlitTarget* target{};
+    const blit::BlitClip* clip{};
+    blit::StraightColour colour{};
+    std::uint8_t* mask{};
+    std::size_t mask_row_bytes{};
+    SkIRect mask_box{};
+};
+
+void sink_row(const RowSink& sink, const std::uint8_t* const line, const std::int32_t left, const std::int32_t y,
+              const std::int32_t width) noexcept {
+    if (sink.target == nullptr) {
+        std::memcpy(sink.mask + static_cast<std::size_t>(y - sink.mask_box.top()) * sink.mask_row_bytes +
+                        static_cast<std::size_t>(left - sink.mask_box.left()),
+                    line, static_cast<std::size_t>(width));
+        return;
+    }
+    blit::CoverageRow row{};
+    row.coverage = blit::CoverageSource{std::span<const std::uint8_t>(line, static_cast<std::size_t>(width)),
+                                        static_cast<std::uint32_t>(width), 1U, static_cast<std::size_t>(width), left, y};
+    row.colour = sink.colour;
+    static_cast<void>(blit::blend_coverage(*sink.target, *sink.clip, std::span<const blit::CoverageRow>(&row, 1U)));
+}
+
+// Walks `coverage` over the pixels of `limit`, a row at a time into `sink`.
+ShadowStatus walk(const RowSink& sink, const SkIRect& limit, const Coverage& coverage,
+                  ShadowScratch& scratch) noexcept {
     SkIRect area = coverage_bounds(coverage);
     if (!area.intersect(limit)) return ShadowStatus::nothing;
     if (coverage.clip != nullptr && !area.intersect(coverage.clip_bounds)) return ShadowStatus::nothing;
@@ -702,12 +730,7 @@ ShadowStatus blend(const blit::BlitTarget& target, const blit::BlitClip& clip, c
                 static_cast<std::size_t>(area.left() - coverage.clip_bounds.left());
             for (std::int32_t x = 0; x < width; ++x) line[x] = mul_div_255_round(line[x], clip_row[x]);
         }
-        blit::CoverageRow row{};
-        row.coverage = blit::CoverageSource{std::span<const std::uint8_t>(line, static_cast<std::size_t>(width)),
-                                            static_cast<std::uint32_t>(width), 1U,
-                                            static_cast<std::size_t>(width), area.left(), y};
-        row.colour = colour;
-        static_cast<void>(blit::blend_coverage(target, clip, std::span<const blit::CoverageRow>(&row, 1U)));
+        sink_row(sink, line, area.left(), y, width);
     }
     return ShadowStatus::drawn;
 }
@@ -886,15 +909,12 @@ std::int32_t box_blur_margin(const float sigma) noexcept {
     return border ? *border : 0;
 }
 
-ShadowStatus draw_outer_shadow(const blit::BlitTarget& target, const blit::BlitClip& clip, const SkIRect& clip_bounds,
-                               const OuterShadow& shadow, ShadowScratch& scratch) noexcept {
-    if (!blit::valid_target(target) || !valid_clip(clip) || !std::isfinite(shadow.sigma) || !(shadow.sigma > 0.0F) ||
-        !shadow.shape.rect().isFinite()) {
-        return ShadowStatus::invalid;
-    }
-    if (shadow.shape.isEmpty()) return ShadowStatus::nothing;
-    const std::optional<SkIRect> limit = drawn_limit(target, clip_bounds);
-    if (!limit) return ShadowStatus::nothing;
+namespace {
+
+// An outer shadow's coverage within `limit` (the pixels it may reach),
+// walked into `sink`.
+ShadowStatus outer_walk(const RowSink& sink, const SkIRect& limit, const OuterShadow& shadow,
+                        ShadowScratch& scratch) noexcept {
     const float sigma = std::min(shadow.sigma, largest_sigma);
     Coverage coverage{};
     Route route = Route::unimplemented;
@@ -908,29 +928,28 @@ ShadowStatus draw_outer_shadow(const blit::BlitTarget& target, const blit::BlitC
     if (route == Route::too_small) return ShadowStatus::scratch_too_small;
     if (route == Route::unimplemented) {
         const SkPath path = SkPath::RRect(shadow.shape);
-        route = whole_mask(path, shadow.shape.rect(), *limit, sigma, coverage.plane, scratch);
+        route = whole_mask(path, shadow.shape.rect(), limit, sigma, coverage.plane, scratch);
         if (route == Route::too_small) return ShadowStatus::scratch_too_small;
     }
     if (route == Route::refused) {
         // No blur: the shape drawn as it is.
         SkIRect drawn = shadow.shape.rect().roundOut();
-        if (!drawn.intersect(*limit)) return ShadowStatus::nothing;
+        if (!drawn.intersect(limit)) return ShadowStatus::nothing;
         if (!ShadowAccess::fits(scratch, area_of(drawn), side_of(drawn))) return ShadowStatus::scratch_too_small;
         if (!rrect_into(shadow.shape, drawn, ShadowAccess::blurred(scratch), scratch)) return ShadowStatus::invalid;
         coverage.nine = false;
         coverage.plane = Mask{ShadowAccess::blurred(scratch), drawn};
     }
-    return blend(target, clip, *limit, coverage, shadow.colour, scratch);
+    return walk(sink, limit, coverage, scratch);
 }
 
-ShadowStatus draw_inset_shadow(const blit::BlitTarget& target, const blit::BlitClip& clip, const SkIRect& clip_bounds,
-                               const InsetShadow& shadow, ShadowScratch& scratch) noexcept {
-    if (!blit::valid_target(target) || !valid_clip(clip) || !std::isfinite(shadow.sigma) || !(shadow.sigma > 0.0F) ||
-        !shadow.clip.rect().isFinite() || !shadow.hole.rect().isFinite() || !shadow.outside.isFinite()) {
-        return ShadowStatus::invalid;
-    }
-    const std::optional<SkIRect> frame_limit = drawn_limit(target, clip_bounds);
-    if (!frame_limit) return ShadowStatus::nothing;
+[[nodiscard]] bool valid_outer(const OuterShadow& shadow) noexcept {
+    return std::isfinite(shadow.sigma) && shadow.sigma > 0.0F && shadow.shape.rect().isFinite();
+}
+
+// An inset shadow's coverage within `frame_limit`, walked into `sink`.
+ShadowStatus inset_walk(const RowSink& sink, const SkIRect& frame_limit, const InsetShadow& shadow,
+                        ShadowScratch& scratch) noexcept {
     // The antialiased clip: its bounds and coverage, kept apart from the
     // masks. A clip of square corners is the canvas's clipRect: whole pixels
     // when every edge lies within an eighth of one (SkRasterClip's
@@ -942,7 +961,7 @@ ShadowStatus draw_inset_shadow(const blit::BlitTarget& target, const blit::BlitC
     const bool whole = square && nearly_integral(clip_rect.fLeft) && nearly_integral(clip_rect.fTop) &&
                        nearly_integral(clip_rect.fRight) && nearly_integral(clip_rect.fBottom);
     SkIRect limit = whole ? clip_rect.round() : clip_rect.roundOut();
-    if (shadow.clip.isEmpty() || !limit.intersect(*frame_limit)) return ShadowStatus::nothing;
+    if (shadow.clip.isEmpty() || !limit.intersect(frame_limit)) return ShadowStatus::nothing;
     const float sigma = std::min(shadow.sigma, largest_sigma);
     const std::size_t clip_pixels = area_of(limit);
     if (!ShadowAccess::fits(scratch, clip_pixels, side_of(limit))) return ShadowStatus::scratch_too_small;
@@ -981,7 +1000,84 @@ ShadowStatus draw_inset_shadow(const blit::BlitTarget& target, const blit::BlitC
         coverage.nine = false;
         coverage.plane = Mask{ShadowAccess::blurred(scratch), limit};
     }
-    return blend(target, clip, limit, coverage, shadow.colour, scratch);
+    return walk(sink, limit, coverage, scratch);
+}
+
+[[nodiscard]] bool valid_inset(const InsetShadow& shadow) noexcept {
+    return std::isfinite(shadow.sigma) && shadow.sigma > 0.0F && shadow.clip.rect().isFinite() &&
+           shadow.hole.rect().isFinite() && shadow.outside.isFinite();
+}
+
+// A coverage call's sink over `box`, or none when `out` cannot hold it.
+[[nodiscard]] std::optional<RowSink> mask_sink(const SkIRect& box, const std::span<std::uint8_t> out,
+                                               const std::size_t row_bytes) noexcept {
+    if (box.isEmpty() || box.width() < 0 || box.height() < 0) return std::nullopt;
+    const std::size_t width = static_cast<std::size_t>(box.width());
+    const std::size_t height = static_cast<std::size_t>(box.height());
+    if (row_bytes < width || out.size() < (height - 1U) * row_bytes + width) return std::nullopt;
+    RowSink sink{};
+    sink.mask = out.data();
+    sink.mask_row_bytes = row_bytes;
+    sink.mask_box = box;
+    return sink;
+}
+
+// Clears the coverage `out` over `box` (rows row_bytes apart).
+void clear_mask(const SkIRect& box, const std::span<std::uint8_t> out, const std::size_t row_bytes) noexcept {
+    for (std::int32_t y = 0; y < box.height(); ++y) {
+        std::memset(out.data() + static_cast<std::size_t>(y) * row_bytes, 0, static_cast<std::size_t>(box.width()));
+    }
+}
+
+} // namespace
+
+ShadowStatus draw_outer_shadow(const blit::BlitTarget& target, const blit::BlitClip& clip, const SkIRect& clip_bounds,
+                               const OuterShadow& shadow, ShadowScratch& scratch) noexcept {
+    if (!blit::valid_target(target) || !valid_clip(clip) || !valid_outer(shadow)) return ShadowStatus::invalid;
+    if (shadow.shape.isEmpty()) return ShadowStatus::nothing;
+    const std::optional<SkIRect> limit = drawn_limit(target, clip_bounds);
+    if (!limit) return ShadowStatus::nothing;
+    RowSink sink{};
+    sink.target = &target;
+    sink.clip = &clip;
+    sink.colour = shadow.colour;
+    return outer_walk(sink, *limit, shadow, scratch);
+}
+
+ShadowStatus draw_inset_shadow(const blit::BlitTarget& target, const blit::BlitClip& clip, const SkIRect& clip_bounds,
+                               const InsetShadow& shadow, ShadowScratch& scratch) noexcept {
+    if (!blit::valid_target(target) || !valid_clip(clip) || !valid_inset(shadow)) return ShadowStatus::invalid;
+    const std::optional<SkIRect> limit = drawn_limit(target, clip_bounds);
+    if (!limit) return ShadowStatus::nothing;
+    RowSink sink{};
+    sink.target = &target;
+    sink.clip = &clip;
+    sink.colour = shadow.colour;
+    return inset_walk(sink, *limit, shadow, scratch);
+}
+
+ShadowStatus outer_shadow_coverage(const SkIRect& box, const OuterShadow& shadow, const std::span<std::uint8_t> out,
+                                   const std::size_t row_bytes, ShadowScratch& scratch) noexcept {
+    const std::optional<RowSink> sink = mask_sink(box, out, row_bytes);
+    if (!sink || !valid_outer(shadow)) return ShadowStatus::invalid;
+    if (!ShadowAccess::fits(scratch, 0U, box.width())) return ShadowStatus::scratch_too_small;
+    clear_mask(box, out, row_bytes);
+    if (shadow.shape.isEmpty()) return ShadowStatus::nothing;
+    const ShadowStatus status = outer_walk(*sink, box, shadow, scratch);
+    // A walk that ran short of scratch may have written rows: cleared again.
+    if (status == ShadowStatus::scratch_too_small || status == ShadowStatus::invalid) clear_mask(box, out, row_bytes);
+    return status;
+}
+
+ShadowStatus inset_shadow_coverage(const SkIRect& box, const InsetShadow& shadow, const std::span<std::uint8_t> out,
+                                   const std::size_t row_bytes, ShadowScratch& scratch) noexcept {
+    const std::optional<RowSink> sink = mask_sink(box, out, row_bytes);
+    if (!sink || !valid_inset(shadow)) return ShadowStatus::invalid;
+    if (!ShadowAccess::fits(scratch, 0U, box.width())) return ShadowStatus::scratch_too_small;
+    clear_mask(box, out, row_bytes);
+    const ShadowStatus status = inset_walk(*sink, box, shadow, scratch);
+    if (status == ShadowStatus::scratch_too_small || status == ShadowStatus::invalid) clear_mask(box, out, row_bytes);
+    return status;
 }
 
 }  // namespace stx_skia::shadow

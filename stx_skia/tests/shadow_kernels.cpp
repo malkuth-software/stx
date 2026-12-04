@@ -9,6 +9,10 @@
 // It is not yet the canvas's byte for byte: each pixel must be within the
 // measured difference of its kind (allowed, below).
 //
+// The kept form (outer_shadow_coverage, inset_shadow_coverage): the
+// coverage made over the whole surface and blended in white gives the
+// draw's bytes exactly, in every case.
+//
 // Shapes: rectangles, rounded rectangles of one radius and of four, on whole
 // and fractional pixels, partly off the surface; sigmas from below Skia's
 // smallest blur (1/3) to past its 128-pixel cut; inset holes rounded, square
@@ -38,6 +42,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <span>
 #include <vector>
 
 namespace blit = stx_skia::blit;
@@ -153,6 +158,24 @@ std::vector<std::uint8_t> canvas_pixels(SkSurface& surface) {
     return pixels;
 }
 
+// A kept shadow: its coverage made once over the whole surface, then
+// blended in white onto transparent pixels (what a frame does with the kept
+// product). Empty when the coverage call failed.
+std::vector<std::uint8_t> kept_blend(const std::vector<std::uint8_t>& mask) {
+    std::vector<std::uint8_t> pixels(surface_row_bytes * static_cast<std::size_t>(surface_height), 0U);
+    const blit::BlitTarget target{pixels.data(), surface_row_bytes, static_cast<std::uint32_t>(surface_width),
+                                  static_cast<std::uint32_t>(surface_height), false};
+    blit::CoverageRow row{};
+    row.coverage = blit::CoverageSource{std::span<const std::uint8_t>(mask.data(), mask.size()),
+                                        static_cast<std::uint32_t>(surface_width),
+                                        static_cast<std::uint32_t>(surface_height),
+                                        static_cast<std::size_t>(surface_width), 0, 0};
+    row.colour = blit::StraightColour{255, 255, 255, 255};
+    const blit::BlitClip clip = blit::clip_of_pixels(blit::PixelRect{0, 0, surface_width, surface_height});
+    static_cast<void>(blit::blend_coverage(target, clip, std::span<const blit::CoverageRow>(&row, 1U)));
+    return pixels;
+}
+
 bool check_shadows(corpus::Sequence& sequence) {
     const SkImageInfo info = SkImageInfo::MakeN32Premul(surface_width, surface_height);
     sk_sp<SkSurface> surface = SkSurfaces::Raster(info);
@@ -174,6 +197,8 @@ bool check_shadows(corpus::Sequence& sequence) {
         const blit::BlitTarget target{kernel.data(), surface_row_bytes, static_cast<std::uint32_t>(surface_width),
                                       static_cast<std::uint32_t>(surface_height), false};
         const blit::StraightColour white{255, 255, 255, 255};
+        std::vector<std::uint8_t> mask(static_cast<std::size_t>(surface_width) * surface_height, 0U);
+        shadow::ShadowStatus made = shadow::ShadowStatus::invalid;
         if (!inset) {
             const SkRRect shape = make_rrect(sequence, rect);
             type = static_cast<int>(shape.getType());
@@ -181,6 +206,12 @@ bool check_shadows(corpus::Sequence& sequence) {
             for (int attempt = 0; attempt < 4; ++attempt) {
                 status = shadow::draw_outer_shadow(target, clip, bounds, shadow::OuterShadow{shape, sigma, white}, scratch);
                 if (status != shadow::ShadowStatus::scratch_too_small) break;
+                scratch.reserve(scratch.needed_pixels(), scratch.needed_side());
+            }
+            for (int attempt = 0; attempt < 4; ++attempt) {
+                made = shadow::outer_shadow_coverage(bounds, shadow::OuterShadow{shape, sigma, white}, mask,
+                                                     static_cast<std::size_t>(surface_width), scratch);
+                if (made != shadow::ShadowStatus::scratch_too_small) break;
                 scratch.reserve(scratch.needed_pixels(), scratch.needed_side());
             }
         } else {
@@ -208,9 +239,21 @@ bool check_shadows(corpus::Sequence& sequence) {
                 if (status != shadow::ShadowStatus::scratch_too_small) break;
                 scratch.reserve(scratch.needed_pixels(), scratch.needed_side());
             }
+            for (int attempt = 0; attempt < 4; ++attempt) {
+                made = shadow::inset_shadow_coverage(bounds, shadow::InsetShadow{clip_shape, hole, outside, sigma, white},
+                                                     mask, static_cast<std::size_t>(surface_width), scratch);
+                if (made != shadow::ShadowStatus::scratch_too_small) break;
+                scratch.reserve(scratch.needed_pixels(), scratch.needed_side());
+            }
         }
         if (status != shadow::ShadowStatus::drawn && status != shadow::ShadowStatus::nothing) {
             std::printf("%s shadow case %zu: status %d\n", inset ? "inset" : "outer", index, static_cast<int>(status));
+            return false;
+        }
+        // The kept product blends to the draw's bytes exactly.
+        if ((made != shadow::ShadowStatus::drawn && made != shadow::ShadowStatus::nothing) || kept_blend(mask) != kernel) {
+            std::printf("%s shadow case %zu: the kept coverage (status %d) does not blend to the draw\n",
+                        inset ? "inset" : "outer", index, static_cast<int>(made));
             return false;
         }
         drawn.canvas = canvas_pixels(*surface);
@@ -229,7 +272,6 @@ bool check_shadows(corpus::Sequence& sequence) {
                 "(sigma below 1/3, below 2, box, past the cut)\n",
                 largest[0], largest[1], largest[2], largest[3], largest[4], largest[5], largest[6], largest[7]);
     return !failed;
-    return true;
 }
 
 bool check_refusals() {
@@ -262,6 +304,12 @@ bool check_refusals() {
         std::puts("shadow: the room asked for was not enough");
         good = false;
     }
+    std::vector<std::uint8_t> mask(16U, 0x5AU);
+    if (shadow::outer_shadow_coverage(bounds, shadow::OuterShadow{shape, 6.0F, {0, 0, 0, 255}}, mask, 4U, scratch) !=
+        shadow::ShadowStatus::invalid) {
+        std::puts("shadow: a coverage mask too small for its box was not refused");
+        good = false;
+    }
     if (shadow::box_blur_margin(0.2F) != 0 || shadow::box_blur_margin(4.0F) <= 0) {
         std::puts("shadow: the blur margin is wrong");
         good = false;
@@ -276,6 +324,6 @@ int main() {
     corpus::Sequence sequence;
     const bool passed = check_refusals() && check_shadows(sequence);
     if (!passed) return 1;
-    std::puts("shadows: every case is within its allowed difference of the canvas, every refusal leaves the target");
+    std::puts("shadows: every case is within its allowed difference of the canvas, its kept coverage blends to the draw, every refusal leaves the target");
     return 0;
 }

@@ -35,6 +35,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <span>
 #include <vector>
 
 namespace stx_skia::shadow {
@@ -113,6 +114,22 @@ struct InsetShadow final {
 [[nodiscard]] ShadowStatus draw_inset_shadow(const blit::BlitTarget& target, const blit::BlitClip& clip,
                                              const SkIRect& clip_bounds, const InsetShadow& shadow,
                                              ShadowScratch& scratch) noexcept;
+
+// The coverage the draws above would blend, made once to be kept (a kept
+// product: GUI.Forms' keeper makes it when the picture is written, and a
+// frame only blends it): written into `out`, one byte a device pixel of
+// `box`, rows `row_bytes` apart, 0 where the shadow does not reach. `box`
+// stands for the draw's clip bounds; the colour is not read. Blending the
+// mask with blit::blend_coverage under a clip gives the bytes the draw
+// gives under that clip within `box`. drawn when written, nothing when the
+// shadow reaches no pixel of the box (the mask then all 0);
+// scratch_too_small and invalid leave the mask all 0.
+[[nodiscard]] ShadowStatus outer_shadow_coverage(const SkIRect& box, const OuterShadow& shadow,
+                                                 std::span<std::uint8_t> out, std::size_t row_bytes,
+                                                 ShadowScratch& scratch) noexcept;
+[[nodiscard]] ShadowStatus inset_shadow_coverage(const SkIRect& box, const InsetShadow& shadow,
+                                                 std::span<std::uint8_t> out, std::size_t row_bytes,
+                                                 ShadowScratch& scratch) noexcept;
 
 // The pixels Skia's blur of `sigma` spreads beyond a mask on each side
 // (SkBlurMask::BoxBlur's margin); 0 when the sigma gives no blur. Exposed for
