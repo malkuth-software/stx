@@ -5,7 +5,8 @@
 // (within 1: the canvas blends a second reach of a pixel with its own
 // rounding). Ramps: the ramp entry a straightforward per-pixel derivation
 // picks, exactly, and the canvas's gradient shaders within 3 per channel.
-// Blur: a direct per-pixel box sum, exactly. Glyphs: GUI.Forms' in-order
+// Rounded rectangles and rings on whole pixels: the outline scan converted
+// whole, exactly. Blur: a direct per-pixel box sum, exactly. Glyphs: GUI.Forms' in-order
 // combine, exactly. Every generator is also run on two threads at once, each
 // with its own scratch, and both must equal the single-thread result.
 // Candidate only: the reference profile has no generators.
@@ -482,6 +483,121 @@ bool check_drrect(corpus::Sequence& sequence) {
             return false;
         }
         if (!threads_agree("drrect_coverage", index, job, single)) return false;
+    }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// Rounded rectangles and rings on whole pixels, where the generators write
+// the rows clear of the corners as runs and scan convert only the corner
+// rows: byte for byte the coverage path_coverage writes for the same outline
+// scan converted whole (the outline SkPathBuilder makes of the same rounded
+// rectangles, the inner one counterclockwise).
+
+// A whole-pixel radius, a half one, a fractional one or none, at most `limit`.
+float whole_rows_radius(corpus::Sequence& sequence, const float limit) {
+    float radius = 0.0F;
+    switch (sequence.pick(4U)) {
+    case 0U: radius = static_cast<float>(sequence.pick(12U)); break;
+    case 1U: radius = static_cast<float>(sequence.pick(24U)) * 0.5F; break;
+    case 2U: radius = uniform(sequence, 0.0F, 14.0F); break;
+    default: break;
+    }
+    return std::min(radius, limit);
+}
+
+SkRRect whole_rows_rrect(corpus::Sequence& sequence, const SkRect& bounds) {
+    const float limit = std::min(bounds.width(), bounds.height()) * 0.5F;
+    std::array<SkVector, 4> radii{};
+    for (SkVector& corner : radii) {
+        const float across = whole_rows_radius(sequence, limit);
+        const float down = sequence.pick(4U) == 0U ? whole_rows_radius(sequence, limit) : across;
+        corner = SkVector::Make(across, down);
+    }
+    SkRRect rrect;
+    rrect.setRectRadii(bounds, radii.data());
+    return rrect;
+}
+
+// The outline scan converted whole, for comparison.
+kernels::GeneratorStatus whole_conversion(const SkPath& path, const kernels::Edges edges, const SkIRect& area,
+                                          kernels::CoverageScratch& scratch) {
+    scratch.reserve(area_size(area), static_cast<std::size_t>(path.countPoints()));
+    const kernels::GeneratorStatus status =
+        kernels::path_coverage(kernels::identity_map(), path, edges, area, scratch);
+    return status;
+}
+
+bool same_bytes(const char* name, const std::size_t index, const kernels::GeneratorStatus status,
+                const kernels::CoverageView& view, const kernels::GeneratorStatus expected_status,
+                const kernels::CoverageView& expected, const SkIRect& area) {
+    if (status != expected_status) {
+        std::printf("%s case %zu: status %d, whole conversion %d\n", name, index, static_cast<int>(status),
+                    static_cast<int>(expected_status));
+        return false;
+    }
+    if (status != kernels::GeneratorStatus::written) return true;
+    for (std::int32_t y = area.fTop; y < area.fBottom; ++y) {
+        for (std::int32_t x = area.fLeft; x < area.fRight; ++x) {
+            const std::uint32_t found = view_coverage(view, x, y);
+            const std::uint32_t wanted = view_coverage(expected, x, y);
+            if (found != wanted) {
+                std::printf("%s case %zu: pixel (%d, %d) area (%d, %d, %d, %d): rows %u, whole conversion %u\n", name,
+                            index, x, y, area.fLeft, area.fTop, area.fRight, area.fBottom, found, wanted);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool check_whole_rows(corpus::Sequence& sequence) {
+    kernels::CoverageScratch scratch;
+    kernels::CoverageScratch whole;
+    for (std::size_t index = 0U; index < cases_per_generator * 4U; ++index) {
+        const float left = static_cast<float>(sequence.pick(static_cast<std::size_t>(surface_width / 2)));
+        const float top = static_cast<float>(sequence.pick(static_cast<std::size_t>(surface_height / 2)));
+        const float width = static_cast<float>(1U + sequence.pick(static_cast<std::size_t>(surface_width / 2)));
+        const float height = static_cast<float>(1U + sequence.pick(static_cast<std::size_t>(surface_height / 2)));
+        const SkRect bounds = SkRect::MakeXYWH(left, top, width, height);
+        // The area around the shape, or one cutting into it.
+        SkIRect area = bounds.roundOut().makeOutset(1, 1);
+        if (sequence.pick(3U) == 0U) area = random_area(sequence);
+        const SkRRect outer = whole_rows_rrect(sequence, bounds);
+        const bool ring = sequence.pick(2U) == 0U;
+        // SkPathBuilder outlines an oval as an oval, not as the rounded
+        // rectangle the generators convert: another outline, not compared.
+        if (outer.isOval()) continue;
+        scratch.reserve(area_size(area), 0U);
+        if (!ring) {
+            // Hard edges take the runs on a rectangle only; both are checked.
+            const kernels::Edges edges = sequence.pick(3U) == 0U ? kernels::Edges::hard : kernels::Edges::antialiased;
+            const kernels::GeneratorStatus status =
+                kernels::rrect_coverage(kernels::identity_map(), outer, edges, area, scratch);
+            SkPathBuilder builder;
+            builder.addRRect(outer);
+            const SkPath path = builder.detach();
+            const kernels::GeneratorStatus expected = whole_conversion(path, edges, area, whole);
+            if (!same_bytes("rrect_coverage rows", index, status, scratch.view(), expected, whole.view(), area)) {
+                return false;
+            }
+            continue;
+        }
+        const float inset = static_cast<float>(1U + sequence.pick(5U));
+        const SkRect inner_bounds = bounds.makeInset(inset, inset);
+        if (inner_bounds.isEmpty()) continue;
+        const SkRRect inner = whole_rows_rrect(sequence, inner_bounds);
+        if (inner.isOval()) continue;
+        const kernels::GeneratorStatus status =
+            kernels::drrect_coverage(kernels::identity_map(), outer, inner, area, scratch);
+        SkPathBuilder builder(SkPathFillType::kEvenOdd);
+        builder.addRRect(outer, SkPathDirection::kCW);
+        builder.addRRect(inner, SkPathDirection::kCCW);
+        const SkPath path = builder.detach();
+        const kernels::GeneratorStatus expected = whole_conversion(path, kernels::Edges::antialiased, area, whole);
+        if (!same_bytes("drrect_coverage rows", index, status, scratch.view(), expected, whole.view(), area)) {
+            return false;
+        }
     }
     return true;
 }
@@ -1372,6 +1488,7 @@ int main() {
     SkGraphics::Init();
     corpus::Sequence sequence;
     const bool passed = check_refusals() && check_rrect(sequence) && check_drrect(sequence) &&
+                        check_whole_rows(sequence) &&
                         check_stroke_rrect(sequence) && check_line(sequence) && check_path(sequence) &&
                         check_stroke(sequence) && check_ramp_table() && check_gradient(sequence) &&
                         check_shader(sequence) && check_apply_coverage(sequence) && check_blur(sequence) &&

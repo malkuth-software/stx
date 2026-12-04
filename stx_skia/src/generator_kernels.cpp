@@ -21,9 +21,11 @@
 #include "src/core/SkScan.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <optional>
 
 namespace stx_skia::kernels {
 
@@ -76,6 +78,22 @@ std::uint8_t* begin_coverage(CoverageScratch& scratch, const SkIRect& area) noex
     std::vector<std::uint8_t>& storage = GeneratorAccess::coverage(scratch);
     const std::size_t pixels = area_pixels(area);
     std::fill(storage.begin(), storage.begin() + static_cast<std::ptrdiff_t>(pixels), std::uint8_t{0U});
+    CoverageView view{};
+    view.pixels = std::span<const std::uint8_t>(storage.data(), pixels);
+    view.row_bytes = static_cast<std::size_t>(area_width(area));
+    view.width = static_cast<std::int32_t>(area_width(area));
+    view.height = static_cast<std::int32_t>(area_height(area));
+    view.left = area.fLeft;
+    view.top = area.fTop;
+    GeneratorAccess::set_view(scratch, view);
+    return storage.data();
+}
+
+// The coverage scratch's bytes for `area` and its view set to them, not
+// cleared: the caller writes every byte.
+std::uint8_t* begin_coverage_rows(CoverageScratch& scratch, const SkIRect& area) noexcept {
+    std::vector<std::uint8_t>& storage = GeneratorAccess::coverage(scratch);
+    const std::size_t pixels = area_pixels(area);
     CoverageView view{};
     view.pixels = std::span<const std::uint8_t>(storage.data(), pixels);
     view.row_bytes = static_cast<std::size_t>(area_width(area));
@@ -206,6 +224,173 @@ GeneratorStatus fill_raw(const SkPathRaw& raw, const Edges edges, const SkIRect&
         SkScan::FillPath(raw, clip, &capture);
     }
     return GeneratorStatus::written;
+}
+
+// ---------------------------------------------------------------------------
+// Rows clear of the corners. Where a rounded rectangle's bounds lie on whole
+// device pixels, a row clear of its corners is covered wholly between its
+// sides and not at all beside them, antialiased or not: the scan converter
+// writes 255 there and 0 beside. Those rows are written as runs, one pass,
+// and only the rows through a corner are scan converted, the converter
+// clipped to them. A band's edges cross its top and bottom only as the
+// vertical sides, which clipping leaves as they are, so each corner row is
+// the bytes the whole conversion writes. A rectangle has no corner rows.
+
+// A rounded rectangle's bounds in whole pixels, and its straight rows
+// [straight_top, straight_bottom), which pass clear of every corner.
+struct WholeRows final {
+    std::int64_t left{};
+    std::int64_t top{};
+    std::int64_t right{};
+    std::int64_t bottom{};
+    std::int64_t straight_top{};
+    std::int64_t straight_bottom{};
+};
+
+// Coordinates up to 2^24 are whole in float.
+constexpr double whole_rows_limit = 16777216.0;
+
+bool whole_edge(const float edge) noexcept {
+    const double value = static_cast<double>(edge);
+    const bool whole = std::fabs(value) < whole_rows_limit && value == std::floor(value);
+    return whole;
+}
+
+std::optional<WholeRows> whole_rows(const SkRRect& rrect) noexcept {
+    const SkRect& bounds = rrect.rect();
+    if (!whole_edge(bounds.fLeft) || !whole_edge(bounds.fTop) || !whole_edge(bounds.fRight) ||
+        !whole_edge(bounds.fBottom)) {
+        return std::nullopt;
+    }
+    const double top_reach = static_cast<double>(std::max(rrect.radii(SkRRect::kUpperLeft_Corner).fY,
+                                                          rrect.radii(SkRRect::kUpperRight_Corner).fY));
+    const double bottom_reach = static_cast<double>(std::max(rrect.radii(SkRRect::kLowerLeft_Corner).fY,
+                                                             rrect.radii(SkRRect::kLowerRight_Corner).fY));
+    WholeRows rows{};
+    rows.left = static_cast<std::int64_t>(bounds.fLeft);
+    rows.top = static_cast<std::int64_t>(bounds.fTop);
+    rows.right = static_cast<std::int64_t>(bounds.fRight);
+    rows.bottom = static_cast<std::int64_t>(bounds.fBottom);
+    rows.straight_top = static_cast<std::int64_t>(std::ceil(static_cast<double>(bounds.fTop) + top_reach));
+    const std::int64_t straight_bottom =
+        static_cast<std::int64_t>(std::floor(static_cast<double>(bounds.fBottom) - bottom_reach));
+    rows.straight_bottom = std::max(rows.straight_top, straight_bottom);
+    return rows;
+}
+
+bool inside_rows(const WholeRows& rows, const std::int64_t y) noexcept {
+    const bool inside = y >= rows.top && y < rows.bottom;
+    return inside;
+}
+
+// Whether row y of `outer` less `inner` (inside it, or none) is runs.
+bool straight_row(const WholeRows& outer, const WholeRows* const inner, const std::int64_t y) noexcept {
+    if (!inside_rows(outer, y)) return true;
+    if (y < outer.straight_top || y >= outer.straight_bottom) return false;
+    if (inner == nullptr || !inside_rows(*inner, y)) return true;
+    const bool straight = y >= (*inner).straight_top && y < (*inner).straight_bottom;
+    return straight;
+}
+
+// Columns [from, to) of `area`'s row set to `value`, clamped to the row.
+void set_columns(std::uint8_t* const row, const SkIRect& area, const std::int64_t from, const std::int64_t to,
+                 const std::uint8_t value) noexcept {
+    const std::int64_t first = std::max(from, static_cast<std::int64_t>(area.fLeft));
+    const std::int64_t end = std::min(to, static_cast<std::int64_t>(area.fRight));
+    if (first >= end) return;
+    std::memset(row + (first - area.fLeft), value, static_cast<std::size_t>(end - first));
+}
+
+// Straight row y as runs: 255 across `outer`, 0 across `inner` and beside.
+void write_straight_row(std::uint8_t* const row, const SkIRect& area, const WholeRows& outer,
+                        const WholeRows* const inner, const std::int64_t y) noexcept {
+    const std::size_t width = static_cast<std::size_t>(area_width(area));
+    std::memset(row, 0, width);
+    if (!inside_rows(outer, y)) return;
+    set_columns(row, area, outer.left, outer.right, 255U);
+    if (inner != nullptr && inside_rows(*inner, y)) set_columns(row, area, (*inner).left, (*inner).right, 0U);
+}
+
+// `bytes` bytes copied in 16-byte steps and a tail, inline: a straight row
+// is short more often than not, and a call per row would cost more than the
+// copy.
+void copy_row(std::uint8_t* const to, const std::uint8_t* const from, const std::size_t bytes) noexcept {
+    std::size_t at = 0U;
+    for (; at + 16U <= bytes; at += 16U) std::memcpy(to + at, from + at, 16U);
+    for (; at < bytes; ++at) to[at] = from[at];
+}
+
+// The kinds of straight row: outside the outer bounds, across the outer
+// shape alone, and across the ring. Rows of one kind are the same bytes.
+enum class StraightKind : std::uint8_t { outside, outer, ring };
+
+StraightKind straight_kind(const WholeRows& outer, const WholeRows* const inner, const std::int64_t y) noexcept {
+    if (!inside_rows(outer, y)) return StraightKind::outside;
+    if (inner != nullptr && inside_rows(*inner, y)) return StraightKind::ring;
+    return StraightKind::outer;
+}
+
+// Rows [top, bottom) of `area` cleared and scan converted, the converter
+// clipped to them.
+void convert_band(const SkPathRaw& raw, const Edges edges, const SkIRect& area, std::uint8_t* const rows,
+                  const std::int64_t top, const std::int64_t bottom) {
+    const std::size_t row_bytes = static_cast<std::size_t>(area_width(area));
+    std::memset(rows + static_cast<std::size_t>(top - area.fTop) * row_bytes, 0,
+                static_cast<std::size_t>(bottom - top) * row_bytes);
+    const SkIRect band = SkIRect::MakeLTRB(area.fLeft, static_cast<std::int32_t>(top), area.fRight,
+                                           static_cast<std::int32_t>(bottom));
+    SkRasterClip clip;
+    clip.setRect(band);
+    CoverageCapture capture(rows, row_bytes, area);
+    if (edges == Edges::antialiased) {
+        SkScan::AntiFillPath(raw, clip, &capture);
+    } else {
+        SkScan::FillPath(raw, clip, &capture);
+    }
+}
+
+// `raw` (`outer` less `inner`, inner inside outer or none) over `area`:
+// straight rows as runs, each band of corner rows scan converted.
+GeneratorStatus fill_whole_rows(const SkPathRaw& raw, const Edges edges, const WholeRows& outer,
+                                const WholeRows* const inner, const SkIRect& area, CoverageScratch& scratch) {
+    const SkIRect reach = raw.bounds().roundOut().makeOutset(1, 1);
+    if (!SkIRect::Intersects(reach, area)) {
+        clear_view(scratch);
+        return GeneratorStatus::nothing;
+    }
+    std::uint8_t* const rows = begin_coverage_rows(scratch, area);
+    const std::size_t row_bytes = static_cast<std::size_t>(area_width(area));
+    const std::int64_t first = area.fTop;
+    const std::int64_t end = area.fBottom;
+    std::int64_t band_top = end;
+    // The first row written of each straight kind, which the later rows of
+    // that kind copy (at most one row per kind is built from runs).
+    std::array<const std::uint8_t*, 3> made{};
+    for (std::int64_t y = first; y < end; ++y) {
+        if (!straight_row(outer, inner, y)) {
+            band_top = std::min(band_top, y);
+            continue;
+        }
+        if (band_top < y) convert_band(raw, edges, area, rows, band_top, y);
+        band_top = end;
+        std::uint8_t* const row = rows + static_cast<std::size_t>(y - first) * row_bytes;
+        const std::size_t kind = static_cast<std::size_t>(straight_kind(outer, inner, y));
+        if (made[kind] != nullptr) {
+            copy_row(row, made[kind], row_bytes);
+            continue;
+        }
+        write_straight_row(row, area, outer, inner, y);
+        made[kind] = row;
+    }
+    if (band_top < end) convert_band(raw, edges, area, rows, band_top, end);
+    return GeneratorStatus::written;
+}
+
+// Whether `inner` lies within `outer`'s bounds.
+bool rows_within(const WholeRows& inner, const WholeRows& outer) noexcept {
+    const bool within = inner.left >= outer.left && inner.top >= outer.top && inner.right <= outer.right &&
+                        inner.bottom <= outer.bottom;
+    return within;
 }
 
 // The checks every shape generator makes first.
@@ -642,6 +827,13 @@ GeneratorStatus rrect_coverage(const DeviceMap& map, const SkRRect& rrect, const
         return GeneratorStatus::nothing;
     }
     const SkPathRawShapes::RRect raw(*device);
+    // Hard edges take the runs on a rectangle only: the aliased converter
+    // clipped to a band builds a corner's edges another way (it chops the
+    // conic against the clip), so its corner rows may differ by a pixel.
+    const std::optional<WholeRows> rows = whole_rows(*device);
+    if (rows.has_value() && (edges == Edges::antialiased || (*device).isRect())) {
+        return fill_whole_rows(raw, edges, *rows, nullptr, area, scratch);
+    }
     const GeneratorStatus status = fill_raw(raw, edges, area, scratch);
     return status;
 }
@@ -659,8 +851,10 @@ GeneratorStatus drrect_coverage(const DeviceMap& map, const SkRRect& outer, cons
         clear_view(scratch);
         return GeneratorStatus::nothing;
     }
+    const std::optional<WholeRows> outer_rows = whole_rows(*device_outer);
     if ((*device_inner).isEmpty()) {
         const SkPathRawShapes::RRect raw(*device_outer);
+        if (outer_rows.has_value()) return fill_whole_rows(raw, Edges::antialiased, *outer_rows, nullptr, area, scratch);
         const GeneratorStatus status = fill_raw(raw, Edges::antialiased, area, scratch);
         return status;
     }
@@ -677,6 +871,10 @@ GeneratorStatus drrect_coverage(const DeviceMap& map, const SkRRect& outer, cons
         SkPathConvexity::kConcave,
         static_cast<std::uint8_t>(outer_raw.segmentMasks() | inner_raw.segmentMasks()),
     };
+    const std::optional<WholeRows> inner_rows = whole_rows(*device_inner);
+    if (outer_rows.has_value() && inner_rows.has_value() && rows_within(*inner_rows, *outer_rows)) {
+        return fill_whole_rows(raw, Edges::antialiased, *outer_rows, &*inner_rows, area, scratch);
+    }
     const GeneratorStatus status = fill_raw(raw, Edges::antialiased, area, scratch);
     return status;
 }
