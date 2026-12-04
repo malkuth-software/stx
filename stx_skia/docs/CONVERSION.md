@@ -2276,3 +2276,25 @@ conversion evidence. Each unit also fixes defects, as before.
 
 The ledger records completed boundaries; it is not a count-based substitute for
 the full scope. Large unconverted portions remain and the goal stays active.
+
+## Blitters and generators
+
+New stx_skia code, not converted Skia code (drawing plan, sub-plans 3 and 6).
+- **Blitters:** `include/stx_skia/blit_kernels.hpp` in the Skia-free library `stx_skia_blit`
+  (`stx_skia::blit`): store, copy rows, blend pixels and blend coverage with a colour, each
+  plain, scaled and general-affine, under a rectangle clip (rounded, nested rounded) or a coverage
+  clip. Integer arithmetic ported from GUI.Forms' compositor at 8463af80f; every call validates
+  the target, the clip and all rows before it writes, and keeps its scratch on the stack.
+- **Generators:** `include/stx_skia/generator_kernels.hpp`: coverage of a rounded rectangle, a
+  ring, a rounded stroke, a line, a path and a prepared stroke outline (`SkScan::AntiFillPath`,
+  `FillPath` and `AntiHairLine` into a coverage-keeping blitter, over `SkPathRaw` views so no path
+  is built per call); gradient ramps (linear, radial, conic, focal; pad, repeat, reflect, decal)
+  from a 256-entry `PreparedRamp`; a prepared shader's pixels; coverage applied to pixels; SVG's
+  three-box blur; glyph masks combined. Each writes into caller scratch reserved once and refuses
+  with `scratch_too_small` rather than allocating.
+- **Imported files changed:** none.
+- **Evidence:** `tests/blit_kernels.cpp` (`stx_skia_blit_kernel_contract`) against the
+  compositor's per-pixel arithmetic, byte for byte; `tests/generator_kernels.cpp`
+  (`stx_skia_generator_kernel_contract`, candidate only) against the raster canvas (shapes within
+  1, gradients within 3), per-pixel references (ramp entries, blur, glyph combine, coverage
+  product) exactly, and every generator on two threads with separate scratch.

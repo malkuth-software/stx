@@ -379,3 +379,16 @@ steps are described from the imported `SkCanvas.cpp`, `SkBitmapDevice.cpp`, `SkD
 kernels reach the nine-patch steps (the static `draw_nine` named `SkMaskFilterDrawNine` and
 declared, and a friend declaration); the reference build keeps the pinned originals. docs/CONVERSION.md "Drawing
 kernels" records the kernels, their evidence and the shared state on their paths.
+
+## Blitters and generators
+
+`include/stx_skia/blit_kernels.hpp`, `src/blit_kernels.cpp` and `tests/blit_kernels.cpp` port
+GUI.Forms' compositor (`src/core/text/composite/text_composite.*` at gui_forms 8463af80f, MIT,
+same owner) into this library: the 1/256 clip coverage, the 64-pixel block kernels, the scaled
+sample stepping, the separable blends and the polygon clip-mask rasterizer, restated over rows
+of arguments with no state. The test's reference is a copy of the compositor's per-pixel path.
+`include/stx_skia/generator_kernels.hpp`, `src/generator_kernels.cpp` and
+`tests/generator_kernels.cpp` are original project additions (drawing plan, sub-plan 6,
+2026-12-03); the shape generators call the retained `SkScan` converters into their own
+`SkBlitter` subclass. The glyph combine follows GUI.Forms' glyph-run rasterizer. No imported
+Skia file changes for either.
