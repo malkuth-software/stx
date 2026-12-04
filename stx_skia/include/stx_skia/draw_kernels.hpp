@@ -136,6 +136,10 @@ public:
     // The whole target, as a new canvas's clip (antialiasing disabled, as the
     // canvas disables it, where the target needs tiled scan conversion).
     void reset(const KernelTarget& target);
+    // The same for a target of `width` x `height` not yet allocated (its
+    // clips can be prepared before its pixels exist); a dimension that is not
+    // positive gives an empty clip.
+    void reset(std::int32_t width, std::int32_t height);
     // A copy of `other`'s clip (sharing an antialiased clip's runs).
     void assign(const PreparedClip& other);
     // SkCanvas::clipRegion(region, kIntersect): `region` in device pixels.

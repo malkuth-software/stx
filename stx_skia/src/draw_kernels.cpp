@@ -343,8 +343,15 @@ PreparedClip::PreparedClip(PreparedClip&& other) noexcept = default;
 PreparedClip& PreparedClip::operator=(PreparedClip&& other) noexcept = default;
 
 void PreparedClip::reset(const KernelTarget& target) {
+    const std::int32_t width = target.valid() ? target.bounds().width() : 0;
+    const std::int32_t height = target.valid() ? target.bounds().height() : 0;
+    (*this).reset(width, height);
+}
+
+void PreparedClip::reset(const std::int32_t width, const std::int32_t height) {
     if (!state_) state_ = std::make_unique<State>();
-    const SkIRect root = target.valid() ? target.bounds() : SkIRect::MakeEmpty();
+    const bool sized = width > 0 && height > 0;
+    const SkIRect root = sized ? SkIRect::MakeWH(width, height) : SkIRect::MakeEmpty();
     (*state_).root = root;
     (*state_).disable_antialias = SkScan::PathRequiresTiling(root);
     (*state_).clip.setRect(root);
