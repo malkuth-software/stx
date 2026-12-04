@@ -770,14 +770,19 @@ GeneratorStatus line_coverage(const DeviceMap& map, const SkPoint from, const Sk
     }
     for (std::size_t index = 0U; index < point_count; ++index) points[index] = mapped_point(map, points[index]);
     const SkSpan<const SkPoint> mapped(points.data(), point_count);
+    const std::optional<SkRect> bounds = SkRect::Bounds(mapped);
+    if (!bounds.has_value()) return GeneratorStatus::invalid;
+    const SkSpan<const SkPathVerb> verb_span(verbs.data(), verb_count);
+    const SkSpan<const float> conic_span(conics.data(), conic_count);
+    // The convexity Skia's draw finds for these device points
+    // (SkPathData::raw resolving it after the canvas maps the path), not an
+    // assumed one: in float a capsule's side and the first control point of
+    // its cap can turn by a hair the wrong way, the canvas then calls the
+    // outline concave and scan converts it with the general walker, whose
+    // edge pixels differ from the convex walker's by a few levels.
+    const SkPathConvexity convexity = SkPathPriv::ComputeConvexity(mapped, verb_span, conic_span);
     const SkPathRaw raw{
-        mapped,
-        SkSpan<const SkPathVerb>(verbs.data(), verb_count),
-        SkSpan<const float>(conics.data(), conic_count),
-        SkRect::BoundsOrEmpty(mapped),
-        SkPathFillType::kWinding,
-        SkPathConvexity::kConvex_Degenerate,
-        segments,
+        mapped, verb_span, conic_span, *bounds, SkPathFillType::kWinding, convexity, segments,
     };
     const GeneratorStatus status = fill_raw(raw, Edges::antialiased, area, scratch);
     return status;
