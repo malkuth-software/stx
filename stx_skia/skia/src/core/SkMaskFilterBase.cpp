@@ -191,7 +191,7 @@ static void draw_nine_clipped(const SkMask& mask, const SkIRect& outerR,
     }
 }
 
-static void draw_nine(const SkMask& mask, const SkIRect& outerR, const SkIPoint& center,
+void SkMaskFilterDrawNine(const SkMask& mask, const SkIRect& outerR, const SkIPoint& center,
                       bool fillCenter, const SkRasterClip& clip, SkBlitter* blitter) {
     // if we get here, we need to (possibly) resolve the clip and blitter
     SkAAClipBlitterWrapper wrapper(clip, blitter);
@@ -234,7 +234,7 @@ bool SkMaskFilterBase::filterRRect(const SkRRect& devRRect,
     if (!patch.has_value()) {
         return false;
     }
-    draw_nine((*patch).fMask, (*patch).fOuterRect, (*patch).fCenter, true, clip, blitter);
+    SkMaskFilterDrawNine((*patch).fMask, (*patch).fOuterRect, (*patch).fCenter, true, clip, blitter);
     return true;
 }
 
@@ -254,7 +254,7 @@ SkMaskFilterBase::FilterReturn SkMaskFilterBase::filterRects(SkSpan<const SkRect
 
         case FilterReturn::kTrue:
             if (!patch.has_value()) return FilterReturn::kFalse;
-            draw_nine((*patch).fMask, (*patch).fOuterRect, (*patch).fCenter, 1 == devRects.size(), clip,
+            SkMaskFilterDrawNine((*patch).fMask, (*patch).fOuterRect, (*patch).fCenter, 1 == devRects.size(), clip,
                       blitter);
             break;
 

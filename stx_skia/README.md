@@ -73,6 +73,10 @@ private renderer adapter. Installed headers include upstream declarations beyond
 the admitted subset; their presence does not promise those facilities are linked.
 `SkImages::DeferredFromEncodedData` rejects encoded input. Decode externally.
 
+`stx_skia/draw_kernels.hpp` (`stx_skia::kernels`) offers the canvas's draws without a canvas:
+each kernel takes the target pixels, a scale-and-translate map, a clip and plain arguments and
+writes exactly what the SkCanvas call it names writes (docs/CONVERSION.md, "Drawing kernels").
+
 `stx_skia::take_pixel_data` transfers a `std::vector<std::byte>` allocation into
 immutable `SkData` and leaves the source empty. Callers must surrender writable
 aliases. The returned data, shared subsets and images retain the storage until

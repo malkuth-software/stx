@@ -215,6 +215,23 @@ void fill_path(const KernelTarget& target, const DeviceMap& map, const KernelCli
 // `device` within the target becomes zero.
 void clear_transparent(const KernelTarget& target, const SkIRect& device);
 
+// The device pixels fill_rect(..., Edges::hard) covers for `rect` under
+// `map` before any clip, as skcpu::Draw::drawRect maps it and SkScan::FillRect
+// rounds it: empty where the canvas draws nothing (a rectangle that is not
+// finite or too large for the draw core's arithmetic), or nothing where the
+// draw core would fill it as a path instead (a corner outside SkFixed range),
+// and the caller must use fill_rect.
+[[nodiscard]] std::optional<SkIRect> hard_fill_pixels(const DeviceMap& map, const SkRect& rect) noexcept;
+
+// fill_rect(..., Edges::hard) of an opaque colour (alpha 255) where the clip
+// is a device rectangle: `device` is hard_fill_pixels intersected with that
+// rectangle (and the target). Every pixel of it is stored as the colour's
+// premultiplied value through SkOpts::rect_memset32, the row store the
+// legacy opaque blitter (SkARGB32_Blitter::blitRect) ends in: no paint, no
+// blitter, no arena. A colour that is not opaque draws nothing, as does a
+// process that forced the raster-pipeline blitter (stx_skia's own tests).
+void fill_rect_opaque(const KernelTarget& target, const SkIRect& device, SkColor color);
+
 // ---------------------------------------------------------------------------
 // Strokes with joins, caps and dashes.
 
@@ -273,5 +290,92 @@ private:
 // SkCanvas::drawRect(rect, paint) with the shader's paint.
 void fill_rect_shaded(const KernelTarget& target, const DeviceMap& map, const KernelClip& clip, const SkRect& rect,
                       const PreparedShader& shader, Edges edges);
+
+// ---------------------------------------------------------------------------
+// Blurred shapes (box shadows): SkMaskFilter::MakeBlur(kNormal, sigma,
+// respectCTM false) on an antialiased paint of one colour.
+
+// How a blurred draw reaches the pixels, decided by prepare as the draw core
+// decides it: a nine-patch from the mask cache (a rectangle, a pair of nested
+// rectangles, or a rounded rectangle with a stretchable middle), or a full
+// mask blurred on every draw (ovals, rounded rectangles too small to stretch,
+// rounded holes; this route allocates its mask while drawing).
+enum class BlurRoute : std::uint8_t { none, nine_patch, full_mask };
+
+class PreparedBlur final {
+public:
+    PreparedBlur();
+    ~PreparedBlur();
+    PreparedBlur(const PreparedBlur&) = delete;
+    PreparedBlur& operator=(const PreparedBlur&) = delete;
+    PreparedBlur(PreparedBlur&& other) noexcept;
+    PreparedBlur& operator=(PreparedBlur&& other) noexcept;
+
+    // For blur_rrect(rrect) under `map`: the paint, and the route
+    // with its nine-patch taken from (or added to) the process-wide mask
+    // cache. False (route none, draws nothing) when the blur is refused.
+    bool prepare_rrect(const DeviceMap& map, const SkRRect& rrect, SkColor color, float sigma);
+    // For blur_path(path) under `map`.
+    bool prepare_path(const DeviceMap& map, const SkPath& path, SkColor color, float sigma);
+    [[nodiscard]] BlurRoute route() const noexcept;
+
+    struct State;
+    [[nodiscard]] const State* state() const noexcept;
+
+private:
+    std::unique_ptr<State> state_;
+};
+
+// Whether a prepared draw found its preparation: `unprepared` when the
+// prepared object was made for other geometry or another map (nothing drawn).
+enum class KernelStatus : std::uint8_t { drawn, unprepared };
+
+// SkCanvas::drawRRect(rrect, paint) with the blur's paint, which prepare_rrect
+// prepared for this `map` and `rrect`.
+KernelStatus blur_rrect(const KernelTarget& target, const DeviceMap& map, const KernelClip& clip,
+                        const SkRRect& rrect, const PreparedBlur& blur);
+// SkCanvas::drawPath(path, paint) with the blur's paint, which prepare_path
+// prepared for this `map` and `path`.
+KernelStatus blur_path(const KernelTarget& target, const DeviceMap& map, const KernelClip& clip,
+                       const SkPath& path, const PreparedBlur& blur);
+
+// An A8 coverage mask blitted in one colour at a whole-pixel device origin:
+// the pixels of SkCanvas::drawRect(mask's device rectangle, paint) under the
+// identity matrix, where paint is `color`, antialiased, with
+// SkShaderMaskFilter::Make(mask image's shader, nearest, placed at the
+// origin). `mask` is borrowed for the call.
+void mask_blit(const KernelTarget& target, const KernelClip& clip, const SkPixmap& mask, SkIPoint origin,
+               SkColor color);
+
+// ---------------------------------------------------------------------------
+// Images: SkCanvas::drawImageRect(image, src, dst, sampling, &paint,
+// constraint) with a paint of alpha `alpha` and antialias `antialias`.
+
+class PreparedImage final {
+public:
+    PreparedImage();
+    ~PreparedImage();
+    PreparedImage(const PreparedImage&) = delete;
+    PreparedImage& operator=(const PreparedImage&) = delete;
+    PreparedImage(PreparedImage&& other) noexcept;
+    PreparedImage& operator=(PreparedImage&& other) noexcept;
+
+    // Everything of the draw that does not depend on the map: the image's
+    // pixels (shared with it), the source-to-destination matrix, the route
+    // and the image shader. False (draws nothing) where the canvas would draw
+    // nothing for any map (an unreadable image, an empty source).
+    bool prepare(const SkImage& image, const SkRect& src, const SkRect& dst, const SkSamplingOptions& sampling,
+                 float alpha, bool antialias, bool strict);
+    [[nodiscard]] bool prepared() const noexcept;
+
+    struct State;
+    [[nodiscard]] const State* state() const noexcept;
+
+private:
+    std::unique_ptr<State> state_;
+};
+
+void image_rect(const KernelTarget& target, const DeviceMap& map, const KernelClip& clip,
+                const PreparedImage& image);
 
 }  // namespace stx_skia::kernels

@@ -21,7 +21,11 @@
 #include "include/core/SkPaint.h"
 #include "include/core/SkPathBuilder.h"
 #include "include/core/SkSurface.h"
+#include "include/core/SkImage.h"
+#include "include/core/SkMaskFilter.h"
+#include "include/core/SkBlurTypes.h"
 #include "include/effects/SkGradient.h"
+#include "include/effects/SkShaderMaskFilter.h"
 #include "include/core/SkGraphics.h"
 
 #include "differential_corpus.h"
@@ -33,6 +37,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <vector>
 
 namespace kernels = stx_skia::kernels;
@@ -610,6 +615,288 @@ bool check_clear(Scene& scene, corpus::Sequence& sequence) {
     return true;
 }
 
+// fill_rect_opaque against fill_rect(..., Edges::hard) for opaque colours
+// under the whole surface or a cutting rectangle: the caller's rule is
+// hard_fill_pixels intersected with the clip rectangle.
+bool check_fill_rect_opaque(Scene& scene, corpus::Sequence& sequence) {
+    kernels::PreparedClip unused;
+    for (std::size_t index = 0U; index < cases_per_kernel; ++index) {
+        fill_background(scene, sequence);
+        Placement placement = random_placement(sequence, index);
+        placement.clip = sequence.pick(2U) == 0U ? ClipKind::whole : ClipKind::rect;
+        const SkRect rect = random_rect(sequence, placement);
+        const SkColor color = random_color(sequence) | 0xFF000000U;
+        Sides sides = make_sides(scene);
+        SkCanvas& canvas = *(*sides.surface).getCanvas();
+        place_canvas(canvas, placement);
+        SkPaint paint;
+        paint.setColor(color);
+        paint.setAntiAlias(false);
+        canvas.drawRect(rect, paint);
+        const kernels::DeviceMap map = placement_map(placement);
+        const kernels::KernelClip clip = placement_clip(placement, sides.target, unused);
+        const std::optional<SkIRect> pixels = kernels::hard_fill_pixels(map, rect);
+        if (pixels.has_value()) {
+            SkIRect device = *pixels;
+            if (!device.intersect(clip.rect)) device = SkIRect::MakeEmpty();
+            kernels::fill_rect_opaque(sides.target, device, color);
+        } else {
+            kernels::fill_rect(sides.target, map, clip, rect, color, kernels::Edges::hard);
+        }
+        char parameters[160];
+        std::snprintf(parameters, sizeof(parameters), "rect (%g, %g, %g, %g) colour %08x path %d",
+                      static_cast<double>(rect.left()), static_cast<double>(rect.top()),
+                      static_cast<double>(rect.right()), static_cast<double>(rect.bottom()), color,
+                      pixels.has_value() ? 0 : 1);
+        if (!same_pixels(scene, "fill_rect_opaque", index, placement, parameters)) return false;
+    }
+    return true;
+}
+
+// The adapter's draw_box_shadow: drawRRect with a blur mask filter (sigma
+// in device pixels), in local space and in device space; rectangles, ovals,
+// rounded rectangles with and without a stretchable middle.
+bool check_blur_rrect(Scene& scene, corpus::Sequence& sequence) {
+    kernels::PreparedClip prepared;
+    for (std::size_t index = 0U; index < cases_per_kernel / 2U; ++index) {
+        fill_background(scene, sequence);
+        const Placement placement = random_placement(sequence, index);
+        const bool device_space = sequence.pick(3U) == 0U;
+        SkRect rect = random_rect(sequence, placement);
+        if (device_space) rect = kernels::map_matrix(placement_map(placement)).mapRect(rect);
+        const std::uint32_t shape = static_cast<std::uint32_t>(sequence.pick(4U));
+        SkRRect rrect = random_rrect(sequence, rect);
+        if (shape == 0U) rrect = SkRRect::MakeRect(rect);
+        if (shape == 1U) rrect = SkRRect::MakeOval(rect);
+        const float sigma = uniform(sequence, 0.3F, 8.0F);
+        const SkColor color = random_color(sequence);
+        SkPaint paint;
+        paint.setColor(color);
+        paint.setAntiAlias(true);
+        SkBlurMaskFilterResult blur = SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, sigma, false);
+        if (!blur.filter) return false;
+        paint.setMaskFilter(std::move(blur.filter));
+        Sides sides = make_sides(scene);
+        SkCanvas& canvas = *(*sides.surface).getCanvas();
+        place_canvas(canvas, placement);
+        if (device_space) {
+            canvas.save();
+            canvas.resetMatrix();
+        }
+        canvas.drawRRect(rrect, paint);
+        if (device_space) canvas.restore();
+        const kernels::DeviceMap map = device_space ? kernels::identity_map() : placement_map(placement);
+        const kernels::KernelClip clip = placement_clip(placement, sides.target, prepared);
+        kernels::PreparedBlur prepared_blur;
+        if (!prepared_blur.prepare_rrect(map, rrect, color, sigma)) return false;
+        const kernels::KernelStatus status = kernels::blur_rrect(sides.target, map, clip, rrect, prepared_blur);
+        char parameters[200];
+        std::snprintf(parameters, sizeof(parameters),
+                      "shape %u rrect (%g, %g, %g, %g) sigma %g colour %08x device %d route %d", shape,
+                      static_cast<double>(rect.left()), static_cast<double>(rect.top()),
+                      static_cast<double>(rect.right()), static_cast<double>(rect.bottom()),
+                      static_cast<double>(sigma), color, device_space ? 1 : 0,
+                      static_cast<int>(prepared_blur.route()));
+        if (status != kernels::KernelStatus::drawn) {
+            std::printf("blur_rrect case %zu: unprepared; %s\n", index, parameters);
+            return false;
+        }
+        if (!same_pixels(scene, "blur_rrect", index, placement, parameters)) return false;
+    }
+    return true;
+}
+
+// The adapter's draw_inset_box_shadow: under an antialiased rounded clip,
+// an even-odd complement (a large rectangle less the hole) drawn with a
+// blur; a square hole makes nested rectangles (the nine-patch), a rounded
+// one a full mask.
+bool check_blur_path(Scene& scene, corpus::Sequence& sequence) {
+    kernels::PreparedClip prepared;
+    kernels::PreparedClip inset_clip;
+    for (std::size_t index = 0U; index < cases_per_kernel / 4U; ++index) {
+        fill_background(scene, sequence);
+        const Placement placement = random_placement(sequence, index);
+        const SkRect rect = random_rect(sequence, placement).makeOutset(2.0F, 2.0F);
+        const float radius = sequence.pick(2U) == 0U ? 0.0F : uniform(sequence, 0.0F, 8.0F);
+        const float spread = uniform(sequence, -1.0F, 3.0F);
+        const float sigma = uniform(sequence, 0.3F, 6.0F);
+        const SkRect hole = SkRect::MakeLTRB(rect.left() + spread + 1.0F, rect.top() + spread,
+                                             rect.right() - spread, rect.bottom() - spread + 0.5F);
+        const float reach = std::max(rect.width(), rect.height()) + std::abs(spread) + sigma * 6.0F + 2.0F;
+        SkPathBuilder builder(SkPathFillType::kEvenOdd);
+        builder.addRect(rect.makeOutset(reach, reach));
+        if (!hole.isEmpty()) {
+            const float hole_radius = std::max(0.0F, radius - spread);
+            builder.addRRect(SkRRect::MakeRectXY(hole, hole_radius, hole_radius));
+        }
+        const SkPath complement = builder.detach();
+        const SkRRect clip_shape = SkRRect::MakeRectXY(rect, radius, radius);
+        const SkColor color = random_color(sequence);
+        SkPaint paint;
+        paint.setColor(color);
+        paint.setAntiAlias(true);
+        SkBlurMaskFilterResult blur = SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, sigma, false);
+        if (!blur.filter) return false;
+        paint.setMaskFilter(std::move(blur.filter));
+        Sides sides = make_sides(scene);
+        SkCanvas& canvas = *(*sides.surface).getCanvas();
+        place_canvas(canvas, placement);
+        canvas.save();
+        canvas.clipRRect(clip_shape, SkClipOp::kIntersect, true);
+        canvas.drawPath(complement, paint);
+        canvas.restore();
+        const kernels::DeviceMap map = placement_map(placement);
+        const kernels::KernelClip outer = placement_clip(placement, sides.target, prepared);
+        inset_clip.reset(sides.target);
+        if (outer.prepared != nullptr) inset_clip.assign(*outer.prepared);
+        else inset_clip.intersect_region(SkRegion(outer.rect));
+        inset_clip.intersect_rrect(map, clip_shape, true);
+        kernels::PreparedBlur prepared_blur;
+        if (!prepared_blur.prepare_path(map, complement, color, sigma)) return false;
+        const kernels::KernelStatus status = kernels::blur_path(
+            sides.target, map, kernels::KernelClip::of_prepared(inset_clip), complement, prepared_blur);
+        char parameters[200];
+        std::snprintf(parameters, sizeof(parameters),
+                      "rect (%g, %g, %g, %g) radius %g spread %g sigma %g colour %08x route %d",
+                      static_cast<double>(rect.left()), static_cast<double>(rect.top()),
+                      static_cast<double>(rect.right()), static_cast<double>(rect.bottom()),
+                      static_cast<double>(radius), static_cast<double>(spread), static_cast<double>(sigma), color,
+                      static_cast<int>(prepared_blur.route()));
+        if (status != kernels::KernelStatus::drawn) {
+            std::printf("blur_path case %zu: unprepared; %s\n", index, parameters);
+            return false;
+        }
+        if (!same_pixels(scene, "blur_path", index, placement, parameters)) return false;
+    }
+    return true;
+}
+
+// The adapter's retained shadow: a kept A8 coverage mask applied through a
+// shader mask filter over its whole device rectangle, the matrix reset.
+bool check_mask_blit(Scene& scene, corpus::Sequence& sequence) {
+    kernels::PreparedClip prepared;
+    std::vector<std::uint8_t> coverage;
+    for (std::size_t index = 0U; index < cases_per_kernel / 2U; ++index) {
+        fill_background(scene, sequence);
+        const Placement placement = random_placement(sequence, index);
+        const std::int32_t width = 1 + static_cast<std::int32_t>(sequence.pick(60U));
+        const std::int32_t height = 1 + static_cast<std::int32_t>(sequence.pick(50U));
+        const std::size_t row_bytes = static_cast<std::size_t>(width) + sequence.pick(5U);
+        coverage.assign(row_bytes * static_cast<std::size_t>(height), 0U);
+        for (std::uint8_t& value : coverage) {
+            const std::uint32_t random = sequence.next();
+            value = static_cast<std::uint8_t>(random % 3U == 0U ? 255U : (random >> 8U) & 0xFFU);
+        }
+        const SkPixmap mask(SkImageInfo::MakeA8(width, height), coverage.data(), row_bytes);
+        const sk_sp<SkImage> image = SkImages::RasterFromPixmapCopy(mask);
+        if (!image) return false;
+        const SkIPoint origin = SkIPoint::Make(static_cast<std::int32_t>(sequence.pick(90U)) - 20,
+                                               static_cast<std::int32_t>(sequence.pick(70U)) - 20);
+        const SkColor color = random_color(sequence);
+        const SkMatrix placement_matrix = SkMatrix::Translate(static_cast<float>(origin.x()),
+                                                              static_cast<float>(origin.y()));
+        SkPaint paint;
+        paint.setColor(color);
+        paint.setAntiAlias(true);
+        paint.setMaskFilter(SkShaderMaskFilter::Make((*image).makeShader(SkSamplingOptions(), &placement_matrix)));
+        Sides sides = make_sides(scene);
+        SkCanvas& canvas = *(*sides.surface).getCanvas();
+        place_canvas(canvas, placement);
+        canvas.save();
+        canvas.resetMatrix();
+        canvas.drawRect(SkRect::MakeXYWH(static_cast<float>(origin.x()), static_cast<float>(origin.y()),
+                                         static_cast<float>(width), static_cast<float>(height)),
+                        paint);
+        canvas.restore();
+        const kernels::KernelClip clip = placement_clip(placement, sides.target, prepared);
+        kernels::mask_blit(sides.target, clip, mask, origin, color);
+        char parameters[160];
+        std::snprintf(parameters, sizeof(parameters), "mask %dx%d at (%d, %d) colour %08x", width, height, origin.x(),
+                      origin.y(), color);
+        if (!same_pixels(scene, "mask_blit", index, placement, parameters)) return false;
+    }
+    return true;
+}
+
+// The adapter's image draws: draw_image (drawImageRect of the whole image,
+// linear, antialiased, at an alpha) and draw_image_region (a source
+// rectangle, nearest or linear, hard edges, strict), at destinations that
+// stretch, shrink, or land on whole pixels (the sprite blitter).
+bool check_image_rect(Scene& scene, corpus::Sequence& sequence) {
+    kernels::PreparedClip prepared;
+    std::vector<std::uint8_t> pixels;
+    for (std::size_t index = 0U; index < cases_per_kernel / 2U; ++index) {
+        fill_background(scene, sequence);
+        const Placement placement = random_placement(sequence, index);
+        const std::int32_t width = 2 + static_cast<std::int32_t>(sequence.pick(24U));
+        const std::int32_t height = 2 + static_cast<std::int32_t>(sequence.pick(20U));
+        const std::size_t row_bytes = static_cast<std::size_t>(width) * 4U;
+        pixels.assign(row_bytes * static_cast<std::size_t>(height), 0U);
+        const bool opaque = sequence.pick(3U) == 0U;
+        for (std::size_t offset = 0U; offset + 3U < pixels.size(); offset += 4U) {
+            const std::uint32_t random = sequence.next();
+            const std::uint8_t alpha = static_cast<std::uint8_t>(opaque ? 255U : (random >> 24U));
+            const std::uint32_t limit = static_cast<std::uint32_t>(alpha) + 1U;
+            pixels[offset + 0U] = static_cast<std::uint8_t>((random & 0xFFU) % limit);
+            pixels[offset + 1U] = static_cast<std::uint8_t>(((random >> 8U) & 0xFFU) % limit);
+            pixels[offset + 2U] = static_cast<std::uint8_t>(((random >> 16U) & 0xFFU) % limit);
+            pixels[offset + 3U] = alpha;
+        }
+        const SkImageInfo info = SkImageInfo::Make(width, height, kBGRA_8888_SkColorType, kPremul_SkAlphaType,
+                                                   SkColorSpace::MakeSRGB());
+        const sk_sp<SkImage> image = SkImages::RasterFromPixmapCopy(SkPixmap(info, pixels.data(), row_bytes));
+        if (!image) return false;
+        const bool region = sequence.pick(2U) == 0U;
+        const bool nearest = region && sequence.pick(2U) == 0U;
+        const SkSamplingOptions sampling(nearest ? SkFilterMode::kNearest : SkFilterMode::kLinear);
+        SkRect src = SkRect::MakeIWH(width, height);
+        if (region) {
+            const float left = static_cast<float>(sequence.pick(static_cast<std::size_t>(width - 1)));
+            const float top = static_cast<float>(sequence.pick(static_cast<std::size_t>(height - 1)));
+            src = SkRect::MakeLTRB(left + (sequence.pick(2U) == 0U ? 0.0F : 0.5F), top,
+                                   uniform(sequence, left + 1.0F, static_cast<float>(width)),
+                                   uniform(sequence, top + 1.0F, static_cast<float>(height)));
+        }
+        SkRect dst = random_rect(sequence, placement);
+        if (sequence.pick(3U) == 0U) {
+            // One image pixel per device pixel at a whole-pixel origin.
+            const float s = placement.scale;
+            const float tx = placement.origin_x * s;
+            const float ty = placement.origin_y * s;
+            const float left = (std::round(dst.left() * s + tx) - tx) / s;
+            const float top = (std::round(dst.top() * s + ty) - ty) / s;
+            dst = SkRect::MakeXYWH(left, top, src.width() / s, src.height() / s);
+        }
+        const float alpha = sequence.pick(2U) == 0U ? 1.0F : uniform(sequence, 0.05F, 1.0F);
+        const bool antialias = !region;
+        SkPaint paint;
+        paint.setAlphaf(alpha);
+        paint.setAntiAlias(antialias);
+        Sides sides = make_sides(scene);
+        SkCanvas& canvas = *(*sides.surface).getCanvas();
+        place_canvas(canvas, placement);
+        if (region) {
+            canvas.drawImageRect(image.get(), src, dst, sampling, &paint, SkCanvas::kStrict_SrcRectConstraint);
+        } else {
+            canvas.drawImageRect(image.get(), dst, sampling, &paint);
+        }
+        kernels::PreparedImage prepared_image;
+        const bool made = prepared_image.prepare(*image, src, dst, sampling, alpha, antialias, region);
+        const kernels::KernelClip clip = placement_clip(placement, sides.target, prepared);
+        if (made) kernels::image_rect(sides.target, placement_map(placement), clip, prepared_image);
+        char parameters[200];
+        std::snprintf(parameters, sizeof(parameters),
+                      "image %dx%d src (%g, %g, %g, %g) dst (%g, %g, %g, %g) region %d nearest %d alpha %g", width,
+                      height, static_cast<double>(src.left()), static_cast<double>(src.top()),
+                      static_cast<double>(src.right()), static_cast<double>(src.bottom()),
+                      static_cast<double>(dst.left()), static_cast<double>(dst.top()),
+                      static_cast<double>(dst.right()), static_cast<double>(dst.bottom()), region ? 1 : 0,
+                      nearest ? 1 : 0, static_cast<double>(alpha));
+        if (!same_pixels(scene, "image_rect", index, placement, parameters)) return false;
+    }
+    return true;
+}
+
 }  // namespace
 
 int main() {
@@ -619,7 +906,10 @@ int main() {
     const bool passed = check_fill_rect(scene, sequence) && check_fill_rrect(scene, sequence) &&
                         check_fill_drrect(scene, sequence) && check_fill_path(scene, sequence) &&
                         check_strokes(scene, sequence) && check_stroke_path(scene, sequence) &&
-                        check_shaded(scene, sequence) && check_clear(scene, sequence);
+                        check_shaded(scene, sequence) && check_clear(scene, sequence) &&
+                        check_fill_rect_opaque(scene, sequence) && check_blur_rrect(scene, sequence) &&
+                        check_blur_path(scene, sequence) && check_mask_blit(scene, sequence) &&
+                        check_image_rect(scene, sequence);
     if (!passed) return 1;
     std::puts("draw kernels: every case matches the canvas byte for byte");
     return 0;

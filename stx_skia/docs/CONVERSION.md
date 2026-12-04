@@ -2176,13 +2176,34 @@ the same blitters beneath. There is no canvas, save stack or device.
 - **Kernels:** `fill_rect` (antialiased or hard), `fill_rrect`, `fill_drrect`, `stroke_rect`,
   `stroke_rrect`, `draw_line`, `fill_path`, `stroke_path` (a `PreparedStroke` holds the paint and
   its dash effect), `fill_rect_shaded` (a `PreparedShader` holds the shader in its two paints),
-  `clear_transparent`.
+  `clear_transparent`; `fill_rect_opaque` (an opaque hard-edged rectangle already clipped to a
+  rectangle: the colour premultiplied by `SkPreMultiplyColor` and stored with
+  `SkOpts::rect_memset32`, exactly what `SkARGB32_Blitter::blitRect` does for the legacy blitter
+  `SkBlitter::Choose` takes there: no dither, no colour-space step for sRGB to sRGB; with
+  `hard_fill_pixels`, `skcpu::Draw::drawRect`'s mapping and `SkScan::FillRect`'s rounding);
+  `blur_rrect` and `blur_path` (a `PreparedBlur` holds the blur paint and, where the draw core
+  would take one, the nine-patch it would take from the mask cache, made or found in the prepare
+  step; the kernel draws it with `SkMaskFilterDrawNine`); `mask_blit` (an A8 mask in one colour,
+  the pixels of a shader mask filter drawn over the mask's rectangle); `image_rect` (a
+  `PreparedImage` holds what `SkBitmapDevice::drawImageRect` decides before the matrix is read:
+  the pixels, the cleaned paint and sampling, the source-to-destination matrix, the route and its
+  image shader; the kernel then follows `skcpu::Draw::drawBitmap`, sprite blitter included).
+- **Imported files changed:** `src/core/SkMaskFilterBase.h/.cpp`: the static `draw_nine` is
+  now `SkMaskFilterDrawNine`, declared in the header (its body and both callers unchanged), and
+  `stx_skia::kernels::NinePatchAccess` is a friend, so the kernels can call
+  `filterRectsToNine`/`filterRRectToNine` at prepare time and draw the result later. The reference
+  profile keeps the pinned originals.
 - **Evidence:** `tests/draw_kernels.cpp` (`stx_skia_draw_kernel_contract`, candidate only)
   draws each case through a raster canvas set up with the calls GUI.Forms' adapter makes and
   through the kernel, over device scales 1, 1.5, 2 and 3, subpixel origins, sizes from under a
   pixel to past the surface, radii, colours with alpha and four clips (the whole surface, a
   rectangle that cuts, a rectangle then an antialiased rounded rectangle, a two-rectangle region
-  then a rectangle), and requires every byte, row padding included, to match.
+  then a rectangle), and requires every byte, row padding included, to match. `fill_rect_opaque`
+  is compared with the canvas's hard-edged fill of opaque colours; blurs with local and
+  device-space rounded rectangles, rectangles and ovals, and with the inset shadow's even-odd
+  complement under a rounded clip; `mask_blit` with the shader mask filter draw; `image_rect`
+  with whole-image and strict source-rectangle draws, nearest and linear, at alphas, including
+  one-to-one whole-pixel placements that take the sprite blitter.
 
 Global and shared state on each kernel's path, read from the code (threads may run kernels at
 once on disjoint clip rectangles of one target):
@@ -2194,9 +2215,12 @@ once on disjoint clip rectangles of one target):
 | `fill_path`, `stroke_path` | `SkPathPriv::Raw(path, kYes)` resolves and stores the caller's path's convexity in its `SkPathData` (a relaxed atomic, the same value from every thread); a non-identity map makes a transformed `SkPathData` per draw, which takes a new id from a process-wide atomic counter (`next_pathdata_unique_id`). | Nothing for correctness. To make nothing while drawing: prepare the device-space path once per map. |
 | `stroke_path`, strokes | The stroke outline (`skpathutils::FillPathWithPaint`) and dashes are built per draw in an `SkPathBuilder` (heap). | Prepare the stroked device path once per map and clip bounds. |
 | `fill_drrect` | `SkDevice::drawDRRect`'s even-odd path is built per draw (heap). | Prepare the path per placement. |
+| `fill_rect_opaque` | Reads `gSkForceRasterPipelineBlitter` (set only by stx_skia's own tests; the kernel then draws nothing, and the caller must use `fill_rect`). Otherwise the `SkOpts` row store only. | Nothing. |
+| `blur_rrect`, `blur_path` (nine-patch route) | The prepared mask belongs to the process-wide mask cache (`SkResourceCache`, behind its mutex): the prepare step looks it up or adds it and holds a reference; the kernel only reads the pixels it holds and builds the blitter in its stack arena. | Nothing for the kernel. Prepare touches the cache's mutex; keep prepares on one thread or out of parallel phases. |
+| `blur_rrect`, `blur_path` (full-mask route: ovals, rounded rectangles too small to stretch, rounded holes) | The draw core's own call: `DrawToMask` allocates the path's mask within the clip bounds and `filterMask` blurs it on every draw (heap); no cache lookup on this route (prepare saw the nine-patch refused before its lookup). | Prepare the blurred mask per placement (as GUI.Forms' retained shadow memo does) and draw it with `mask_blit`. |
+| `mask_blit` | Stack arena only. | Nothing. |
+| `image_rect` | The prepared image shader and bitmap are shared (reference counts, atomic). The shader route evaluates the image shader through the raster pipeline in the stack arena; mipmaps are read, never built. | Nothing. |
 | `PreparedClip` (prepare) | Antialiased clips allocate their runs; reference counted (atomic) when assigned. Kernels only read them. | Nothing. |
-
-The table grows with the kernels below.
 
 ## Still required
 

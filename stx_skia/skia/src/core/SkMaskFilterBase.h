@@ -37,6 +37,10 @@ namespace skcpu {
 class Draw;
 }
 
+namespace stx_skia::kernels {
+class NinePatchAccess;
+}
+
 class SkMaskFilterBase : public SkMaskFilter {
 public:
     /** Returns the format of the resulting mask that this subclass will return
@@ -161,6 +165,10 @@ protected:
 
 private:
     friend class skcpu::Draw;
+    // The drawing kernels (include/stx_skia/draw_kernels.hpp) prepare a
+    // nine-patch with filterRectsToNine or filterRRectToNine and draw it with
+    // SkMaskFilterDrawNine, as filterRects and filterRRect do in one call.
+    friend class stx_skia::kernels::NinePatchAccess;
 
     /** Helper method that, given a raw path in device space, will rasterize it into a
      kA8_Format mask and then call filterMask(). If this returns true, the specified blitter
@@ -189,6 +197,13 @@ private:
                      SkBlitter* blitter,
                      SkResourceCache* cache) const;
 };
+
+// Draws a nine-patch mask stretched over outerR (its centre row and column
+// repeated) through `blitter` under `clip`, filling the middle when
+// fillCenter is true: what filterRects and filterRRect draw once their
+// nine-patch is made.
+void SkMaskFilterDrawNine(const SkMask& mask, const SkIRect& outerR, const SkIPoint& center, bool fillCenter,
+                          const SkRasterClip& clip, SkBlitter* blitter);
 
 inline SkMaskFilterBase* as_MFB(SkMaskFilter* mf) {
     SkMaskFilterBase* filter = static_cast<SkMaskFilterBase*>(mf);

@@ -375,5 +375,7 @@ original project additions (GUI.Forms structure refactor K-3, 2026-12-03). The k
 retained Skia draw core and repeat, in this library's own code, the steps `SkCanvas` and
 `SkBitmapDevice` take around it (quick reject, raster clip operations, the untiled draw); those
 steps are described from the imported `SkCanvas.cpp`, `SkBitmapDevice.cpp`, `SkDevice.cpp` and
-`SkRasterClipStack.h`, whose files are unchanged by this addition. docs/CONVERSION.md "Drawing
+`SkRasterClipStack.h`, which are unchanged. `SkMaskFilterBase.h/.cpp` change only to let the
+kernels reach the nine-patch steps (the static `draw_nine` named `SkMaskFilterDrawNine` and
+declared, and a friend declaration); the reference build keeps the pinned originals. docs/CONVERSION.md "Drawing
 kernels" records the kernels, their evidence and the shared state on their paths.
