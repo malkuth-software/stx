@@ -2292,9 +2292,16 @@ New stx_skia code, not converted Skia code (drawing plan, sub-plans 3 and 6).
   from a 256-entry `PreparedRamp`; a prepared shader's pixels; coverage applied to pixels; SVG's
   three-box blur; glyph masks combined. Each writes into caller scratch reserved once and refuses
   with `scratch_too_small` rather than allocating.
+- **Gradient fill:** `include/stx_skia/gradient_kernels.hpp` in `stx_skia_blit`: linear, radial,
+  focal and conic fields under the caller's map (an elliptical radial is a radial under a map
+  that scales its axes apart), padded, repeated or reflected, from a ramp the caller samples in
+  linear light, weighted by coverage and blended with the blitters' arithmetic in one pass.
 - **Imported files changed:** none.
 - **Evidence:** `tests/blit_kernels.cpp` (`stx_skia_blit_kernel_contract`) against the
   compositor's per-pixel arithmetic, byte for byte; `tests/generator_kernels.cpp`
   (`stx_skia_generator_kernel_contract`, candidate only) against the raster canvas (shapes within
   1, gradients within 3), per-pixel references (ramp entries, blur, glyph combine, coverage
   product) exactly, and every generator on two threads with separate scratch.
+- **Evidence, gradient fill:** `tests/gradient_kernels.cpp` (`stx_skia_gradient_kernel_contract`)
+  against a per-pixel reference exactly; GUI.Forms' kernel lab (`gradient_proof`) against the old
+  painter's pixels within 4.

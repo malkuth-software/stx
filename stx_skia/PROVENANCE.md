@@ -392,3 +392,8 @@ of arguments with no state. The test's reference is a copy of the compositor's p
 2026-12-03); the shape generators call the retained `SkScan` converters into their own
 `SkBlitter` subclass. The glyph combine follows GUI.Forms' glyph-run rasterizer. No imported
 Skia file changes for either.
+
+`include/stx_skia/gradient_kernels.hpp`, `src/gradient_kernels.cpp` and `tests/gradient_kernels.cpp`
+(kernel lab, 2026-12-04) are original: GUI.Forms' gradient fill (linear, radial, elliptical by the
+caller's map, focal, conic) from a ramp interpolated in linear light, in `stx_skia_blit`; the conic
+uses the polynomial of Skia's `xy_to_unit_angle`, restated.

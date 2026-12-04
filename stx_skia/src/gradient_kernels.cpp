@@ -1,0 +1,354 @@
+// Gradient fills (include/stx_skia/gradient_kernels.hpp): shade, cover and
+// blend in one pass over each row.
+//
+// A row is made in chunks of chunk_pixels: the chunk's colours are shaded
+// into a buffer on the stack by a function chosen once per gradient for its
+// shape and spread (shade_chunk<Shape, Spread>), so the shading loop tests
+// nothing per pixel but the stop it falls in; then the chunk is blended by
+// one of two loops chosen once per row: wholly covered (no coverage plane, a
+// clip of whole pixels) or weighted (per-pixel coverage and clip).
+
+#include "stx_skia/gradient_kernels.hpp"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstddef>
+#include <cstdint>
+#include <cstring>
+#include <span>
+
+namespace stx_skia::gradient {
+
+namespace {
+
+// Pixels shaded at a time: the chunk's colours stay in the first-level cache
+// beside the target row they are blended into.
+constexpr std::int64_t chunk_pixels = 256;
+// The weight of a wholly covered pixel: coverage 255 times clip 256.
+constexpr std::uint32_t full_weight = 65280U;
+
+// The ramp as the shading loop reads it: `steps_per_unit[span]` is
+// ramp_steps over the span's width (0 for a span of none), made once per row
+// so the loop multiplies rather than divides.
+struct RampView final {
+    const float* offsets{};
+    std::size_t count{};
+    const std::uint32_t* samples{};
+    std::size_t last_sample{};
+    const double* steps_per_unit{};
+};
+
+// Two premultiplied words mixed `weight` / 256 of the way from `first` to
+// `second`, each channel rounded: (low * (256 - weight) + high * weight +
+// 128) >> 8, two channels at a time in 16-bit lanes (the sum stays below
+// 65536, so no lane carries into the next).
+[[nodiscard]] inline std::uint32_t mix_words(const std::uint32_t first, const std::uint32_t second,
+                                             const std::uint32_t weight) noexcept {
+    constexpr std::uint32_t lanes = 0x00FF00FFU;
+    const std::uint32_t keep = 256U - weight;
+    const std::uint32_t even = (((first & lanes) * keep + (second & lanes) * weight + 0x00800080U) >> 8U) & lanes;
+    const std::uint32_t odd =
+        ((((first >> 8U) & lanes) * keep + ((second >> 8U) & lanes) * weight + 0x00800080U) >> 8U) & lanes;
+    return even | (odd << 8U);
+}
+
+// The ramp's colour at t (already spread): the first sample at or below the
+// first offset (NaN included), the last at or above the last offset, and
+// between them the span holding t, its two nearest samples mixed.
+[[nodiscard]] inline std::uint32_t ramp_colour(const RampView& ramp, const double t) noexcept {
+    if (ramp.count == 1U || !(t > static_cast<double>(ramp.offsets[0]))) return ramp.samples[0];
+    if (t >= static_cast<double>(ramp.offsets[ramp.count - 1U])) return ramp.samples[ramp.last_sample];
+    // offsets[span] <= t < offsets[span + 1]: the span has width.
+    std::size_t span = 0U;
+    while (t >= static_cast<double>(ramp.offsets[span + 1U])) ++span;
+    const double along = (t - static_cast<double>(ramp.offsets[span])) * ramp.steps_per_unit[span];
+    std::uint32_t step = static_cast<std::uint32_t>(along);
+    if (step >= ramp_steps) step = ramp_steps - 1U;
+    const double rest = along - static_cast<double>(step);
+    const std::uint32_t weight = std::min(256U, static_cast<std::uint32_t>(rest * 256.0 + 0.5));
+    const std::size_t at = span * (static_cast<std::size_t>(ramp_steps) + 1U) + step;
+    const std::uint32_t first = ramp.samples[at];
+    const std::uint32_t second = ramp.samples[at + 1U];
+    if (first == second) return first;
+    return mix_words(first, second, weight);
+}
+
+template <Shape shape>
+[[nodiscard]] inline double position_of(const Field& field, const double u, const double v) noexcept {
+    if constexpr (shape == Shape::linear) {
+        static_cast<void>(field);
+        static_cast<void>(v);
+        return u;
+    } else if constexpr (shape == Shape::radial) {
+        static_cast<void>(field);
+        return std::sqrt(u * u + v * v);
+    } else if constexpr (shape == Shape::conic) {
+        static_cast<void>(field);
+        // The turn from +u towards +v in [0, 1), by the polynomial Skia's
+        // sweep gradient evaluates (SkRasterPipeline's xy_to_unit_angle,
+        // within 3e-5 of a turn): an eighth of the turn from the slope, then
+        // folded into its octant.
+        const float x = static_cast<float>(std::abs(u));
+        const float y = static_cast<float>(std::abs(v));
+        const float largest = std::max(x, y);
+        if (!(largest > 0.0F)) return 0.0;
+        const float slope = std::min(x, y) / largest;
+        const float square = slope * slope;
+        float turn = slope * (0.15912117063999176025390625F +
+                              square * (-5.185396969318389892578125e-2F +
+                                        square * (2.476101927459239959716796875e-2F +
+                                                  square * (-7.0547382347285747528076171875e-3F))));
+        if (x < y) turn = 0.25F - turn;
+        if (u < 0.0) turn = 0.5F - turn;
+        if (v < 0.0) turn = 1.0F - turn;
+        return turn >= 1.0F ? 0.0 : static_cast<double>(turn);
+    } else {
+        // |d + t F| = t with d = (u, v) - F: t^2 (1 - F^2) - 2 t (d . F) - d^2 = 0,
+        // the larger root (1 - F^2 > 0, so it is the one >= 0).
+        const double du = u - field.focus_u;
+        const double dv = v - field.focus_v;
+        const double along = du * field.focus_u + dv * field.focus_v;
+        const double focus_squared = field.focus_u * field.focus_u + field.focus_v * field.focus_v;
+        const double room = 1.0 - focus_squared;
+        const double squared = du * du + dv * dv;
+        const double discriminant = along * along + room * squared;
+        return (along + std::sqrt(discriminant)) / room;
+    }
+}
+
+template <Spread spread>
+[[nodiscard]] inline double spread_of(const double t) noexcept {
+    if constexpr (spread == Spread::pad) {
+        return t;
+    } else if constexpr (spread == Spread::repeat) {
+        return t - std::floor(t);
+    } else {
+        const double folded = t - 2.0 * std::floor(t * 0.5);
+        return folded > 1.0 ? 2.0 - folded : folded;
+    }
+}
+
+// The colours of `count` pixels from (x, y) along a row.
+using ShadeChunk = void (*)(const Field& field, const RampView& ramp, std::int64_t x, std::int64_t y,
+                            std::int64_t count, std::uint32_t* colours);
+
+template <Shape shape, Spread spread>
+void shade_chunk(const Field& field, const RampView& ramp, const std::int64_t x, const std::int64_t y,
+                 const std::int64_t count, std::uint32_t* const colours) {
+    const double centre_y = static_cast<double>(y) + 0.5;
+    const double u_row = field.uy * centre_y + field.u0;
+    const double v_row = field.vy * centre_y + field.v0;
+    for (std::int64_t index = 0; index < count; ++index) {
+        const double centre_x = static_cast<double>(x + index) + 0.5;
+        const double u = field.ux * centre_x + u_row;
+        const double v = field.vx * centre_x + v_row;
+        const double t = spread_of<spread>(position_of<shape>(field, u, v));
+        colours[index] = ramp_colour(ramp, t);
+    }
+}
+
+template <Shape shape>
+[[nodiscard]] ShadeChunk shade_for_spread(const Spread spread) noexcept {
+    switch (spread) {
+    case Spread::pad: return &shade_chunk<shape, Spread::pad>;
+    case Spread::repeat: return &shade_chunk<shape, Spread::repeat>;
+    case Spread::reflect: return &shade_chunk<shape, Spread::reflect>;
+    }
+    return &shade_chunk<shape, Spread::pad>;
+}
+
+[[nodiscard]] ShadeChunk shade_for(const Field& field) noexcept {
+    switch (field.shape) {
+    case Shape::linear: return shade_for_spread<Shape::linear>(field.spread);
+    case Shape::radial: return shade_for_spread<Shape::radial>(field.spread);
+    case Shape::focal: return shade_for_spread<Shape::focal>(field.spread);
+    case Shape::conic: return shade_for_spread<Shape::conic>(field.spread);
+    }
+    return shade_for_spread<Shape::linear>(field.spread);
+}
+
+// One target pixel with colour `colour` blended at `weight` (0..65280).
+inline void blend_pixel(std::uint8_t* const pixel, const std::uint32_t colour, const std::uint32_t weight,
+                        const bool opaque_target) noexcept {
+    std::uint32_t source = colour;
+    if (weight != full_weight) {
+        source = 0U;
+        for (std::uint32_t shift = 0U; shift < 32U; shift += 8U) {
+            const std::uint32_t channel = (colour >> shift) & 0xFFU;
+            source |= ((channel * weight + 32640U) / 65280U) << shift;
+        }
+    }
+    const std::uint32_t alpha = source >> 24U;
+    if (alpha == 255U) {
+        std::memcpy(pixel, &source, 4U);
+        return;
+    }
+    if (source == 0U) return;
+    const std::uint32_t keep = 255U - alpha;
+    std::array<std::uint8_t, 4> out{};
+    for (std::uint32_t channel = 0U; channel < 4U; ++channel) {
+        const std::uint32_t own = (source >> (channel * 8U)) & 0xFFU;
+        out[channel] = static_cast<std::uint8_t>(own + blit::rounded_quotient_by_255(pixel[channel] * keep));
+    }
+    if (opaque_target) out[3] = 255U;
+    std::memcpy(pixel, out.data(), 4U);
+}
+
+// A run of wholly covered pixels: opaque colours stored, the rest blended.
+inline void blend_covered(std::uint8_t* pixels, const std::uint32_t* const colours, const std::int64_t count,
+                          const bool opaque_target) noexcept {
+    for (std::int64_t index = 0; index < count; ++index, pixels += 4) {
+        const std::uint32_t colour = colours[index];
+        if ((colour >> 24U) == 255U) {
+            std::memcpy(pixels, &colour, 4U);
+        } else {
+            blend_pixel(pixels, colour, full_weight, opaque_target);
+        }
+    }
+}
+
+[[nodiscard]] bool finite_field(const Field& field) noexcept {
+    const std::array<double, 8> numbers{field.ux, field.uy, field.u0, field.vx,
+                                        field.vy, field.v0, field.focus_u, field.focus_v};
+    for (const double number : numbers) {
+        if (!std::isfinite(number)) return false;
+    }
+    if (field.shape == Shape::focal &&
+        !(field.focus_u * field.focus_u + field.focus_v * field.focus_v < 1.0)) {
+        return false;
+    }
+    return true;
+}
+
+[[nodiscard]] bool valid_ramp(const Ramp& ramp) noexcept {
+    const std::size_t count = ramp.offsets.size();
+    if (count == 0U || count > maximum_stops || ramp.samples.size() != ramp_sample_count(count)) return false;
+    float previous = 0.0F;
+    for (const float offset : ramp.offsets) {
+        if (!std::isfinite(offset) || offset < previous || offset > 1.0F) return false;
+        previous = offset;
+    }
+    return true;
+}
+
+[[nodiscard]] bool valid_coverage(const blit::CoverageSource& coverage) noexcept {
+    if (coverage.pixels.empty()) return true;
+    if (coverage.width == 0U || coverage.height == 0U || coverage.width > blit::maximum_extent ||
+        coverage.height > blit::maximum_extent || coverage.row_bytes < coverage.width) {
+        return false;
+    }
+    const std::size_t needed = (static_cast<std::size_t>(coverage.height) - 1U) * coverage.row_bytes + coverage.width;
+    return coverage.pixels.size() >= needed;
+}
+
+[[nodiscard]] bool valid_row(const blit::BlitTarget& target, const GradientRow& row) noexcept {
+    const blit::PixelRect& area = row.area;
+    if (area.right < area.left || area.bottom < area.top) return false;
+    if (area.left < 0 || area.top < 0 || area.right > static_cast<std::int64_t>(target.width) ||
+        area.bottom > static_cast<std::int64_t>(target.height)) {
+        return false;
+    }
+    return finite_field(row.field) && valid_ramp(row.ramp) && valid_coverage(row.coverage);
+}
+
+[[nodiscard]] bool valid_clip(const blit::BlitClip& clip) noexcept {
+    if (!clip.mask) return true;
+    const blit::CoverageClipView& mask = *clip.mask;
+    return mask.coverage.size() >= static_cast<std::size_t>(mask.width) * mask.height;
+}
+
+// Whether every pixel the clip reaches it reaches whole: a rectangle on whole
+// pixels with no rounded clip or mask.
+[[nodiscard]] bool whole_pixel_clip(const blit::BlitClip& clip) noexcept {
+    const blit::FixedRect& rect = clip.rect;
+    return !clip.rounded && !clip.mask && rect.left % blit::fixed_unit == 0 && rect.top % blit::fixed_unit == 0 &&
+           rect.right % blit::fixed_unit == 0 && rect.bottom % blit::fixed_unit == 0;
+}
+
+// The coverage byte of the row's plane at (x, y): 0 outside it.
+[[nodiscard]] inline std::uint32_t coverage_at(const blit::CoverageSource& coverage, const std::int64_t x,
+                                               const std::int64_t y) noexcept {
+    const std::int64_t column = x - coverage.left;
+    const std::int64_t line = y - coverage.top;
+    if (column < 0 || line < 0 || column >= static_cast<std::int64_t>(coverage.width) ||
+        line >= static_cast<std::int64_t>(coverage.height)) {
+        return 0U;
+    }
+    return coverage.pixels[static_cast<std::size_t>(line) * coverage.row_bytes + static_cast<std::size_t>(column)];
+}
+
+void draw_row(const blit::BlitTarget& target, const blit::BlitClip& clip, const GradientRow& row) {
+    blit::PixelRect area = row.area;
+    const bool whole_clip = whole_pixel_clip(clip);
+    if (whole_clip) {
+        area.left = std::max(area.left, clip.rect.left / blit::fixed_unit);
+        area.top = std::max(area.top, clip.rect.top / blit::fixed_unit);
+        area.right = std::min(area.right, clip.rect.right / blit::fixed_unit);
+        area.bottom = std::min(area.bottom, clip.rect.bottom / blit::fixed_unit);
+    }
+    const bool covered = row.coverage.pixels.empty();
+    if (covered) {
+        // The coverage's bounds limit nothing; a plane limits the area to it.
+    } else {
+        area.left = std::max(area.left, row.coverage.left);
+        area.top = std::max(area.top, row.coverage.top);
+        area.right = std::min(area.right, row.coverage.left + static_cast<std::int64_t>(row.coverage.width));
+        area.bottom = std::min(area.bottom, row.coverage.top + static_cast<std::int64_t>(row.coverage.height));
+    }
+    if (area.right <= area.left || area.bottom <= area.top) return;
+    std::array<double, maximum_stops> steps_per_unit{};
+    for (std::size_t span = 0U; span + 1U < row.ramp.offsets.size(); ++span) {
+        const double width = static_cast<double>(row.ramp.offsets[span + 1U]) - static_cast<double>(row.ramp.offsets[span]);
+        steps_per_unit[span] = width > 0.0 ? static_cast<double>(ramp_steps) / width : 0.0;
+    }
+    const RampView ramp{row.ramp.offsets.data(), row.ramp.offsets.size(), row.ramp.samples.data(),
+                        row.ramp.samples.size() - 1U, steps_per_unit.data()};
+    const ShadeChunk shade = shade_for(row.field);
+    std::array<std::uint32_t, chunk_pixels> colours{};
+    for (std::int64_t y = area.top; y < area.bottom; ++y) {
+        std::uint8_t* const line = target.pixels + static_cast<std::size_t>(y) * target.row_bytes;
+        for (std::int64_t x = area.left; x < area.right; x += chunk_pixels) {
+            const std::int64_t count = std::min(chunk_pixels, area.right - x);
+            shade(row.field, ramp, x, y, count, colours.data());
+            std::uint8_t* const pixels = line + static_cast<std::size_t>(x) * 4U;
+            if (covered && whole_clip) {
+                blend_covered(pixels, colours.data(), count, target.opaque);
+                continue;
+            }
+            for (std::int64_t index = 0; index < count; ++index) {
+                const std::int64_t column = x + index;
+                const std::uint32_t coverage = covered ? 255U : coverage_at(row.coverage, column, y);
+                const std::uint32_t clipped = whole_clip ? 256U : blit::clip_coverage(clip, column, y);
+                const std::uint32_t weight = coverage * clipped;
+                if (weight == 0U) continue;
+                blend_pixel(pixels + static_cast<std::size_t>(index) * 4U, colours[static_cast<std::size_t>(index)],
+                            weight, target.opaque);
+            }
+        }
+    }
+}
+
+} // namespace
+
+double field_position(const Field& field, const double u, const double v) noexcept {
+    switch (field.shape) {
+    case Shape::linear: return position_of<Shape::linear>(field, u, v);
+    case Shape::radial: return position_of<Shape::radial>(field, u, v);
+    case Shape::focal: return position_of<Shape::focal>(field, u, v);
+    case Shape::conic: return position_of<Shape::conic>(field, u, v);
+    }
+    return 0.0;
+}
+
+blit::BlitStatus fill_gradient(const blit::BlitTarget& target, const blit::BlitClip& clip,
+                               const std::span<const GradientRow> rows) noexcept {
+    if (!blit::valid_target(target) || !valid_clip(clip)) return blit::BlitStatus::invalid_geometry;
+    for (const GradientRow& row : rows) {
+        if (!valid_row(target, row)) return blit::BlitStatus::invalid_geometry;
+    }
+    for (const GradientRow& row : rows) draw_row(target, clip, row);
+    return blit::BlitStatus::success;
+}
+
+}  // namespace stx_skia::gradient
