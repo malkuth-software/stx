@@ -88,6 +88,25 @@ if(STX_SKIA_SANITIZE)
         -fno-sanitize=vptr -fno-omit-frame-pointer)
     target_link_options(stx_skia_swizzle PUBLIC -fsanitize=address,undefined)
 endif()
+# The blitters (include/stx_skia/blit_kernels.hpp): integer kernels over plain pixel and
+# coverage rows that link no Skia code either, so a host drawing without Skia (GUI.Forms'
+# shared composite) links them beside the swizzle kernel.
+add_library(stx_skia_blit STATIC ${stx_library_root}/src/blit_kernels.cpp)
+add_library(stx_skia::blit ALIAS stx_skia_blit)
+set_target_properties(stx_skia_blit PROPERTIES EXPORT_NAME blit
+    POSITION_INDEPENDENT_CODE ON)
+target_compile_features(stx_skia_blit PUBLIC cxx_std_20)
+target_include_directories(stx_skia_blit PUBLIC
+    $<BUILD_INTERFACE:${stx_library_root}/include>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(stx_skia_blit PRIVATE -fno-rtti -ffp-contract=off)
+endif()
+if(STX_SKIA_SANITIZE)
+    target_compile_options(stx_skia_blit PUBLIC -fsanitize=address,undefined
+        -fno-sanitize=vptr -fno-omit-frame-pointer)
+    target_link_options(stx_skia_blit PUBLIC -fsanitize=address,undefined)
+endif()
 # The package config and version file, installed with whichever targets the export holds.
 function(stx_skia_install_package)
     install(FILES LICENSE LICENSE-Skia DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/stx_skia)
@@ -105,7 +124,8 @@ endfunction()
 # directory and the package config (stx_skia::swizzle alone).
 if(STX_SKIA_SWIZZLE_ONLY)
     if(STX_SKIA_INSTALL)
-        install(TARGETS stx_skia_swizzle EXPORT stx_skiaTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(TARGETS stx_skia_swizzle stx_skia_blit EXPORT stx_skiaTargets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
         install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
         stx_skia_install_package()
     endif()
@@ -118,7 +138,7 @@ if(NOT STX_SKIA_BASELINE)
     target_sources(stx_skia PRIVATE src/simd.cpp src/draw_kernels.cpp)
 endif()
 add_library(stx_skia::stx_skia ALIAS stx_skia)
-target_link_libraries(stx_skia PUBLIC stx_skia_swizzle)
+target_link_libraries(stx_skia PUBLIC stx_skia_swizzle stx_skia_blit)
 target_compile_features(stx_skia PUBLIC cxx_std_20)
 if(STX_SKIA_BASELINE)
     target_include_directories(stx_skia BEFORE PUBLIC
@@ -673,6 +693,14 @@ if(STX_SKIA_TESTS)
         endif()
         add_test(NAME stx_skia_draw_kernel_contract COMMAND stx_skia_draw_kernel_tests)
         set_tests_properties(stx_skia_draw_kernel_contract PROPERTIES TIMEOUT 60)
+        # The blitters against GUI.Forms' compositor's per-pixel arithmetic, byte for byte; no Skia.
+        add_executable(stx_skia_blit_kernel_tests tests/blit_kernels.cpp)
+        target_link_libraries(stx_skia_blit_kernel_tests PRIVATE stx_skia_blit)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(stx_skia_blit_kernel_tests PRIVATE -fno-rtti -ffp-contract=off)
+        endif()
+        add_test(NAME stx_skia_blit_kernel_contract COMMAND stx_skia_blit_kernel_tests)
+        set_tests_properties(stx_skia_blit_kernel_contract PROPERTIES TIMEOUT 60)
         add_executable(stx_skia_canvas_restore_tests tests/canvas_restore.cpp)
         target_link_libraries(stx_skia_canvas_restore_tests PRIVATE stx_skia)
         add_test(NAME stx_skia_canvas_restore_contract COMMAND stx_skia_canvas_restore_tests)
@@ -942,7 +970,7 @@ endif()
 if(NOT STX_SKIA_INSTALL)
     return()
 endif()
-install(TARGETS stx_skia stx_skia_swizzle EXPORT stx_skiaTargets
+install(TARGETS stx_skia stx_skia_swizzle stx_skia_blit EXPORT stx_skiaTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY skia/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/stx_skia/skia/include
