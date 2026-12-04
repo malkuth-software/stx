@@ -367,3 +367,13 @@ packed writers, stream copying, the other SkStreamPriv helpers and SkMD5 had no 
 or GUI.Forms; only our own tests used them. baseline/skia holds the intake SkStream.h, SkStream.cpp
 and SkStreamPriv.h (taken from 490c9bd4, before the candidate's later stream fixes) and SkMD5,
 moved unchanged; the reference build compiles them. The kept parts are carried over verbatim.
+
+## Drawing kernels
+
+`include/stx_skia/draw_kernels.hpp`, `src/draw_kernels.cpp` and `tests/draw_kernels.cpp` are
+original project additions (GUI.Forms structure refactor K-3, 2026-12-03). The kernels call the
+retained Skia draw core and repeat, in this library's own code, the steps `SkCanvas` and
+`SkBitmapDevice` take around it (quick reject, raster clip operations, the untiled draw); those
+steps are described from the imported `SkCanvas.cpp`, `SkBitmapDevice.cpp`, `SkDevice.cpp` and
+`SkRasterClipStack.h`, whose files are unchanged by this addition. docs/CONVERSION.md "Drawing
+kernels" records the kernels, their evidence and the shared state on their paths.

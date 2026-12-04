@@ -2155,6 +2155,49 @@ non-inverse anti-aliased fill no longer changes its coverage inside the clip.
   (SkScan_AntiPath's rect path) and image and gradient rectangles keep Skia's seams of 1-7
   levels at band edges; they are separate scan converters.
 
+## Drawing kernels
+
+New stx_skia code, not converted Skia code: `include/stx_skia/draw_kernels.hpp` and
+`src/draw_kernels.cpp`, the canvas's draws entered below the canvas for GUI.Forms' frame
+executor (structure refactor K-3). Each kernel takes the target pixels, a scale-and-translate
+map, a clip and plain arguments, repeats the canvas's quick reject
+(`SkCanvas::internalQuickReject`) and makes the `skcpu::Draw` call `SkBitmapDevice` makes, with
+the same blitters beneath. There is no canvas, save stack or device.
+- **Maps:** `map_scaled`, `map_translated`, `map_post_translated` and `map_concatenated` apply
+  `SkM44::preScale`, `preTranslate`, `SkMatrix::postTranslate` and `SkM44::preConcat` in this
+  library, so a caller never redoes the canvas's float arithmetic.
+- **Clips:** a device rectangle is an `SkRasterClip` on the stack (a one-rectangle region, no
+  allocation). Anything else is a `PreparedClip`: the `SkRasterClip` the canvas's clip stack
+  would hold, built by the same `SkRasterClip::op` calls in the caller's order
+  (`SkRasterClipStack` and `SkCanvas::clipRect/clipRRect/clipPath/clipRegion`, including the
+  rectangle, oval and rounded-rectangle shortcuts of `clipPath` and the antialiasing switched
+  off for targets that need tiled scan conversion), built once and read const.
+- **Limit:** a target past 8191 pixels on a side is refused; the canvas would tile it.
+- **Kernels:** `fill_rect` (antialiased or hard), `fill_rrect`, `fill_drrect`, `stroke_rect`,
+  `stroke_rrect`, `draw_line`, `fill_path`, `stroke_path` (a `PreparedStroke` holds the paint and
+  its dash effect), `fill_rect_shaded` (a `PreparedShader` holds the shader in its two paints),
+  `clear_transparent`.
+- **Evidence:** `tests/draw_kernels.cpp` (`stx_skia_draw_kernel_contract`, candidate only)
+  draws each case through a raster canvas set up with the calls GUI.Forms' adapter makes and
+  through the kernel, over device scales 1, 1.5, 2 and 3, subpixel origins, sizes from under a
+  pixel to past the surface, radii, colours with alpha and four clips (the whole surface, a
+  rectangle that cuts, a rectangle then an antialiased rounded rectangle, a two-rectangle region
+  then a rectangle), and requires every byte, row padding included, to match.
+
+Global and shared state on each kernel's path, read from the code (threads may run kernels at
+once on disjoint clip rectangles of one target):
+
+| Kernel | Shared state touched while drawing | What would have to change |
+| --- | --- | --- |
+| all | `skcpu::Draw` holds the target pixmap by value: copying it adds and drops a reference on the shared sRGB `SkColorSpace` (atomic). | Nothing for correctness; to remove the contended count, let `Draw` borrow its pixmap. |
+| all | `SkBlitter::Choose` reads the `SkOpts` tables and the raster pipeline's stage tables, fixed by `SkGraphics::Init` (`include/stx_skia/simd.hpp`) and read-only after; the blitter and pipeline live in a stack arena (`SkBlitterSizedArena`), which falls back to the heap past its size (the heap is thread-safe). | Nothing. |
+| `fill_path`, `stroke_path` | `SkPathPriv::Raw(path, kYes)` resolves and stores the caller's path's convexity in its `SkPathData` (a relaxed atomic, the same value from every thread); a non-identity map makes a transformed `SkPathData` per draw, which takes a new id from a process-wide atomic counter (`next_pathdata_unique_id`). | Nothing for correctness. To make nothing while drawing: prepare the device-space path once per map. |
+| `stroke_path`, strokes | The stroke outline (`skpathutils::FillPathWithPaint`) and dashes are built per draw in an `SkPathBuilder` (heap). | Prepare the stroked device path once per map and clip bounds. |
+| `fill_drrect` | `SkDevice::drawDRRect`'s even-odd path is built per draw (heap). | Prepare the path per placement. |
+| `PreparedClip` (prepare) | Antialiased clips allocate their runs; reference counted (atomic) when assigned. Kernels only read them. | Nothing. |
+
+The table grows with the kernels below.
+
 ## Still required
 
 Refreshed 2026-10-27 after the support leftovers. The whole-library AST inventory counts 249

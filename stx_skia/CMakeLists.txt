@@ -113,8 +113,9 @@ if(STX_SKIA_SWIZZLE_ONLY)
 endif()
 add_library(stx_skia STATIC ${stx_sources} ${stx_library_root}/src/pixel_storage.cpp)
 if(NOT STX_SKIA_BASELINE)
-    # The SIMD tiers (include/stx_skia/simd.hpp) are this tree's; the reference has none.
-    target_sources(stx_skia PRIVATE src/simd.cpp)
+    # The SIMD tiers (include/stx_skia/simd.hpp) and the drawing kernels
+    # (include/stx_skia/draw_kernels.hpp) are this tree's; the reference has neither.
+    target_sources(stx_skia PRIVATE src/simd.cpp src/draw_kernels.cpp)
 endif()
 add_library(stx_skia::stx_skia ALIAS stx_skia)
 target_link_libraries(stx_skia PUBLIC stx_skia_swizzle)
@@ -664,6 +665,14 @@ if(STX_SKIA_TESTS)
                  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_borrowed_data_tests>
                          -DMODE=--outlive -DTRAP=${stx_skia_release_trap}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
+        # The drawing kernels against the canvas calls they replace, byte for byte.
+        add_executable(stx_skia_draw_kernel_tests tests/draw_kernels.cpp)
+        target_link_libraries(stx_skia_draw_kernel_tests PRIVATE stx_skia)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(stx_skia_draw_kernel_tests PRIVATE -fno-rtti -ffp-contract=off)
+        endif()
+        add_test(NAME stx_skia_draw_kernel_contract COMMAND stx_skia_draw_kernel_tests)
+        set_tests_properties(stx_skia_draw_kernel_contract PROPERTIES TIMEOUT 60)
         add_executable(stx_skia_canvas_restore_tests tests/canvas_restore.cpp)
         target_link_libraries(stx_skia_canvas_restore_tests PRIVATE stx_skia)
         add_test(NAME stx_skia_canvas_restore_contract COMMAND stx_skia_canvas_restore_tests)
