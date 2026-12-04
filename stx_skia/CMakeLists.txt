@@ -100,7 +100,7 @@ target_include_directories(stx_skia_blit PUBLIC
     $<BUILD_INTERFACE:${stx_library_root}/include>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
-    target_compile_options(stx_skia_blit PRIVATE -fno-rtti -ffp-contract=off)
+    target_compile_options(stx_skia_blit PRIVATE -fno-exceptions -fno-rtti -ffp-contract=off)
 endif()
 if(STX_SKIA_SANITIZE)
     target_compile_options(stx_skia_blit PUBLIC -fsanitize=address,undefined
