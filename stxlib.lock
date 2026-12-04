@@ -1,7 +1,7 @@
 # The STXlib commit stx builds with (its state library shared, one per
 # process; cmake/Stxlib.cmake): its process-wide SIMD level
-# (include/stxlib/simd.hpp, in stxlib::algorithms), which stx_conv selects
-# its lane variants through, and everything that level needs (stxlib::boundary
+# (include/stxlib/simd.hpp, in stxlib::algorithms), which stx_vorbis selects
+# its synthesis through, and everything that level needs (stxlib::boundary
 # and stxlib_state). cmake/Stxlib.cmake fetches this commit and installs those
 # targets beside the stx packages; a local checkout replaces it with
 # -DFETCHCONTENT_SOURCE_DIR_STXLIB=<dir>. GUI.Forms takes STXlib from the stx

@@ -23,7 +23,7 @@
 //   signature carries it only after review.
 //
 // The macro follows BFFT's (bruun_simd_backend.hpp, upstream of STXlib's
-// stxlib::fft) and stx_conv's STX_CONV_RESTRICT: MSVC proper takes `__restrict`; Clang
+// stxlib::fft): MSVC proper takes `__restrict`; Clang
 // (clang-cl included) and GCC take `__restrict__`, because macOS's
 // <sys/cdefs.h> defines `__restrict` as nothing in C++, which silently drops
 // the promise.
