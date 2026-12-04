@@ -403,3 +403,8 @@ uses the polynomial of Skia's `xy_to_unit_angle`, restated.
 the routes of `SkBlurMaskFilterImpl` (rectangle profile, nine-patch, whole mask) through the
 retained `SkBlurMask`, `SkMaskBlurFilter` and `SkScan` code; the square clip restates the
 upright-edge branch of `SkScan_AAAPath.cpp`. No imported Skia file changes.
+
+`include/stx_skia/glyph_kernels.hpp`, `src/glyph_kernels.cpp` and `tests/glyph_kernels.cpp`
+(kernel lab, 2026-12-04) are original: a run of prepared glyph coverage pieces blended with one
+colour, the pieces combined per row as GUI.Forms' `composite_pieces` lays them into its plane,
+in `stx_skia_blit`.

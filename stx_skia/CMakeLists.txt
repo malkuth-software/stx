@@ -88,12 +88,13 @@ if(STX_SKIA_SANITIZE)
         -fno-sanitize=vptr -fno-omit-frame-pointer)
     target_link_options(stx_skia_swizzle PUBLIC -fsanitize=address,undefined)
 endif()
-# The blitters (include/stx_skia/blit_kernels.hpp) and the gradient fill
-# (gradient_kernels.hpp): integer kernels over plain pixel and
-# coverage rows that link no Skia code either, so a host drawing without Skia (GUI.Forms'
-# shared composite) links them beside the swizzle kernel.
+# The blitters (include/stx_skia/blit_kernels.hpp), the gradient fill (gradient_kernels.hpp)
+# and the glyph run blend (glyph_kernels.hpp): integer kernels over plain pixel and coverage
+# rows that link no Skia code either, so a host drawing without Skia (GUI.Forms' shared
+# composite) links them beside the swizzle kernel.
 add_library(stx_skia_blit STATIC ${stx_library_root}/src/blit_kernels.cpp
-            ${stx_library_root}/src/gradient_kernels.cpp)
+            ${stx_library_root}/src/gradient_kernels.cpp
+            ${stx_library_root}/src/glyph_kernels.cpp)
 add_library(stx_skia::blit ALIAS stx_skia_blit)
 set_target_properties(stx_skia_blit PROPERTIES EXPORT_NAME blit
     POSITION_INDEPENDENT_CODE ON)
@@ -714,6 +715,14 @@ if(STX_SKIA_TESTS)
         endif()
         add_test(NAME stx_skia_generator_kernel_contract COMMAND stx_skia_generator_kernel_tests)
         set_tests_properties(stx_skia_generator_kernel_contract PROPERTIES TIMEOUT 60)
+        # The glyph run blend against the old painter's plane and blend, byte for byte; no Skia.
+        add_executable(stx_skia_glyph_kernel_tests tests/glyph_kernels.cpp)
+        target_link_libraries(stx_skia_glyph_kernel_tests PRIVATE stx_skia_blit)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(stx_skia_glyph_kernel_tests PRIVATE -fno-rtti -ffp-contract=off)
+        endif()
+        add_test(NAME stx_skia_glyph_kernel_contract COMMAND stx_skia_glyph_kernel_tests)
+        set_tests_properties(stx_skia_glyph_kernel_contract PROPERTIES TIMEOUT 60)
         # The box shadows against the canvas, within the measured difference per kind.
         add_executable(stx_skia_shadow_kernel_tests tests/shadow_kernels.cpp)
         target_link_libraries(stx_skia_shadow_kernel_tests PRIVATE stx_skia)

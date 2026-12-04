@@ -2300,6 +2300,9 @@ New stx_skia code, not converted Skia code (drawing plan, sub-plans 3 and 6).
   rectangle) and an inset one (the even-odd complement of a hole, blurred, under an antialiased
   rounded clip), blended a coverage row at a time from the nine-patch or plain mask, in caller
   scratch reserved once.
+- **Glyph runs:** `include/stx_skia/glyph_kernels.hpp` in `stx_skia_blit`: a run of prepared
+  coverage pieces combined row by row (c + p (255 - c) / 255 in piece order, as the old painter's
+  plane) and blended with one colour, the plane never laid out.
 - **Imported files changed:** none.
 - **Evidence:** `tests/blit_kernels.cpp` (`stx_skia_blit_kernel_contract`) against the
   compositor's per-pixel arithmetic, byte for byte; `tests/generator_kernels.cpp`
@@ -2313,3 +2316,6 @@ New stx_skia code, not converted Skia code (drawing plan, sub-plans 3 and 6).
   against the canvas within the measured difference per kind (largest 13, outer complex rounded
   rectangles at small sigma; insets 7; the cause is not yet found); GUI.Forms' kernel lab
   (`shadow_proof`) against the old painter's pixels within 4.
+- **Evidence, glyph runs:** `tests/glyph_kernels.cpp` (`stx_skia_glyph_kernel_contract`) against
+  the plane and its blend, byte for byte; GUI.Forms' kernel lab (`glyph_proof`) against the old
+  painter's composite exactly.
