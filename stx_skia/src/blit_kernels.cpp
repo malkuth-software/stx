@@ -625,30 +625,106 @@ struct CoverageBlockScratch final {
     alignas(64) std::array<std::uint8_t, block_bytes> pattern{};
     alignas(64) std::array<std::uint8_t, block_pixels> weighted{};
     alignas(64) std::array<std::uint8_t, block_bytes> alphas{};
+    // The alpha lanes of a block wholly covered (every weight the colour's
+    // alpha), made once per coverage row (fill_full_alphas).
+    alignas(64) std::array<std::uint8_t, block_bytes> full_alphas{};
 };
 
+// One weight's alpha lanes: the weight in the colour lanes, and in the alpha
+// lane the weight, or on an opaque target 255 where it is not 0.
+std::uint32_t alpha_lanes(const std::uint32_t alpha, const bool opaque) noexcept {
+    std::uint32_t top = alpha;
+    if (opaque) top = alpha == 0U ? 0U : 255U;
+    const std::uint32_t lanes = (alpha * 0x00010101U) | (top << shift_alpha);
+    return lanes;
+}
+
+void fill_full_alphas(CoverageBlockScratch& scratch, const std::uint8_t colour_alpha, const bool opaque) noexcept {
+    const std::uint32_t lanes = alpha_lanes(colour_alpha, opaque);
+    for (std::size_t index = 0U; index < block_pixels; ++index) store_word(scratch.full_alphas.data() + index * 4U, lanes);
+}
+
+// A block's coverage bytes ANDed and ORed: 0 in the OR is a clear block, 255
+// in the AND a wholly covered one.
+struct BlockCoverage final {
+    std::uint8_t every{};
+    std::uint8_t any{};
+};
+
+BlockCoverage block_coverage(const std::uint8_t* STX_BLIT_RESTRICT coverage, const std::size_t count) noexcept {
+    std::uint8_t every = 255U;
+    std::uint8_t any = 0U;
+    for (std::size_t index = 0U; index < count; ++index) {
+        every = static_cast<std::uint8_t>(every & coverage[index]);
+        any = static_cast<std::uint8_t>(any | coverage[index]);
+    }
+    BlockCoverage result{};
+    result.every = every;
+    result.any = any;
+    return result;
+}
+
+// A group of a mixed block: the block is worked in groups this long, each
+// sorted again as a block is, so a thin edge through a wide row (a ring's
+// side) costs one group, not the block.
+constexpr std::size_t group_pixels = 16U;
+
+// The per-byte path for `count` pixels: weights, their lanes, the blend.
+void coverage_weighted(const std::uint8_t* coverage, std::uint8_t* target, const std::size_t count,
+                       const std::uint8_t colour_alpha, const bool opaque, CoverageBlockScratch& scratch) noexcept {
+    const std::uint8_t* weights = coverage;
+    if (colour_alpha != 255U) {
+        weight_bytes(coverage, scratch.weighted.data(), count, colour_alpha);
+        weights = scratch.weighted.data();
+    }
+    for (std::size_t index = 0U; index < count; ++index) {
+        store_word(scratch.alphas.data() + index * 4U, alpha_lanes(weights[index], opaque));
+    }
+    coverage_bytes(scratch.pattern.data(), scratch.alphas.data(), target, count * 4U);
+}
+
+// A block neither clear nor wholly covered, group by group.
+void coverage_mixed_block(const std::uint8_t* coverage, std::uint8_t* target, std::size_t pixels,
+                          const std::uint8_t colour_alpha, const bool opaque, CoverageBlockScratch& scratch) noexcept {
+    while (pixels != 0U) {
+        const std::size_t count = std::min(pixels, group_pixels);
+        const BlockCoverage sorted = block_coverage(coverage, count);
+        if (sorted.any == 0U) {
+            // Clear: nothing written.
+        } else if (sorted.every == 255U && colour_alpha == 255U) {
+            std::memcpy(target, scratch.pattern.data(), count * 4U);
+        } else if (sorted.every == 255U) {
+            coverage_bytes(scratch.pattern.data(), scratch.full_alphas.data(), target, count * 4U);
+        } else {
+            coverage_weighted(coverage, target, count, colour_alpha, opaque, scratch);
+        }
+        coverage += count;
+        target += count * 4U;
+        pixels -= count;
+    }
+}
+
 // `pixels` interior coverage bytes blended in scratch.pattern's colour onto
-// `target` at alpha round(coverage * colour_alpha / 255); a wholly clear
-// block writes nothing.
+// `target` at alpha round(coverage * colour_alpha / 255). A block is sorted
+// by its coverage first: a clear one writes nothing; a wholly covered one is
+// the pattern when the colour is opaque (round((c * 255 + t * 0) / 255) is
+// c in every lane), and otherwise blends at the colour's alpha from lanes made
+// once; the others take the per-byte weights. The arithmetic is the same in
+// all three.
 void coverage_row(const std::uint8_t* coverage, std::uint8_t* target, std::size_t pixels,
                   const std::uint8_t colour_alpha, const bool opaque, CoverageBlockScratch& scratch) noexcept {
     while (pixels != 0U) {
         const std::size_t count = std::min(pixels, block_pixels);
-        const std::uint8_t* weights = coverage;
-        if (colour_alpha != 255U) {
-            weight_bytes(coverage, scratch.weighted.data(), count, colour_alpha);
-            weights = scratch.weighted.data();
+        const BlockCoverage sorted = block_coverage(coverage, count);
+        if (sorted.any == 0U) {
+            // Clear: nothing written.
+        } else if (sorted.every == 255U && colour_alpha == 255U) {
+            std::memcpy(target, scratch.pattern.data(), count * 4U);
+        } else if (sorted.every == 255U) {
+            coverage_bytes(scratch.pattern.data(), scratch.full_alphas.data(), target, count * 4U);
+        } else {
+            coverage_mixed_block(coverage, target, count, colour_alpha, opaque, scratch);
         }
-        std::uint32_t any = 0U;
-        for (std::size_t index = 0U; index < count; ++index) {
-            const std::uint32_t alpha = weights[index];
-            any |= alpha;
-            std::uint32_t top = alpha;
-            if (opaque) top = alpha == 0U ? 0U : 255U;
-            const std::uint32_t lanes = (alpha * 0x00010101U) | (top << shift_alpha);
-            store_word(scratch.alphas.data() + index * 4U, lanes);
-        }
-        if (any != 0U) coverage_bytes(scratch.pattern.data(), scratch.alphas.data(), target, count * 4U);
         coverage += count;
         target += count * 4U;
         pixels -= count;
@@ -758,6 +834,7 @@ void draw_coverage_row(const BlitTarget& target, const BlitClip& clip, const Cov
                                       coverage.top + static_cast<std::int64_t>(coverage.height));
     const CoverageBlend blend = coverage_blend(row.colour, row.mode, target.opaque);
     fill_pattern(scratch, blend);
+    fill_full_alphas(scratch, static_cast<std::uint8_t>(blend.colour_alpha), target.opaque);
     const ClipInterior interior = clip_interior(clip, limit, extent);
     for (std::int64_t y = extent.top; y < extent.bottom; ++y) {
         const ColumnSpan span = interior_span(interior, y);

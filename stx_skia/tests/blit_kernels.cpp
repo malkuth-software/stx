@@ -755,8 +755,21 @@ blit::CoverageSource random_coverage(std::vector<std::uint8_t>& storage, corpus:
                                      const std::uint32_t width, const std::uint32_t height) {
     const std::size_t row_bytes = width + sequence.pick(4U);
     storage.assign(row_bytes * height, 0U);
+    // Byte by byte, or in runs (clear, wholly covered or mixed, up to 80
+    // long), which the blitter sorts by blocks of 64 and groups of 16.
+    const bool runs = sequence.pick(2U) == 0U;
+    std::size_t run_left = 0U;
+    std::uint32_t run_kind = 0U;
     for (std::size_t index = 0U; index < storage.size(); ++index) {
-        const std::uint32_t pick = sequence.next() % 4U;
+        std::uint32_t pick = sequence.next() % 4U;
+        if (runs) {
+            if (run_left == 0U) {
+                run_left = 1U + sequence.pick(80U);
+                run_kind = sequence.next() % 3U;
+            }
+            --run_left;
+            pick = run_kind == 2U ? pick : run_kind;
+        }
         std::uint8_t value = static_cast<std::uint8_t>(sequence.next());
         if (pick == 0U) value = 0U;
         if (pick == 1U) value = 255U;
