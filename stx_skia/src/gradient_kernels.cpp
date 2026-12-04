@@ -3,8 +3,9 @@
 //
 // A row is made in chunks of chunk_pixels: the chunk's colours are shaded
 // into a buffer on the stack by a function chosen once per gradient for its
-// shape and spread (shade_chunk<Shape, Spread>), so the shading loop tests
-// nothing per pixel but the stop it falls in; then the chunk is blended by
+// shape, spread and ramp (one span or several: shade_chunk<Shape, Spread,
+// bool>), in two passes: the field's places, arithmetic alone, then the
+// ramp's lookups, which test only where t falls; then the chunk is blended by
 // one of two loops chosen once per row: wholly covered (no coverage plane, a
 // clip of whole pixels) or weighted (per-pixel coverage and clip).
 
@@ -74,17 +75,35 @@ struct RampView final {
     return mix_words(first, second, weight);
 }
 
+// What a field's place needs that is the same at every pixel, made once
+// before a chunk's loop: the focal field's 1 - |F|^2 and its inverse.
+struct FieldConstants final {
+    double room{1.0};
+    double room_inverse{1.0};
+};
+
+[[nodiscard]] inline FieldConstants field_constants(const Field& field) noexcept {
+    FieldConstants constants{};
+    constants.room = 1.0 - (field.focus_u * field.focus_u + field.focus_v * field.focus_v);
+    constants.room_inverse = 1.0 / constants.room;
+    return constants;
+}
+
 template <Shape shape>
-[[nodiscard]] inline double position_of(const Field& field, const double u, const double v) noexcept {
+[[nodiscard]] inline double position_of(const Field& field, const FieldConstants& constants, const double u,
+                                        const double v) noexcept {
     if constexpr (shape == Shape::linear) {
         static_cast<void>(field);
+        static_cast<void>(constants);
         static_cast<void>(v);
         return u;
     } else if constexpr (shape == Shape::radial) {
         static_cast<void>(field);
+        static_cast<void>(constants);
         return std::sqrt(u * u + v * v);
     } else if constexpr (shape == Shape::conic) {
         static_cast<void>(field);
+        static_cast<void>(constants);
         // The turn from +u towards +v in [0, 1), by the polynomial Skia's
         // sweep gradient evaluates (SkRasterPipeline's xy_to_unit_angle,
         // within 3e-5 of a turn): an eighth of the turn from the slope, then
@@ -105,15 +124,14 @@ template <Shape shape>
         return turn >= 1.0F ? 0.0 : static_cast<double>(turn);
     } else {
         // |d + t F| = t with d = (u, v) - F: t^2 (1 - F^2) - 2 t (d . F) - d^2 = 0,
-        // the larger root (1 - F^2 > 0, so it is the one >= 0).
+        // the larger root (1 - F^2 > 0, so it is the one >= 0), divided by
+        // 1 - F^2 as a product with its inverse.
         const double du = u - field.focus_u;
         const double dv = v - field.focus_v;
         const double along = du * field.focus_u + dv * field.focus_v;
-        const double focus_squared = field.focus_u * field.focus_u + field.focus_v * field.focus_v;
-        const double room = 1.0 - focus_squared;
         const double squared = du * du + dv * dv;
-        const double discriminant = along * along + room * squared;
-        return (along + std::sqrt(discriminant)) / room;
+        const double discriminant = along * along + constants.room * squared;
+        return (along + std::sqrt(discriminant)) * constants.room_inverse;
     }
 }
 
@@ -129,43 +147,77 @@ template <Spread spread>
     }
 }
 
-// The colours of `count` pixels from (x, y) along a row.
-using ShadeChunk = void (*)(const Field& field, const RampView& ramp, std::int64_t x, std::int64_t y,
-                            std::int64_t count, std::uint32_t* colours);
+// A ramp of one span (two stops): no span to find, the same arithmetic
+// as ramp_colour.
+[[nodiscard]] inline std::uint32_t one_span_colour(const RampView& ramp, const double t) noexcept {
+    if (!(t > static_cast<double>(ramp.offsets[0]))) return ramp.samples[0];
+    if (t >= static_cast<double>(ramp.offsets[1])) return ramp.samples[ramp.last_sample];
+    const double along = (t - static_cast<double>(ramp.offsets[0])) * ramp.steps_per_unit[0];
+    std::uint32_t step = static_cast<std::uint32_t>(along);
+    if (step >= ramp_steps) step = ramp_steps - 1U;
+    const double rest = along - static_cast<double>(step);
+    const std::uint32_t weight = std::min(256U, static_cast<std::uint32_t>(rest * 256.0 + 0.5));
+    const std::uint32_t first = ramp.samples[step];
+    const std::uint32_t second = ramp.samples[step + 1U];
+    if (first == second) return first;
+    return mix_words(first, second, weight);
+}
 
-template <Shape shape, Spread spread>
+// The colours of `count` pixels from (x, y) along a row; `places` is room
+// for `count` field places.
+using ShadeChunk = void (*)(const Field& field, const RampView& ramp, std::int64_t x, std::int64_t y,
+                            std::int64_t count, double* places, std::uint32_t* colours);
+
+// Two passes over the chunk: the field's places (arithmetic only, the same
+// for every pixel, so the passes of neighbouring pixels overlap and the
+// compiler may run them in lanes), then the ramp's lookups. The ramp's
+// shape (one span or several) is chosen once, by the template.
+template <Shape shape, Spread spread, bool one_span>
 void shade_chunk(const Field& field, const RampView& ramp, const std::int64_t x, const std::int64_t y,
-                 const std::int64_t count, std::uint32_t* const colours) {
+                 const std::int64_t count, double* const places, std::uint32_t* const colours) {
     const double centre_y = static_cast<double>(y) + 0.5;
     const double u_row = field.uy * centre_y + field.u0;
     const double v_row = field.vy * centre_y + field.v0;
+    const double first_x = static_cast<double>(x) + 0.5;
+    const FieldConstants constants = field_constants(field);
     for (std::int64_t index = 0; index < count; ++index) {
-        const double centre_x = static_cast<double>(x + index) + 0.5;
+        const double centre_x = first_x + static_cast<double>(index);
         const double u = field.ux * centre_x + u_row;
         const double v = field.vx * centre_x + v_row;
-        const double t = spread_of<spread>(position_of<shape>(field, u, v));
-        colours[index] = ramp_colour(ramp, t);
+        places[index] = spread_of<spread>(position_of<shape>(field, constants, u, v));
+    }
+    for (std::int64_t index = 0; index < count; ++index) {
+        if constexpr (one_span) {
+            colours[index] = one_span_colour(ramp, places[index]);
+        } else {
+            colours[index] = ramp_colour(ramp, places[index]);
+        }
     }
 }
 
-template <Shape shape>
+template <Shape shape, bool one_span>
 [[nodiscard]] ShadeChunk shade_for_spread(const Spread spread) noexcept {
     switch (spread) {
-    case Spread::pad: return &shade_chunk<shape, Spread::pad>;
-    case Spread::repeat: return &shade_chunk<shape, Spread::repeat>;
-    case Spread::reflect: return &shade_chunk<shape, Spread::reflect>;
+    case Spread::pad: return &shade_chunk<shape, Spread::pad, one_span>;
+    case Spread::repeat: return &shade_chunk<shape, Spread::repeat, one_span>;
+    case Spread::reflect: return &shade_chunk<shape, Spread::reflect, one_span>;
     }
-    return &shade_chunk<shape, Spread::pad>;
+    return &shade_chunk<shape, Spread::pad, one_span>;
 }
 
-[[nodiscard]] ShadeChunk shade_for(const Field& field) noexcept {
+template <bool one_span>
+[[nodiscard]] ShadeChunk shade_for_shape(const Field& field) noexcept {
     switch (field.shape) {
-    case Shape::linear: return shade_for_spread<Shape::linear>(field.spread);
-    case Shape::radial: return shade_for_spread<Shape::radial>(field.spread);
-    case Shape::focal: return shade_for_spread<Shape::focal>(field.spread);
-    case Shape::conic: return shade_for_spread<Shape::conic>(field.spread);
+    case Shape::linear: return shade_for_spread<Shape::linear, one_span>(field.spread);
+    case Shape::radial: return shade_for_spread<Shape::radial, one_span>(field.spread);
+    case Shape::focal: return shade_for_spread<Shape::focal, one_span>(field.spread);
+    case Shape::conic: return shade_for_spread<Shape::conic, one_span>(field.spread);
     }
-    return shade_for_spread<Shape::linear>(field.spread);
+    return shade_for_spread<Shape::linear, one_span>(field.spread);
+}
+
+[[nodiscard]] ShadeChunk shade_for(const Field& field, const std::size_t stops) noexcept {
+    return stops == 2U ? shade_for_shape<true>(field) : shade_for_shape<false>(field);
 }
 
 // One target pixel with colour `colour` blended at `weight` (0..65280).
@@ -266,18 +318,6 @@ inline void blend_covered(std::uint8_t* pixels, const std::uint32_t* const colou
            rect.right % blit::fixed_unit == 0 && rect.bottom % blit::fixed_unit == 0;
 }
 
-// The coverage byte of the row's plane at (x, y): 0 outside it.
-[[nodiscard]] inline std::uint32_t coverage_at(const blit::CoverageSource& coverage, const std::int64_t x,
-                                               const std::int64_t y) noexcept {
-    const std::int64_t column = x - coverage.left;
-    const std::int64_t line = y - coverage.top;
-    if (column < 0 || line < 0 || column >= static_cast<std::int64_t>(coverage.width) ||
-        line >= static_cast<std::int64_t>(coverage.height)) {
-        return 0U;
-    }
-    return coverage.pixels[static_cast<std::size_t>(line) * coverage.row_bytes + static_cast<std::size_t>(column)];
-}
-
 void draw_row(const blit::BlitTarget& target, const blit::BlitClip& clip, const GradientRow& row) {
     blit::PixelRect area = row.area;
     const bool whole_clip = whole_pixel_clip(clip);
@@ -304,13 +344,18 @@ void draw_row(const blit::BlitTarget& target, const blit::BlitClip& clip, const 
     }
     const RampView ramp{row.ramp.offsets.data(), row.ramp.offsets.size(), row.ramp.samples.data(),
                         row.ramp.samples.size() - 1U, steps_per_unit.data()};
-    const ShadeChunk shade = shade_for(row.field);
+    const ShadeChunk shade = shade_for(row.field, row.ramp.offsets.size());
     std::array<std::uint32_t, chunk_pixels> colours{};
+    std::array<double, chunk_pixels> places{};
     for (std::int64_t y = area.top; y < area.bottom; ++y) {
         std::uint8_t* const line = target.pixels + static_cast<std::size_t>(y) * target.row_bytes;
+        // The plane's row, once per row: the area lies within the plane.
+        const std::uint8_t* const coverage_row =
+            covered ? nullptr
+                    : row.coverage.pixels.data() + static_cast<std::size_t>(y - row.coverage.top) * row.coverage.row_bytes;
         for (std::int64_t x = area.left; x < area.right; x += chunk_pixels) {
             const std::int64_t count = std::min(chunk_pixels, area.right - x);
-            shade(row.field, ramp, x, y, count, colours.data());
+            shade(row.field, ramp, x, y, count, places.data(), colours.data());
             std::uint8_t* const pixels = line + static_cast<std::size_t>(x) * 4U;
             if (covered && whole_clip) {
                 blend_covered(pixels, colours.data(), count, target.opaque);
@@ -318,7 +363,8 @@ void draw_row(const blit::BlitTarget& target, const blit::BlitClip& clip, const 
             }
             for (std::int64_t index = 0; index < count; ++index) {
                 const std::int64_t column = x + index;
-                const std::uint32_t coverage = covered ? 255U : coverage_at(row.coverage, column, y);
+                const std::uint32_t coverage =
+                    covered ? 255U : coverage_row[static_cast<std::size_t>(column - row.coverage.left)];
                 const std::uint32_t clipped = whole_clip ? 256U : blit::clip_coverage(clip, column, y);
                 const std::uint32_t weight = coverage * clipped;
                 if (weight == 0U) continue;
@@ -333,10 +379,10 @@ void draw_row(const blit::BlitTarget& target, const blit::BlitClip& clip, const 
 
 double field_position(const Field& field, const double u, const double v) noexcept {
     switch (field.shape) {
-    case Shape::linear: return position_of<Shape::linear>(field, u, v);
-    case Shape::radial: return position_of<Shape::radial>(field, u, v);
-    case Shape::focal: return position_of<Shape::focal>(field, u, v);
-    case Shape::conic: return position_of<Shape::conic>(field, u, v);
+    case Shape::linear: return position_of<Shape::linear>(field, field_constants(field), u, v);
+    case Shape::radial: return position_of<Shape::radial>(field, field_constants(field), u, v);
+    case Shape::focal: return position_of<Shape::focal>(field, field_constants(field), u, v);
+    case Shape::conic: return position_of<Shape::conic>(field, field_constants(field), u, v);
     }
     return 0.0;
 }
