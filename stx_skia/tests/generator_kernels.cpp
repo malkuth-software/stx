@@ -513,45 +513,10 @@ bool check_stroke_rrect(corpus::Sequence& sequence) {
     return true;
 }
 
-// The line as a filled path, built the way the generator documents it: a
-// quadrilateral for butt and square caps, a capsule of quarter conics for
-// round.
-SkPath line_path(const SkPoint from, const SkPoint to, const float width, const SkPaint::Cap cap) {
-    const double dx = static_cast<double>(to.fX) - static_cast<double>(from.fX);
-    const double dy = static_cast<double>(to.fY) - static_cast<double>(from.fY);
-    const double length = std::sqrt(dx * dx + dy * dy);
-    const double half = static_cast<double>(width) * 0.5;
-    const double along_x = length == 0.0 ? half : dx / length * half;
-    const double along_y = length == 0.0 ? 0.0 : dy / length * half;
-    const SkPoint along = SkPoint::Make(static_cast<float>(along_x), static_cast<float>(along_y));
-    const SkPoint normal = SkPoint::Make(static_cast<float>(-along_y), static_cast<float>(along_x));
-    SkPathBuilder builder(SkPathFillType::kWinding);
-    if (cap == SkPaint::kRound_Cap) {
-        const float weight = 0.70710678118654752F;
-        builder.moveTo(from + normal);
-        builder.lineTo(to + normal);
-        builder.conicTo(to + normal + along, to + along, weight);
-        builder.conicTo(to + along - normal, to - normal, weight);
-        builder.lineTo(from - normal);
-        builder.conicTo(from - normal - along, from - along, weight);
-        builder.conicTo(from - along + normal, from + normal, weight);
-        builder.close();
-    } else {
-        const SkPoint reach = cap == SkPaint::kSquare_Cap ? along : SkPoint::Make(0.0F, 0.0F);
-        const SkPoint start = from - reach;
-        const SkPoint end = to + reach;
-        builder.moveTo(start + normal);
-        builder.lineTo(end + normal);
-        builder.lineTo(end - normal);
-        builder.lineTo(start - normal);
-        builder.close();
-    }
-    return builder.detach();
-}
-
-// Against the path above (within 1), the hairline against the canvas's
-// hairline (within 1), and butt and square lines also against the canvas's
-// stroked line (within 4: its stroker finds the normal in float).
+// Against the canvas's own line (within 1): the hairline against its
+// hairline, a line with a width against its stroked drawLine, whose
+// outline Skia's stroker makes (the generator takes its outline the same
+// way).
 bool check_line(corpus::Sequence& sequence) {
     constexpr std::array<SkPaint::Cap, 3> caps{SkPaint::kButt_Cap, SkPaint::kRound_Cap, SkPaint::kSquare_Cap};
     for (std::size_t index = 0U; index < cases_per_generator; ++index) {
@@ -567,30 +532,15 @@ bool check_line(corpus::Sequence& sequence) {
         const bool hairline = sequence.pick(4U) == 0U;
         job.width = hairline ? 0.0F : uniform(sequence, 1.25F, 7.0F) / smaller_scale(job.map);
         Canvas made = make_canvas(job.map, job.area);
-        if (hairline) {
-            SkPaint paint = white_paint(true);
-            paint.setStyle(SkPaint::kStroke_Style);
-            paint.setStrokeWidth(0.0F);
-            canvas_of(made).drawLine(job.from, job.to, paint);
-        } else {
-            canvas_of(made).drawPath(line_path(job.from, job.to, job.width, job.cap), white_paint(true));
-        }
+        SkPaint paint = white_paint(true);
+        paint.setStyle(SkPaint::kStroke_Style);
+        paint.setStrokeWidth(job.width);
+        paint.setStrokeCap(job.cap);
+        canvas_of(made).drawLine(job.from, job.to, paint);
         Single<LineJob> single;
         run_single(job, single);
         if (!same_coverage("line_coverage", index, single.status, single.scratch.view(), job.area, made, 1U)) {
             return false;
-        }
-        if (!hairline && job.cap != SkPaint::kRound_Cap) {
-            Canvas stroked = make_canvas(job.map, job.area);
-            SkPaint paint = white_paint(true);
-            paint.setStyle(SkPaint::kStroke_Style);
-            paint.setStrokeWidth(job.width);
-            paint.setStrokeCap(job.cap);
-            canvas_of(stroked).drawLine(job.from, job.to, paint);
-            if (!same_coverage("line_coverage (stroked line)", index, single.status, single.scratch.view(), job.area,
-                               stroked, 4U)) {
-                return false;
-            }
         }
         if (!threads_agree("line_coverage", index, job, single)) return false;
     }

@@ -717,74 +717,33 @@ GeneratorStatus line_coverage(const DeviceMap& map, const SkPoint from, const Sk
         SkScan::AntiHairLine(SkSpan<const SkPoint>(ends.data(), ends.size()), clip, &capture);
         return GeneratorStatus::written;
     }
-    const double dx = static_cast<double>(to.fX) - static_cast<double>(from.fX);
-    const double dy = static_cast<double>(to.fY) - static_cast<double>(from.fY);
-    const double length = std::sqrt(dx * dx + dy * dy);
-    if (length == 0.0 && cap == SkPaint::kButt_Cap) {
+    // The outline the canvas fills for this line (SkCanvas::drawLine reaches
+    // skcpu::Draw::drawPath with a stroke paint): Skia's stroker, run in the
+    // line's own coordinates at the map's resolution scale, then mapped, its
+    // convexity found from the device points. An outline built here by hand
+    // matches the exact line, not the canvas: the stroker finds the normal
+    // and the caps in float.
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    paint.setStyle(SkPaint::kStroke_Style);
+    paint.setStrokeWidth(width);
+    paint.setStrokeCap(cap);
+    const SkMatrix matrix = map_matrix(map);
+    SkPathBuilder builder;
+    if (!skpathutils::FillPathWithPaint(SkPath::Line(from, to), paint, &builder, nullptr, matrix)) {
+        return GeneratorStatus::invalid;
+    }
+    builder.transform(matrix);
+    const std::optional<SkPathRaw> raw = SkPathPriv::Raw(builder, SkResolveConvexity::kYes);
+    if (!raw.has_value()) return GeneratorStatus::invalid;
+    if ((*raw).empty()) {
         clear_view(scratch);
         return GeneratorStatus::nothing;
     }
-    // The direction along the line and the normal, each half the width long.
-    const double half = static_cast<double>(width) * 0.5;
-    const double along_x = length == 0.0 ? half : dx / length * half;
-    const double along_y = length == 0.0 ? 0.0 : dy / length * half;
-    const SkPoint along = SkPoint::Make(static_cast<float>(along_x), static_cast<float>(along_y));
-    const SkPoint normal = SkPoint::Make(static_cast<float>(-along_y), static_cast<float>(along_x));
-    std::array<SkPoint, 11> points{};
-    std::array<SkPathVerb, 8> verbs{};
-    std::array<float, 4> conics{};
-    std::size_t point_count = 0U;
-    std::size_t verb_count = 0U;
-    std::size_t conic_count = 0U;
-    std::uint8_t segments = kLine_SkPathSegmentMask;
-    if (cap == SkPaint::kRound_Cap) {
-        // A capsule: the two sides joined by half circles, each two quarter
-        // conics of weight sqrt(2) / 2.
-        const float weight = 0.70710678118654752F;
-        points = {from + normal, to + normal, to + normal + along, to + along, to + along - normal, to - normal,
-                  from - normal, from - normal - along, from - along, from - along + normal, from + normal};
-        point_count = 11U;
-        verbs = {SkPathVerb::kMove, SkPathVerb::kLine, SkPathVerb::kConic, SkPathVerb::kConic,
-                 SkPathVerb::kLine, SkPathVerb::kConic, SkPathVerb::kConic, SkPathVerb::kClose};
-        verb_count = 8U;
-        conics = {weight, weight, weight, weight};
-        conic_count = 4U;
-        segments = static_cast<std::uint8_t>(kLine_SkPathSegmentMask | kConic_SkPathSegmentMask);
-    } else {
-        // Butt and square: a quadrilateral, the square cap reaching half the
-        // width past each end.
-        const SkPoint reach = cap == SkPaint::kSquare_Cap ? along : SkPoint::Make(0.0F, 0.0F);
-        const SkPoint start = from - reach;
-        const SkPoint end = to + reach;
-        points[0] = start + normal;
-        points[1] = end + normal;
-        points[2] = end - normal;
-        points[3] = start - normal;
-        point_count = 4U;
-        verbs[0] = SkPathVerb::kMove;
-        verbs[1] = SkPathVerb::kLine;
-        verbs[2] = SkPathVerb::kLine;
-        verbs[3] = SkPathVerb::kLine;
-        verbs[4] = SkPathVerb::kClose;
-        verb_count = 5U;
+    for (const SkPoint& point : (*raw).points()) {
+        if (!point.isFinite()) return GeneratorStatus::invalid;
     }
-    for (std::size_t index = 0U; index < point_count; ++index) points[index] = mapped_point(map, points[index]);
-    const SkSpan<const SkPoint> mapped(points.data(), point_count);
-    const std::optional<SkRect> bounds = SkRect::Bounds(mapped);
-    if (!bounds.has_value()) return GeneratorStatus::invalid;
-    const SkSpan<const SkPathVerb> verb_span(verbs.data(), verb_count);
-    const SkSpan<const float> conic_span(conics.data(), conic_count);
-    // The convexity Skia's draw finds for these device points
-    // (SkPathData::raw resolving it after the canvas maps the path), not an
-    // assumed one: in float a capsule's side and the first control point of
-    // its cap can turn by a hair the wrong way, the canvas then calls the
-    // outline concave and scan converts it with the general walker, whose
-    // edge pixels differ from the convex walker's by a few levels.
-    const SkPathConvexity convexity = SkPathPriv::ComputeConvexity(mapped, verb_span, conic_span);
-    const SkPathRaw raw{
-        mapped, verb_span, conic_span, *bounds, SkPathFillType::kWinding, convexity, segments,
-    };
-    const GeneratorStatus status = fill_raw(raw, Edges::antialiased, area, scratch);
+    const GeneratorStatus status = fill_raw(*raw, Edges::antialiased, area, scratch);
     return status;
 }
 

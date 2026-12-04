@@ -163,9 +163,11 @@ GeneratorStatus stroke_rrect_coverage(const DeviceMap& map, const SkRRect& rrect
 
 // A line from `from` to `to`, `width` wide in its own coordinates, with `cap`
 // (butt, round or square), antialiased; a width of 0 is the device hairline
-// (SkScan::AntiHairLine). A butt line of no length covers nothing. The
-// outline's convexity is found from its device points, as the canvas finds
-// it; a map that sends a point past float's range is refused.
+// (SkScan::AntiHairLine). The outline is the one the canvas fills for a
+// stroked drawLine: Skia's stroker (skpathutils::FillPathWithPaint at the
+// map's resolution scale), mapped, its convexity found from its device
+// points. A butt line of no length covers nothing; a map that sends a point
+// past float's range is refused.
 GeneratorStatus line_coverage(const DeviceMap& map, SkPoint from, SkPoint to, float width, SkPaint::Cap cap,
                               const SkIRect& area, CoverageScratch& scratch);
 
