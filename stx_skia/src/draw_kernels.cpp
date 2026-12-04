@@ -875,6 +875,18 @@ BlurRoute PreparedBlur::route() const noexcept {
     return (*state_).route;
 }
 
+bool PreparedBlur::prepared_for_rrect(const DeviceMap& map, const SkRRect& rrect) const noexcept {
+    if (!state_ || (*state_).route == BlurRoute::none) return true;
+    const bool found = !(*state_).for_path && same_map((*state_).map, map) && (*state_).rrect == rrect;
+    return found;
+}
+
+bool PreparedBlur::prepared_for_path(const DeviceMap& map, const SkPath& path) const noexcept {
+    if (!state_ || (*state_).route == BlurRoute::none) return true;
+    const bool found = (*state_).for_path && same_map((*state_).map, map) && (*state_).path == path;
+    return found;
+}
+
 const PreparedBlur::State* PreparedBlur::state() const noexcept {
     return state_.get();
 }

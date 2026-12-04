@@ -322,6 +322,10 @@ public:
     // For blur_path(path) under `map`.
     bool prepare_path(const DeviceMap& map, const SkPath& path, SkColor color, float sigma);
     [[nodiscard]] BlurRoute route() const noexcept;
+    // Whether blur_rrect(map, rrect) or blur_path(map, path) would find this
+    // preparation (route none counts as found: it draws nothing either way).
+    [[nodiscard]] bool prepared_for_rrect(const DeviceMap& map, const SkRRect& rrect) const noexcept;
+    [[nodiscard]] bool prepared_for_path(const DeviceMap& map, const SkPath& path) const noexcept;
 
     struct State;
     [[nodiscard]] const State* state() const noexcept;
