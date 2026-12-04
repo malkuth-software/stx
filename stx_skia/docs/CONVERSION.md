@@ -2296,6 +2296,10 @@ New stx_skia code, not converted Skia code (drawing plan, sub-plans 3 and 6).
   focal and conic fields under the caller's map (an elliptical radial is a radial under a map
   that scales its axes apart), padded, repeated or reflected, from a ramp the caller samples in
   linear light, weighted by coverage and blended with the blitters' arithmetic in one pass.
+- **Box shadows:** `include/stx_skia/shadow_kernels.hpp`: an outer shadow (a blurred rounded
+  rectangle) and an inset one (the even-odd complement of a hole, blurred, under an antialiased
+  rounded clip), blended a coverage row at a time from the nine-patch or plain mask, in caller
+  scratch reserved once.
 - **Imported files changed:** none.
 - **Evidence:** `tests/blit_kernels.cpp` (`stx_skia_blit_kernel_contract`) against the
   compositor's per-pixel arithmetic, byte for byte; `tests/generator_kernels.cpp`
@@ -2305,3 +2309,7 @@ New stx_skia code, not converted Skia code (drawing plan, sub-plans 3 and 6).
 - **Evidence, gradient fill:** `tests/gradient_kernels.cpp` (`stx_skia_gradient_kernel_contract`)
   against a per-pixel reference exactly; GUI.Forms' kernel lab (`gradient_proof`) against the old
   painter's pixels within 4.
+- **Evidence, box shadows:** `tests/shadow_kernels.cpp` (`stx_skia_shadow_kernel_contract`)
+  against the canvas within the measured difference per kind (largest 13, outer complex rounded
+  rectangles at small sigma; insets 7; the cause is not yet found); GUI.Forms' kernel lab
+  (`shadow_proof`) against the old painter's pixels within 4.

@@ -397,3 +397,9 @@ Skia file changes for either.
 (kernel lab, 2026-12-04) are original: GUI.Forms' gradient fill (linear, radial, elliptical by the
 caller's map, focal, conic) from a ramp interpolated in linear light, in `stx_skia_blit`; the conic
 uses the polynomial of Skia's `xy_to_unit_angle`, restated.
+
+`include/stx_skia/shadow_kernels.hpp`, `src/shadow_kernels.cpp` and `tests/shadow_kernels.cpp`
+(kernel lab, 2026-12-04) are original: outer and inset box shadows of a rounded rectangle taking
+the routes of `SkBlurMaskFilterImpl` (rectangle profile, nine-patch, whole mask) through the
+retained `SkBlurMask`, `SkMaskBlurFilter` and `SkScan` code; the square clip restates the
+upright-edge branch of `SkScan_AAAPath.cpp`. No imported Skia file changes.
