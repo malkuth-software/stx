@@ -8,6 +8,13 @@
 // ramp's lookups, which test only where t falls; then the chunk is blended by
 // one of two loops chosen once per row: wholly covered (no coverage plane, a
 // clip of whole pixels) or weighted (per-pixel coverage and clip).
+//
+// A field that does not change along a row (ux and vx both 0: a gradient
+// across the rows, as a vertical fill is), or a ramp of one stop, is shaded
+// once per row, and a wholly covered row is stored or blended with that one
+// colour, chosen once for the row. The wholly covered blend stores an
+// opaque colour, keeps the pixel under a transparent one, and blends the
+// rest two channels at a time in 16-bit lanes.
 
 #include "stx_skia/gradient_kernels.hpp"
 
@@ -247,16 +254,59 @@ inline void blend_pixel(std::uint8_t* const pixel, const std::uint32_t colour, c
     std::memcpy(pixel, out.data(), 4U);
 }
 
-// A run of wholly covered pixels: opaque colours stored, the rest blended.
+// A wholly covered pixel's source-over, as blend_pixel at full weight
+// computes it, two channels at a time in 16-bit lanes: each channel
+// own + rounded_quotient_by_255(pixel * (255 - alpha)), kept to a byte, and
+// the alpha 255 on an opaque target (`alpha_mask`). An opaque colour gives
+// itself. The caller keeps the pixel where the colour is 0 (blend_pixel
+// leaves it). Each lane stays below 65536: 255 * 255 + 128 + 254.
+[[nodiscard]] inline std::uint32_t over_word(const std::uint32_t colour, const std::uint32_t pixel,
+                                             const std::uint32_t alpha_mask) noexcept {
+    constexpr std::uint32_t lanes = 0x00FF00FFU;
+    constexpr std::uint32_t half = 0x00800080U;
+    const std::uint32_t keep = 255U - (colour >> 24U);
+    const std::uint32_t even = (pixel & lanes) * keep + half;
+    const std::uint32_t odd = ((pixel >> 8U) & lanes) * keep + half;
+    const std::uint32_t even_part = ((even + ((even >> 8U) & lanes)) >> 8U) & lanes;
+    const std::uint32_t odd_part = ((odd + ((odd >> 8U) & lanes)) >> 8U) & lanes;
+    const std::uint32_t even_sum = ((colour & lanes) + even_part) & lanes;
+    const std::uint32_t odd_sum = (((colour >> 8U) & lanes) + odd_part) & lanes;
+    return even_sum | (odd_sum << 8U) | alpha_mask;
+}
+
+// A run of wholly covered pixels, each blended with its colour: one sum
+// per pixel, the transparent colour's pixel kept by a select.
 inline void blend_covered(std::uint8_t* pixels, const std::uint32_t* const colours, const std::int64_t count,
                           const bool opaque_target) noexcept {
+    const std::uint32_t alpha_mask = opaque_target ? 0xFF000000U : 0U;
     for (std::int64_t index = 0; index < count; ++index, pixels += 4) {
         const std::uint32_t colour = colours[index];
         if ((colour >> 24U) == 255U) {
             std::memcpy(pixels, &colour, 4U);
-        } else {
-            blend_pixel(pixels, colour, full_weight, opaque_target);
+        } else if (colour != 0U) {
+            std::uint32_t pixel = 0U;
+            std::memcpy(&pixel, pixels, 4U);
+            const std::uint32_t blended = over_word(colour, pixel, alpha_mask);
+            std::memcpy(pixels, &blended, 4U);
         }
+    }
+}
+
+// A run of wholly covered pixels of one colour: stored when it is opaque,
+// nothing when it is transparent, else blended, chosen once for the run.
+inline void blend_constant(std::uint8_t* pixels, const std::uint32_t colour, const std::int64_t count,
+                           const bool opaque_target) noexcept {
+    if ((colour >> 24U) == 255U) {
+        for (std::int64_t index = 0; index < count; ++index, pixels += 4) std::memcpy(pixels, &colour, 4U);
+        return;
+    }
+    if (colour == 0U) return;
+    const std::uint32_t alpha_mask = opaque_target ? 0xFF000000U : 0U;
+    for (std::int64_t index = 0; index < count; ++index, pixels += 4) {
+        std::uint32_t pixel = 0U;
+        std::memcpy(&pixel, pixels, 4U);
+        const std::uint32_t blended = over_word(colour, pixel, alpha_mask);
+        std::memcpy(pixels, &blended, 4U);
     }
 }
 
@@ -337,7 +387,9 @@ void draw_row(const blit::BlitTarget& target, const blit::BlitClip& clip, const 
         area.bottom = std::min(area.bottom, row.coverage.top + static_cast<std::int64_t>(row.coverage.height));
     }
     if (area.right <= area.left || area.bottom <= area.top) return;
-    std::array<double, maximum_stops> steps_per_unit{};
+    // Left uninitialised past the spans: no span beyond them is read.
+    std::array<double, maximum_stops> steps_per_unit;
+    steps_per_unit[0] = 0.0;
     for (std::size_t span = 0U; span + 1U < row.ramp.offsets.size(); ++span) {
         const double width = static_cast<double>(row.ramp.offsets[span + 1U]) - static_cast<double>(row.ramp.offsets[span]);
         steps_per_unit[span] = width > 0.0 ? static_cast<double>(ramp_steps) / width : 0.0;
@@ -345,17 +397,32 @@ void draw_row(const blit::BlitTarget& target, const blit::BlitClip& clip, const 
     const RampView ramp{row.ramp.offsets.data(), row.ramp.offsets.size(), row.ramp.samples.data(),
                         row.ramp.samples.size() - 1U, steps_per_unit.data()};
     const ShadeChunk shade = shade_for(row.field, row.ramp.offsets.size());
-    std::array<std::uint32_t, chunk_pixels> colours{};
-    std::array<double, chunk_pixels> places{};
+    // A field the same along a row: every pixel of a row takes the place
+    // of its first (ux * x and vx * x are 0), so one colour per row; and a
+    // ramp of one stop is its one colour everywhere.
+    const bool across = row.field.ux == 0.0 && row.field.vx == 0.0;
+    const bool constant = across || row.ramp.offsets.size() == 1U;
+    // Left uninitialised: each chunk's shading writes what it reads.
+    std::array<std::uint32_t, chunk_pixels> colours;
+    std::array<double, chunk_pixels> places;
     for (std::int64_t y = area.top; y < area.bottom; ++y) {
         std::uint8_t* const line = target.pixels + static_cast<std::size_t>(y) * target.row_bytes;
         // The plane's row, once per row: the area lies within the plane.
         const std::uint8_t* const coverage_row =
             covered ? nullptr
                     : row.coverage.pixels.data() + static_cast<std::size_t>(y - row.coverage.top) * row.coverage.row_bytes;
+        if (constant) {
+            shade(row.field, ramp, area.left, y, 1, places.data(), colours.data());
+            if (covered && whole_clip) {
+                blend_constant(line + static_cast<std::size_t>(area.left) * 4U, colours[0], area.right - area.left,
+                               target.opaque);
+                continue;
+            }
+            std::fill(colours.begin() + 1, colours.end(), colours[0]);
+        }
         for (std::int64_t x = area.left; x < area.right; x += chunk_pixels) {
             const std::int64_t count = std::min(chunk_pixels, area.right - x);
-            shade(row.field, ramp, x, y, count, places.data(), colours.data());
+            if (!constant) shade(row.field, ramp, x, y, count, places.data(), colours.data());
             std::uint8_t* const pixels = line + static_cast<std::size_t>(x) * 4U;
             if (covered && whole_clip) {
                 blend_covered(pixels, colours.data(), count, target.opaque);

@@ -10,7 +10,8 @@
 // padding included, so a write past a row shows), on a target that keeps
 // alpha and on an opaque one, for every shape and spread, with ramps of one
 // to six stops (hard stops among them), with and without a coverage plane,
-// under whole-pixel, fractional and rounded clips. The field's own places
+// under whole-pixel, fractional and rounded clips, and with fields the same
+// along a row (shaded once per row). The field's own places
 // are checked at known points (the line's ends, the circle, the focus, the
 // quarter turns), and every refusal leaves the target as it was. GUI.Forms'
 // kernel lab proves the kernel against the old painter's pixels
@@ -182,6 +183,12 @@ Made make_case(corpus::Sequence& sequence, const gradient::Shape shape) {
     field.vx = -std::sin(angle) * scale * between(sequence, 0.5, 2.0);
     field.vy = std::cos(angle) * scale;
     field.v0 = between(sequence, -2.0, 2.0);
+    // A field the same along a row (a gradient across the rows), which the
+    // kernel shades once per row.
+    if (sequence.pick(4U) == 0U) {
+        field.ux = 0.0;
+        field.vx = 0.0;
+    }
     if (shape == gradient::Shape::focal) {
         const double reach = between(sequence, 0.0, 0.95);
         field.focus_u = std::cos(angle * 3.0) * reach;
