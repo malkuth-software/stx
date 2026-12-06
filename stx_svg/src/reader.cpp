@@ -2124,13 +2124,18 @@ std::span<std::byte> bytes_of(const std::unique_ptr<Chunk16[]>& block, const std
 
 OwnedDrawing read_drawing(const std::span<const char> svg, const Limits& limits) {
     OwnedDrawing owned{};
+    // The blocks are declared before the reader that builds into them, so
+    // they outlive it: ~Reader ends the document and storage it placed in
+    // the XML block (locals end in reverse order of declaration).
+    std::unique_ptr<Chunk16[]> xml_block{};
+    std::unique_ptr<Chunk16[]> work_block{};
     Reader reader{};
     const std::size_t xml_bytes = Reader::xml_block_bytes(svg, limits);
     if (xml_bytes == 0U) {
         owned.failure_.error = detail::valid_limits(limits) ? ReadError::input_too_large : ReadError::invalid_limits;
         return owned;
     }
-    const std::unique_ptr<Chunk16[]> xml_block = allocate_block(xml_bytes);
+    xml_block = allocate_block(xml_bytes);
     if (xml_block == nullptr) {
         owned.failure_.error = ReadError::out_of_memory;
         return owned;
@@ -2138,7 +2143,7 @@ OwnedDrawing read_drawing(const std::span<const char> svg, const Limits& limits)
     owned.failure_ = reader.parse(svg, limits, bytes_of(xml_block, xml_bytes));
     if (!owned.succeeded()) return owned;
     const std::size_t work_bytes = reader.work_bytes();
-    const std::unique_ptr<Chunk16[]> work_block = allocate_block(work_bytes);
+    work_block = allocate_block(work_bytes);
     if (work_block == nullptr) {
         owned.failure_.error = ReadError::out_of_memory;
         return owned;
