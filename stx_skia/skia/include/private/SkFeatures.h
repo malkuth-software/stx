@@ -161,11 +161,14 @@
 // ARM defines
 #if defined(__arm__) && (!defined(__APPLE__) || !TARGET_IPHONE_SIMULATOR)
     #define SK_CPU_ARM32
-#elif defined(__aarch64__)
+#elif defined(__aarch64__) || defined(_M_ARM64)
     #define SK_CPU_ARM64
 #endif
 
 // All 64-bit ARM chips have NEON.  Many 32-bit ARM chips do too.
+// stx: NEON stays keyed to __ARM_NEON alone, which clang defines on aarch64-pc-windows-msvc
+// too (and the scalar profile's +nosimd removes); SK_CPU_ARM64 above also names _M_ARM64
+// (windows-arm64, owner 2026-12-05), a no-op under clang, which defines __aarch64__ there.
 #if !defined(SK_ARM_HAS_NEON) && defined(__ARM_NEON)
     #define SK_ARM_HAS_NEON
 #endif

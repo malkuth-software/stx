@@ -6,7 +6,10 @@
 #                        Windows. execute_process reports "Illegal instruction" (Windows and
 #                        Linux) or "SIGILL".
 #   breakpoint           arm64: brk, SIGTRAP. execute_process reports "SIGTRAP" (Linux arm64)
-#                        or "Trace/breakpoint trap".
+#                        or "Trace/breakpoint trap"; on windows-arm64, STATUS_BREAKPOINT
+#                        (0x80000003), which it reports as "Breakpoint" (an expectation:
+#                        LLVM 22.1.8 lowers the trap to brk #1, AArch64InstrInfo.td, and no
+#                        windows-arm64 run has shown Windows' report of that brk yet).
 # Only that processor's trap passes: a normal exit with any status, the other trap, an abort,
 # a segmentation or bus fault, an access violation or a sanitizer report fails, so a mode
 # cannot pass by crashing for some other reason.
@@ -16,7 +19,7 @@
 if(TRAP STREQUAL "illegal_instruction")
     set(accepted "^(Illegal instruction|SIGILL)$")
 elseif(TRAP STREQUAL "breakpoint")
-    set(accepted "^(Trace/breakpoint trap|SIGTRAP)$")
+    set(accepted "^(Trace/breakpoint trap|SIGTRAP|Breakpoint)$")
 else()
     message(FATAL_ERROR "expect_stop.cmake: TRAP must be illegal_instruction or breakpoint, not \"${TRAP}\"")
 endif()
