@@ -88,6 +88,7 @@
 
 # e5c7c56 is 3dffef6 with batch_queue's GenMC runs under --disable-estimation (cf97f40,
 # recorded: 16 runs as expected) and the windows-arm64 frame records (1986cd0).
+# 31f7afc adds f8becd8 (mcp_tests waits for a backed-up output: the hang was the test's race).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "e5c7c56e0b2d79a8a3374a4d5efa1e1a0ddb089f"
+commit = "31f7afc7d73427f0501e91c5725255cce63adc02"
