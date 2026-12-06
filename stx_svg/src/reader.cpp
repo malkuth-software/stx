@@ -227,6 +227,9 @@ struct ReaderTables final {
     std::span<WalkFrame> frames{};
     std::span<stxlib::path_data::Verb> scratch_verbs{};
     std::span<stxlib::path_data::Point> scratch_points{};
+    // What reading the style sheets skipped (unsupported selectors and
+    // at-rules), added to the drawing's diagnostics when it is written.
+    Diagnostics rule_diagnostics{};
 };
 
 // What parse() learns for sizing the work block.
@@ -2030,7 +2033,8 @@ ReadFailure Reader::inspect(const std::span<std::byte> work_block) noexcept {
         }
         if (tag == Tag::style) {
             for (std::uint32_t child = nodes.first_child(node); child != 0U; child = nodes.next_sibling(child)) {
-                if (!nodes.element(child)) detail::read_rules(nodes.text(child), tables.rules, rules, ignored);
+                if (!nodes.element(child)) detail::read_rules(nodes.text(child), tables.rules, rules,
+                                                              tables.rule_diagnostics);
             }
         }
     }
@@ -2072,6 +2076,12 @@ ReadFailure Reader::write(const std::span<std::byte> drawing_block) noexcept {
     }
     header.frame = walker.frame();
     header.diagnostics = walker.diagnostics();
+    // The style sheets' skips, read once by inspect (saturating, as count_skipped).
+    for (std::size_t index = 0U; index < header.diagnostics.counts.size(); ++index) {
+        const std::uint64_t sum = static_cast<std::uint64_t>(header.diagnostics.counts[index]) +
+                                  (*tables_).rule_diagnostics.counts[index];
+        header.diagnostics.counts[index] = sum > 0xFFFFFFFFU ? 0xFFFFFFFFU : static_cast<std::uint32_t>(sum);
+    }
     std::memcpy(drawing_block.data(), &header, sizeof(header));
     stage_ = Stage::written;
     return failure_of(ReadError::none);
