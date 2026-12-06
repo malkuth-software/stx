@@ -2155,6 +2155,73 @@ non-inverse anti-aliased fill no longer changes its coverage inside the clip.
   (SkScan_AntiPath's rect path) and image and gradient rectangles keep Skia's seams of 1-7
   levels at band edges; they are separate scan converters.
 
+## Drawing kernels
+
+New stx_skia code, not converted Skia code: `include/stx_skia/draw_kernels.hpp` and
+`src/draw_kernels.cpp`, the canvas's draws entered below the canvas for GUI.Forms' frame
+executor (structure refactor K-3). Each kernel takes the target pixels, a scale-and-translate
+map, a clip and plain arguments, repeats the canvas's quick reject
+(`SkCanvas::internalQuickReject`) and makes the `skcpu::Draw` call `SkBitmapDevice` makes, with
+the same blitters beneath. There is no canvas, save stack or device.
+- **Maps:** `map_scaled`, `map_translated`, `map_post_translated` and `map_concatenated` apply
+  `SkM44::preScale`, `preTranslate`, `SkMatrix::postTranslate` and `SkM44::preConcat` in this
+  library, so a caller never redoes the canvas's float arithmetic.
+- **Clips:** a device rectangle is an `SkRasterClip` on the stack (a one-rectangle region, no
+  allocation). Anything else is a `PreparedClip`: the `SkRasterClip` the canvas's clip stack
+  would hold, built by the same `SkRasterClip::op` calls in the caller's order
+  (`SkRasterClipStack` and `SkCanvas::clipRect/clipRRect/clipPath/clipRegion`, including the
+  rectangle, oval and rounded-rectangle shortcuts of `clipPath` and the antialiasing switched
+  off for targets that need tiled scan conversion), built once and read const.
+- **Limit:** a target past 8191 pixels on a side is refused; the canvas would tile it.
+- **Kernels:** `fill_rect` (antialiased or hard), `fill_rrect`, `fill_drrect`, `stroke_rect`,
+  `stroke_rrect`, `draw_line`, `fill_path`, `stroke_path` (a `PreparedStroke` holds the paint and
+  its dash effect), `fill_rect_shaded` (a `PreparedShader` holds the shader in its two paints),
+  `clear_transparent`; `fill_rect_opaque` (an opaque hard-edged rectangle already clipped to a
+  rectangle: the colour premultiplied by `SkPreMultiplyColor` and stored with
+  `SkOpts::rect_memset32`, exactly what `SkARGB32_Blitter::blitRect` does for the legacy blitter
+  `SkBlitter::Choose` takes there: no dither, no colour-space step for sRGB to sRGB; with
+  `hard_fill_pixels`, `skcpu::Draw::drawRect`'s mapping and `SkScan::FillRect`'s rounding);
+  `blur_rrect` and `blur_path` (a `PreparedBlur` holds the blur paint and, where the draw core
+  would take one, the nine-patch it would take from the mask cache, made or found in the prepare
+  step; the kernel draws it with `SkMaskFilterDrawNine`); `mask_blit` (an A8 mask in one colour,
+  the pixels of a shader mask filter drawn over the mask's rectangle); `image_rect` (a
+  `PreparedImage` holds what `SkBitmapDevice::drawImageRect` decides before the matrix is read:
+  the pixels, the cleaned paint and sampling, the source-to-destination matrix, the route and its
+  image shader; the kernel then follows `skcpu::Draw::drawBitmap`, sprite blitter included).
+- **Imported files changed:** `src/core/SkMaskFilterBase.h/.cpp`: the static `draw_nine` is
+  now `SkMaskFilterDrawNine`, declared in the header (its body and both callers unchanged), and
+  `stx_skia::kernels::NinePatchAccess` is a friend, so the kernels can call
+  `filterRectsToNine`/`filterRRectToNine` at prepare time and draw the result later. The reference
+  profile keeps the pinned originals.
+- **Evidence:** `tests/draw_kernels.cpp` (`stx_skia_draw_kernel_contract`, candidate only)
+  draws each case through a raster canvas set up with the calls GUI.Forms' adapter makes and
+  through the kernel, over device scales 1, 1.5, 2 and 3, subpixel origins, sizes from under a
+  pixel to past the surface, radii, colours with alpha and four clips (the whole surface, a
+  rectangle that cuts, a rectangle then an antialiased rounded rectangle, a two-rectangle region
+  then a rectangle), and requires every byte, row padding included, to match. `fill_rect_opaque`
+  is compared with the canvas's hard-edged fill of opaque colours; blurs with local and
+  device-space rounded rectangles, rectangles and ovals, and with the inset shadow's even-odd
+  complement under a rounded clip; `mask_blit` with the shader mask filter draw; `image_rect`
+  with whole-image and strict source-rectangle draws, nearest and linear, at alphas, including
+  one-to-one whole-pixel placements that take the sprite blitter.
+
+Global and shared state on each kernel's path, read from the code (threads may run kernels at
+once on disjoint clip rectangles of one target):
+
+| Kernel | Shared state touched while drawing | What would have to change |
+| --- | --- | --- |
+| all | `skcpu::Draw` holds the target pixmap by value: copying it adds and drops a reference on the shared sRGB `SkColorSpace` (atomic). | Nothing for correctness; to remove the contended count, let `Draw` borrow its pixmap. |
+| all | `SkBlitter::Choose` reads the `SkOpts` tables and the raster pipeline's stage tables, fixed by `SkGraphics::Init` (`include/stx_skia/simd.hpp`) and read-only after; the blitter and pipeline live in a stack arena (`SkBlitterSizedArena`), which falls back to the heap past its size (the heap is thread-safe). | Nothing. |
+| `fill_path`, `stroke_path` | `SkPathPriv::Raw(path, kYes)` resolves and stores the caller's path's convexity in its `SkPathData` (a relaxed atomic, the same value from every thread); a non-identity map makes a transformed `SkPathData` per draw, which takes a new id from a process-wide atomic counter (`next_pathdata_unique_id`). | Nothing for correctness. To make nothing while drawing: prepare the device-space path once per map. |
+| `stroke_path`, strokes | The stroke outline (`skpathutils::FillPathWithPaint`) and dashes are built per draw in an `SkPathBuilder` (heap). | Prepare the stroked device path once per map and clip bounds. |
+| `fill_drrect` | `SkDevice::drawDRRect`'s even-odd path is built per draw (heap). | Prepare the path per placement. |
+| `fill_rect_opaque` | Reads `gSkForceRasterPipelineBlitter` (set only by stx_skia's own tests; the kernel then draws nothing, and the caller must use `fill_rect`). Otherwise the `SkOpts` row store only. | Nothing. |
+| `blur_rrect`, `blur_path` (nine-patch route) | The prepared mask belongs to the process-wide mask cache (`SkResourceCache`, behind its mutex): the prepare step looks it up or adds it and holds a reference; the kernel only reads the pixels it holds and builds the blitter in its stack arena. | Nothing for the kernel. Prepare touches the cache's mutex; keep prepares on one thread or out of parallel phases. |
+| `blur_rrect`, `blur_path` (full-mask route: ovals, rounded rectangles too small to stretch, rounded holes) | The draw core's own call: `DrawToMask` allocates the path's mask within the clip bounds and `filterMask` blurs it on every draw (heap); no cache lookup on this route (prepare saw the nine-patch refused before its lookup). | Prepare the blurred mask per placement (as GUI.Forms' retained shadow memo does) and draw it with `mask_blit`. |
+| `mask_blit` | Stack arena only. | Nothing. |
+| `image_rect` | The prepared image shader and bitmap are shared (reference counts, atomic). The shader route evaluates the image shader through the raster pipeline in the stack arena; mipmaps are read, never built. | Nothing. |
+| `PreparedClip` (prepare) | Antialiased clips allocate their runs; reference counted (atomic) when assigned. Kernels only read them. | Nothing. |
+
 ## Still required
 
 Refreshed 2026-10-27 after the support leftovers. The whole-library AST inventory counts 249
@@ -2209,3 +2276,46 @@ conversion evidence. Each unit also fixes defects, as before.
 
 The ledger records completed boundaries; it is not a count-based substitute for
 the full scope. Large unconverted portions remain and the goal stays active.
+
+## Blitters and generators
+
+New stx_skia code, not converted Skia code (drawing plan, sub-plans 3 and 6).
+- **Blitters:** `include/stx_skia/blit_kernels.hpp` in the Skia-free library `stx_skia_blit`
+  (`stx_skia::blit`): store, copy rows, blend pixels and blend coverage with a colour, each
+  plain, scaled and general-affine, under a rectangle clip (rounded, nested rounded) or a coverage
+  clip. Integer arithmetic ported from GUI.Forms' compositor at 8463af80f; every call validates
+  the target, the clip and all rows before it writes, and keeps its scratch on the stack.
+- **Generators:** `include/stx_skia/generator_kernels.hpp`: coverage of a rounded rectangle, a
+  ring, a rounded stroke, a line, a path and a prepared stroke outline (`SkScan::AntiFillPath`,
+  `FillPath` and `AntiHairLine` into a coverage-keeping blitter, over `SkPathRaw` views so no path
+  is built per call); gradient ramps (linear, radial, conic, focal; pad, repeat, reflect, decal)
+  from a 256-entry `PreparedRamp`; a prepared shader's pixels; coverage applied to pixels; SVG's
+  three-box blur; glyph masks combined. Each writes into caller scratch reserved once and refuses
+  with `scratch_too_small` rather than allocating.
+- **Gradient fill:** `include/stx_skia/gradient_kernels.hpp` in `stx_skia_blit`: linear, radial,
+  focal and conic fields under the caller's map (an elliptical radial is a radial under a map
+  that scales its axes apart), padded, repeated or reflected, from a ramp the caller samples in
+  linear light, weighted by coverage and blended with the blitters' arithmetic in one pass.
+- **Box shadows:** `include/stx_skia/shadow_kernels.hpp`: an outer shadow (a blurred rounded
+  rectangle) and an inset one (the even-odd complement of a hole, blurred, under an antialiased
+  rounded clip), blended a coverage row at a time from the nine-patch or plain mask, in caller
+  scratch reserved once.
+- **Glyph runs:** `include/stx_skia/glyph_kernels.hpp` in `stx_skia_blit`: a run of prepared
+  coverage pieces combined row by row (c + p (255 - c) / 255 in piece order, as the old painter's
+  plane) and blended with one colour, the plane never laid out.
+- **Imported files changed:** none.
+- **Evidence:** `tests/blit_kernels.cpp` (`stx_skia_blit_kernel_contract`) against the
+  compositor's per-pixel arithmetic, byte for byte; `tests/generator_kernels.cpp`
+  (`stx_skia_generator_kernel_contract`, candidate only) against the raster canvas (shapes within
+  1, gradients within 3), per-pixel references (ramp entries, blur, glyph combine, coverage
+  product) exactly, and every generator on two threads with separate scratch.
+- **Evidence, gradient fill:** `tests/gradient_kernels.cpp` (`stx_skia_gradient_kernel_contract`)
+  against a per-pixel reference exactly; GUI.Forms' kernel lab (`gradient_proof`) against the old
+  painter's pixels within 4.
+- **Evidence, box shadows:** `tests/shadow_kernels.cpp` (`stx_skia_shadow_kernel_contract`)
+  against the canvas within the measured difference per kind (largest 13, outer complex rounded
+  rectangles at small sigma; insets 7; the cause is not yet found); GUI.Forms' kernel lab
+  (`shadow_proof`) against the old painter's pixels within 4.
+- **Evidence, glyph runs:** `tests/glyph_kernels.cpp` (`stx_skia_glyph_kernel_contract`) against
+  the plane and its blend, byte for byte; GUI.Forms' kernel lab (`glyph_proof`) against the old
+  painter's composite exactly.

@@ -4,9 +4,11 @@
 # as TRAP:
 #   illegal_instruction  x86-64: ud2, SIGILL; STATUS_ILLEGAL_INSTRUCTION (0xC000001D) on
 #                        Windows. execute_process reports "Illegal instruction" (Windows and
-#                        Linux) or "SIGILL".
-#   breakpoint           arm64: brk, SIGTRAP. execute_process reports "SIGTRAP" (Linux arm64)
-#                        or "Trace/breakpoint trap".
+#                        Linux) or "SIGILL". Also windows-arm64: Windows reports Clang's
+#                        AArch64 trap as an illegal instruction too (windows-11-arm, run
+#                        47604482894: "Illegal instruction" for every stop test).
+#   breakpoint           arm64 on Linux and macOS: brk, SIGTRAP. execute_process reports
+#                        "SIGTRAP" (Linux arm64) or "Trace/breakpoint trap".
 # Only that processor's trap passes: a normal exit with any status, the other trap, an abort,
 # a segmentation or bus fault, an access violation or a sanitizer report fails, so a mode
 # cannot pass by crashing for some other reason.

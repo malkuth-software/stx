@@ -77,6 +77,23 @@
 # plan's exact heap bytes before make, which stx_vorbis charges to its
 # memory limit.
 
+# Then ff5d61f (claude/stxlib-math-h): STXlib's own math.h on every
+# target, and the Loop::retire lifetime fix.
+
+# e654467 is ff5d61f with the windows-arm64 track (arm64 libc++ toolchain, the
+# arm64 Windows switches).
+# stx_svg (2026-12-05): stxlib::path_data, the one SVG path data reader (b63b6bd).
+# 3dffef6 is e654467 with the batch queue (claude/batch-queue round 3, 5426cd5) and
+# b63b6bd.
+
+# e5c7c56 is 3dffef6 with batch_queue's GenMC runs under --disable-estimation (cf97f40,
+# recorded: 16 runs as expected) and the windows-arm64 frame records (1986cd0).
+# 31f7afc adds f8becd8 (mcp_tests waits for a backed-up output: the hang was the test's race).
+# 4ab5d19 (step 13) adds the batch queue's IC declaration and record (da2c79d), the
+# web fixes (149636a: path_data offsets, wasm32 stack, math_header references) and
+# the deductions regenerated.
+# ef8c20b is STXlib main after the step 13 merges (stxlib#21, and stxlib#22: the
+# Windows own runtime's spin hint and barrier on arm64).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "0a628de3ab02926d8d243496c527761a2feed063"
+commit = "ef8c20bb881fcc90b079e10c1d9570990ae19118"

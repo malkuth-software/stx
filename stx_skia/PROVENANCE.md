@@ -367,3 +367,44 @@ packed writers, stream copying, the other SkStreamPriv helpers and SkMD5 had no 
 or GUI.Forms; only our own tests used them. baseline/skia holds the intake SkStream.h, SkStream.cpp
 and SkStreamPriv.h (taken from 490c9bd4, before the candidate's later stream fixes) and SkMD5,
 moved unchanged; the reference build compiles them. The kept parts are carried over verbatim.
+
+## Drawing kernels
+
+`include/stx_skia/draw_kernels.hpp`, `src/draw_kernels.cpp` and `tests/draw_kernels.cpp` are
+original project additions (GUI.Forms structure refactor K-3, 2026-12-03). The kernels call the
+retained Skia draw core and repeat, in this library's own code, the steps `SkCanvas` and
+`SkBitmapDevice` take around it (quick reject, raster clip operations, the untiled draw); those
+steps are described from the imported `SkCanvas.cpp`, `SkBitmapDevice.cpp`, `SkDevice.cpp` and
+`SkRasterClipStack.h`, which are unchanged. `SkMaskFilterBase.h/.cpp` change only to let the
+kernels reach the nine-patch steps (the static `draw_nine` named `SkMaskFilterDrawNine` and
+declared, and a friend declaration); the reference build keeps the pinned originals. docs/CONVERSION.md "Drawing
+kernels" records the kernels, their evidence and the shared state on their paths.
+
+## Blitters and generators
+
+`include/stx_skia/blit_kernels.hpp`, `src/blit_kernels.cpp` and `tests/blit_kernels.cpp` port
+GUI.Forms' compositor (`src/core/text/composite/text_composite.*` at gui_forms 8463af80f, MIT,
+same owner) into this library: the 1/256 clip coverage, the 64-pixel block kernels, the scaled
+sample stepping, the separable blends and the polygon clip-mask rasterizer, restated over rows
+of arguments with no state. The test's reference is a copy of the compositor's per-pixel path.
+`include/stx_skia/generator_kernels.hpp`, `src/generator_kernels.cpp` and
+`tests/generator_kernels.cpp` are original project additions (drawing plan, sub-plan 6,
+2026-12-03); the shape generators call the retained `SkScan` converters into their own
+`SkBlitter` subclass. The glyph combine follows GUI.Forms' glyph-run rasterizer. No imported
+Skia file changes for either.
+
+`include/stx_skia/gradient_kernels.hpp`, `src/gradient_kernels.cpp` and `tests/gradient_kernels.cpp`
+(kernel lab, 2026-12-04) are original: GUI.Forms' gradient fill (linear, radial, elliptical by the
+caller's map, focal, conic) from a ramp interpolated in linear light, in `stx_skia_blit`; the conic
+uses the polynomial of Skia's `xy_to_unit_angle`, restated.
+
+`include/stx_skia/shadow_kernels.hpp`, `src/shadow_kernels.cpp` and `tests/shadow_kernels.cpp`
+(kernel lab, 2026-12-04) are original: outer and inset box shadows of a rounded rectangle taking
+the routes of `SkBlurMaskFilterImpl` (rectangle profile, nine-patch, whole mask) through the
+retained `SkBlurMask`, `SkMaskBlurFilter` and `SkScan` code; the square clip restates the
+upright-edge branch of `SkScan_AAAPath.cpp`. No imported Skia file changes.
+
+`include/stx_skia/glyph_kernels.hpp`, `src/glyph_kernels.cpp` and `tests/glyph_kernels.cpp`
+(kernel lab, 2026-12-04) are original: a run of prepared glyph coverage pieces blended with one
+colour, the pieces combined per row as GUI.Forms' `composite_pieces` lays them into its plane,
+in `stx_skia_blit`.

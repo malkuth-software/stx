@@ -1,0 +1,88 @@
+name: stx windows-arm64
+# stx on windows-arm64 (owner, 2026-12-05, windows-arm64 study, D7): on
+# checkpoint pull requests (head checkpoint/*), on a schedule and by hand
+# until the job is green; then its steps join stx-packages.yml and
+# stx-skia.yml as a windows-11-arm leg on every pull request. Other pull
+# requests skip it.
+#
+# On GitHub's windows-11-arm runner (the test gate, D7), built natively with
+# MSYS2's CLANGARM64 toolchain (aarch64-w64-windows-gnu; a native cmake, so
+# CMAKE_SYSTEM_PROCESSOR is ARM64):
+# - the packages, as stx-packages.yml builds them: stx_zlib, stx_png and
+#   stx_rtf2md built, tested, installed, relocated and consumed;
+# - stx_skia's candidate and scalar profiles, tested, with the instruction-set
+#   comparison (the NEON paths against the scalar reference) and the
+#   Release-check stops, whose arm64 trap on Windows is the open point
+#   cmake/expect_stop.cmake names.
+# GUI.Forms builds the shipped windows-arm64 product for
+# aarch64-pc-windows-msvc on STXlib's own runtime; stx's packages are built
+# there as part of it.
+#
+# Toolchain: MSYS2's CLANGARM64 carries only its current LLVM; the job prints
+# the version and warns when it is not 22.1.8 (the harness's pinned archive is
+# the x64 CLANG64 tree).
+on:
+  pull_request:
+  schedule:
+    - cron: '23 5 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: stx-windows-arm64-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+jobs:
+  windows-arm64:
+    name: stx (windows-11-arm)
+    if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'checkpoint/') }}
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: false
+          install: >-
+            mingw-w64-clang-aarch64-clang
+            mingw-w64-clang-aarch64-lld
+            mingw-w64-clang-aarch64-cmake
+            mingw-w64-clang-aarch64-ninja
+            mingw-w64-clang-aarch64-python
+      - name: Compiler
+        run: |
+          clang++ --version | head -2
+          clang++ --version | head -1 | grep -q ' 22\.1\.8' || echo "::warning::LLVM is not 22.1.8 on windows-arm64 (MSYS2 carries only its current LLVM): $(clang++ --version | head -1)"
+          clang++ -dumpmachine | grep -q '^aarch64-' || { echo "::error::not an aarch64 compiler: $(clang++ -dumpmachine)"; exit 1; }
+      - name: Build, test and install the packages
+        run: |
+          set -eu
+          sdk="$GITHUB_WORKSPACE/.build/stx-sdk-original"
+          common="-G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release"
+          for package in stx_zlib stx_png stx_rtf2md; do
+            cmake -S $package -B .build/$package $common -DCMAKE_PREFIX_PATH="$sdk" -DCMAKE_INSTALL_PREFIX="$sdk"
+            cmake --build .build/$package --parallel 4
+            ctest --test-dir .build/$package --output-on-failure --timeout 60
+            cmake --install .build/$package
+          done
+      - name: Consume the relocated installation
+        run: |
+          set -eu
+          relocated="$GITHUB_WORKSPACE/.build/stx-sdk-relocated"
+          mv .build/stx-sdk-original "$relocated"
+          for package in stx_zlib stx_png stx_rtf2md; do
+            cmake -S $package/tests/installed -B .build/installed-$package -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
+              -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$relocated"
+            cmake --build .build/installed-$package --parallel 4
+            ctest --test-dir .build/installed-$package --output-on-failure --timeout 60
+          done
+      - name: stx_skia candidate and scalar profiles
+        working-directory: stx_skia
+        run: |
+          set -eu
+          BUILD_JOBS=4 sh tools/build_native.sh candidate
+          BUILD_JOBS=4 sh tools/build_native.sh candidate-scalar
+          python -B tools/compare_isa.py build/candidate-scalar build/candidate --json build/isa-candidate.json

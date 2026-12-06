@@ -88,6 +88,39 @@ if(STX_SKIA_SANITIZE)
         -fno-sanitize=vptr -fno-omit-frame-pointer)
     target_link_options(stx_skia_swizzle PUBLIC -fsanitize=address,undefined)
 endif()
+# The blitters (include/stx_skia/blit_kernels.hpp), the gradient fill (gradient_kernels.hpp)
+# and the glyph run blend (glyph_kernels.hpp): integer kernels over plain pixel and coverage
+# rows that link no Skia code either, so a host drawing without Skia (GUI.Forms' shared
+# composite) links them beside the swizzle kernel.
+# They are this tree's own (the reference pin has none), so the baseline profile
+# builds them from here too, with only their three headers on the include path:
+# the reference library's headers stay the only other stx_skia headers seen.
+set(stx_blit_include "${CMAKE_CURRENT_SOURCE_DIR}/include")
+if(STX_SKIA_BASELINE)
+    set(stx_blit_include "${CMAKE_CURRENT_BINARY_DIR}/blit_include")
+    foreach(stx_blit_header IN ITEMS blit_kernels.hpp gradient_kernels.hpp glyph_kernels.hpp)
+        configure_file(${CMAKE_CURRENT_SOURCE_DIR}/include/stx_skia/${stx_blit_header}
+                       ${stx_blit_include}/stx_skia/${stx_blit_header} COPYONLY)
+    endforeach()
+endif()
+add_library(stx_skia_blit STATIC ${CMAKE_CURRENT_SOURCE_DIR}/src/blit_kernels.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/gradient_kernels.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/glyph_kernels.cpp)
+add_library(stx_skia::blit ALIAS stx_skia_blit)
+set_target_properties(stx_skia_blit PROPERTIES EXPORT_NAME blit
+    POSITION_INDEPENDENT_CODE ON)
+target_compile_features(stx_skia_blit PUBLIC cxx_std_20)
+target_include_directories(stx_skia_blit PUBLIC
+    $<BUILD_INTERFACE:${stx_blit_include}>
+    $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    target_compile_options(stx_skia_blit PRIVATE -fno-exceptions -fno-rtti -ffp-contract=off)
+endif()
+if(STX_SKIA_SANITIZE)
+    target_compile_options(stx_skia_blit PUBLIC -fsanitize=address,undefined
+        -fno-sanitize=vptr -fno-omit-frame-pointer)
+    target_link_options(stx_skia_blit PUBLIC -fsanitize=address,undefined)
+endif()
 # The package config and version file, installed with whichever targets the export holds.
 function(stx_skia_install_package)
     install(FILES LICENSE LICENSE-Skia DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/stx_skia)
@@ -105,7 +138,8 @@ endfunction()
 # directory and the package config (stx_skia::swizzle alone).
 if(STX_SKIA_SWIZZLE_ONLY)
     if(STX_SKIA_INSTALL)
-        install(TARGETS stx_skia_swizzle EXPORT stx_skiaTargets ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+        install(TARGETS stx_skia_swizzle stx_skia_blit EXPORT stx_skiaTargets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
         install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
         stx_skia_install_package()
     endif()
@@ -113,11 +147,14 @@ if(STX_SKIA_SWIZZLE_ONLY)
 endif()
 add_library(stx_skia STATIC ${stx_sources} ${stx_library_root}/src/pixel_storage.cpp)
 if(NOT STX_SKIA_BASELINE)
-    # The SIMD tiers (include/stx_skia/simd.hpp) are this tree's; the reference has none.
-    target_sources(stx_skia PRIVATE src/simd.cpp)
+    # The SIMD tiers (include/stx_skia/simd.hpp) and the drawing kernels
+    # (include/stx_skia/draw_kernels.hpp), the generators (generator_kernels.hpp) and the box
+    # shadows (shadow_kernels.hpp) are this tree's; the reference has none of them.
+    target_sources(stx_skia PRIVATE src/simd.cpp src/draw_kernels.cpp src/generator_kernels.cpp
+                                   src/shadow_kernels.cpp)
 endif()
 add_library(stx_skia::stx_skia ALIAS stx_skia)
-target_link_libraries(stx_skia PUBLIC stx_skia_swizzle)
+target_link_libraries(stx_skia PUBLIC stx_skia_swizzle stx_skia_blit)
 target_compile_features(stx_skia PUBLIC cxx_std_20)
 if(STX_SKIA_BASELINE)
     target_include_directories(stx_skia BEFORE PUBLIC
@@ -169,8 +206,12 @@ if(STX_SKIA_TESTS)
     enable_testing()
     find_package(Threads REQUIRED)
     # The Release-check trap every stop test must end in (cmake/expect_stop.cmake): Clang's
-    # __builtin_trap is an illegal instruction (ud2) on x86-64 and a breakpoint (brk) on arm64.
+    # __builtin_trap is an illegal instruction (ud2) on x86-64 and a breakpoint (brk) on arm64,
+    # except on Windows arm64, where the windows-11-arm runner reports it as an illegal
+    # instruction (STATUS_ILLEGAL_INSTRUCTION; all 41 stop tests, run 47604482894).
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        set(stx_skia_release_trap illegal_instruction)
+    elseif(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         set(stx_skia_release_trap illegal_instruction)
     elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         set(stx_skia_release_trap breakpoint)
@@ -664,6 +705,55 @@ if(STX_SKIA_TESTS)
                  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_borrowed_data_tests>
                          -DMODE=--outlive -DTRAP=${stx_skia_release_trap}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
+        # The drawing kernels against the canvas calls they replace, byte for byte.
+        add_executable(stx_skia_draw_kernel_tests tests/draw_kernels.cpp)
+        target_link_libraries(stx_skia_draw_kernel_tests PRIVATE stx_skia)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(stx_skia_draw_kernel_tests PRIVATE -fno-rtti -ffp-contract=off)
+        endif()
+        add_test(NAME stx_skia_draw_kernel_contract COMMAND stx_skia_draw_kernel_tests)
+        set_tests_properties(stx_skia_draw_kernel_contract PROPERTIES TIMEOUT 60)
+        # The blitters against GUI.Forms' compositor's per-pixel arithmetic, byte for byte; no Skia.
+        add_executable(stx_skia_blit_kernel_tests tests/blit_kernels.cpp)
+        target_link_libraries(stx_skia_blit_kernel_tests PRIVATE stx_skia_blit)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(stx_skia_blit_kernel_tests PRIVATE -fno-rtti -ffp-contract=off)
+        endif()
+        add_test(NAME stx_skia_blit_kernel_contract COMMAND stx_skia_blit_kernel_tests)
+        set_tests_properties(stx_skia_blit_kernel_contract PROPERTIES TIMEOUT 60)
+        # The generators against the canvas and per-pixel references, and on two threads with
+        # separate scratch.
+        add_executable(stx_skia_generator_kernel_tests tests/generator_kernels.cpp)
+        target_link_libraries(stx_skia_generator_kernel_tests PRIVATE stx_skia Threads::Threads)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(stx_skia_generator_kernel_tests PRIVATE -fno-rtti -ffp-contract=off)
+        endif()
+        add_test(NAME stx_skia_generator_kernel_contract COMMAND stx_skia_generator_kernel_tests)
+        set_tests_properties(stx_skia_generator_kernel_contract PROPERTIES TIMEOUT 60)
+        # The glyph run blend against the old painter's plane and blend, byte for byte; no Skia.
+        add_executable(stx_skia_glyph_kernel_tests tests/glyph_kernels.cpp)
+        target_link_libraries(stx_skia_glyph_kernel_tests PRIVATE stx_skia_blit)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(stx_skia_glyph_kernel_tests PRIVATE -fno-rtti -ffp-contract=off)
+        endif()
+        add_test(NAME stx_skia_glyph_kernel_contract COMMAND stx_skia_glyph_kernel_tests)
+        set_tests_properties(stx_skia_glyph_kernel_contract PROPERTIES TIMEOUT 60)
+        # The box shadows against the canvas, within the measured difference per kind.
+        add_executable(stx_skia_shadow_kernel_tests tests/shadow_kernels.cpp)
+        target_link_libraries(stx_skia_shadow_kernel_tests PRIVATE stx_skia)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(stx_skia_shadow_kernel_tests PRIVATE -fno-rtti -ffp-contract=off)
+        endif()
+        add_test(NAME stx_skia_shadow_kernel_contract COMMAND stx_skia_shadow_kernel_tests)
+        set_tests_properties(stx_skia_shadow_kernel_contract PROPERTIES TIMEOUT 60)
+        # The gradient fill against a per-pixel reference, byte for byte; no Skia.
+        add_executable(stx_skia_gradient_kernel_tests tests/gradient_kernels.cpp)
+        target_link_libraries(stx_skia_gradient_kernel_tests PRIVATE stx_skia_blit)
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+            target_compile_options(stx_skia_gradient_kernel_tests PRIVATE -fno-rtti -ffp-contract=off)
+        endif()
+        add_test(NAME stx_skia_gradient_kernel_contract COMMAND stx_skia_gradient_kernel_tests)
+        set_tests_properties(stx_skia_gradient_kernel_contract PROPERTIES TIMEOUT 60)
         add_executable(stx_skia_canvas_restore_tests tests/canvas_restore.cpp)
         target_link_libraries(stx_skia_canvas_restore_tests PRIVATE stx_skia)
         add_test(NAME stx_skia_canvas_restore_contract COMMAND stx_skia_canvas_restore_tests)
@@ -933,7 +1023,7 @@ endif()
 if(NOT STX_SKIA_INSTALL)
     return()
 endif()
-install(TARGETS stx_skia stx_skia_swizzle EXPORT stx_skiaTargets
+install(TARGETS stx_skia stx_skia_swizzle stx_skia_blit EXPORT stx_skiaTargets
     ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(DIRECTORY skia/include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/stx_skia/skia/include
