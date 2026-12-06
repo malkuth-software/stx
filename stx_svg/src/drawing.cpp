@@ -16,7 +16,8 @@ namespace {
 constexpr std::array<std::size_t, table_count> record_bytes{
     sizeof(Verb),  sizeof(Point),     sizeof(Path),     sizeof(Map),       sizeof(Paint),
     sizeof(Stroke), sizeof(Draw),     sizeof(Gradient), sizeof(Stop),      sizeof(std::uint32_t),
-    sizeof(Clip),  sizeof(ClipShape), sizeof(Slot),     sizeof(Label),     sizeof(char)};
+    sizeof(Clip),  sizeof(ClipShape), sizeof(Slot),     sizeof(Label),     sizeof(char),
+    sizeof(Mask),  sizeof(Draw)};
 
 constexpr std::size_t maximum_block_bytes = 0xFFFFFFFFU;
 
@@ -99,6 +100,8 @@ struct Tables final {
     std::span<const Slot> slots{};
     std::span<const Label> labels{};
     std::size_t name_bytes{0U};
+    std::span<const Mask> masks{};
+    std::span<const Draw> mask_draws{};
 };
 
 template <typename Record>
@@ -190,13 +193,21 @@ bool valid_gradients(const Tables& tables) noexcept {
     return true;
 }
 
-bool valid_draws(const Tables& tables) noexcept {
+// One draws table: its records in range, its group brackets balanced, and
+// (`brackets` for the mask draws) its mask brackets balanced and matching
+// their records; the main table holds no mask brackets.
+bool valid_draw_run(const Tables& tables, const std::span<const Draw> draws, const bool brackets) noexcept {
     std::size_t depth = 0U;
-    for (const Draw& draw : tables.draws) {
+    // The end_mask index each open mask's record names, innermost last.
+    std::array<std::size_t, maximum_mask_nesting> mask_ends{};
+    std::size_t masks_open = 0U;
+    for (std::size_t at = 0U; at < draws.size(); ++at) {
+        const Draw& draw = draws[at];
         if (!unit_interval(draw.opacity) || !finite_box(draw.box)) return false;
         if (static_cast<std::uint8_t>(draw.rule) > 1U) return false;
         if (!optional_in_range(draw.clip, tables.clips.size())) return false;
         if (!optional_in_range(draw.label, tables.labels.size())) return false;
+        if (!optional_in_range(draw.mask, tables.masks.size())) return false;
         switch (draw.kind) {
         case DrawKind::stroke:
             if (!in_range(draw.stroke, tables.strokes.size())) return false;
@@ -210,11 +221,38 @@ bool valid_draws(const Tables& tables) noexcept {
             if (depth == 0U) return false;
             --depth;
             break;
+        case DrawKind::begin_mask: {
+            if (!brackets || draw.mask == no_index) return false;
+            // The record's run starts after this bracket and ends at its
+            // end_mask.
+            const Mask& mask = tables.masks[draw.mask];
+            const std::size_t end = static_cast<std::size_t>(mask.first_draw) + mask.draw_count;
+            if (mask.first_draw != at + 1U || end >= draws.size() || masks_open >= mask_ends.size()) return false;
+            // Inside the enclosing mask's run.
+            if (masks_open != 0U && end >= mask_ends[masks_open - 1U]) return false;
+            mask_ends[masks_open] = end;
+            ++masks_open;
+            break;
+        }
+        case DrawKind::end_mask:
+            if (!brackets || masks_open == 0U || mask_ends[masks_open - 1U] != at) return false;
+            --masks_open;
+            break;
         default: return false;
         }
     }
-    const bool balanced = depth == 0U;
+    const bool balanced = depth == 0U && masks_open == 0U;
     return balanced;
+}
+
+bool valid_draws(const Tables& tables) noexcept {
+    for (const Mask& mask : tables.masks) {
+        if (static_cast<std::uint8_t>(mask.mode) > 1U || mask.has_region > 1U || !finite_box(mask.region)) return false;
+        if (mask.has_region != 0U && !in_range(mask.region_map, tables.maps.size())) return false;
+        if (!run_in_range(mask.first_draw, mask.draw_count, tables.mask_draws.size())) return false;
+    }
+    const bool valid = valid_draw_run(tables, tables.draws, false) && valid_draw_run(tables, tables.mask_draws, true);
+    return valid;
 }
 
 bool valid_clips_and_names(const Tables& tables) noexcept {
@@ -346,6 +384,8 @@ Drawing Drawing::open(const std::span<const std::byte> block, OpenError& error) 
     tables.slots = table_at<Slot>(own, header.tables[12]);
     tables.labels = table_at<Label>(own, header.tables[13]);
     tables.name_bytes = header.tables[14].count;
+    tables.masks = table_at<Mask>(own, header.tables[15]);
+    tables.mask_draws = table_at<Draw>(own, header.tables[16]);
     error = OpenError::bad_record;
     if (!valid_geometry(tables) || !valid_paints(tables) || !valid_gradients(tables)) return empty;
     if (!valid_draws(tables) || !valid_clips_and_names(tables) || !valid_frame(header.frame)) return empty;
@@ -378,6 +418,17 @@ std::span<const Clip> Drawing::clips() const noexcept { return table<Clip>(Table
 std::span<const ClipShape> Drawing::clip_shapes() const noexcept { return table<ClipShape>(Table::clip_shapes); }
 std::span<const Slot> Drawing::slots() const noexcept { return table<Slot>(Table::slots); }
 std::span<const Label> Drawing::labels() const noexcept { return table<Label>(Table::labels); }
+std::span<const Mask> Drawing::masks() const noexcept { return table<Mask>(Table::masks); }
+std::span<const Draw> Drawing::mask_draws() const noexcept { return table<Draw>(Table::mask_draws); }
+
+std::span<const Draw> Drawing::mask_content(const std::uint32_t mask) const noexcept {
+    const std::span<const Mask> all = masks();
+    if (!in_range(mask, all.size())) return std::span<const Draw>();
+    const std::span<const Draw> draws = mask_draws();
+    if (!run_in_range(all[mask].first_draw, all[mask].draw_count, draws.size())) return std::span<const Draw>();
+    const std::span<const Draw> content = draws.subspan(all[mask].first_draw, all[mask].draw_count);
+    return content;
+}
 
 std::string_view Drawing::names() const noexcept {
     const std::span<const char> characters = table<char>(Table::names);

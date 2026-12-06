@@ -160,6 +160,9 @@ enum class DrawKind : std::uint8_t {
     stroke = 1,
     begin_group = 2,
     end_group = 3,
+    // Only in the mask draws table: the brackets around a mask's content.
+    begin_mask = 4,
+    end_mask = 5,
 };
 
 // One step of the drawing. fill and stroke: `path` through `map`, painted
@@ -169,7 +172,9 @@ enum class DrawKind : std::uint8_t {
 // drawn to a layer, composited at `opacity` inside `clip`. `box` bounds
 // what the draw covers in user space (strokes widened); a group's box is
 // its clip's, or empty when it has none. `label` names the element it came
-// from.
+// from. `mask`: a begin_group's mask (Mask), applied to the group's layer
+// before it is composited, or the mask a begin_mask opens; no_index
+// otherwise.
 struct Draw final {
     DrawKind kind{DrawKind::fill};
     FillRule rule{FillRule::nonzero};
@@ -179,8 +184,40 @@ struct Draw final {
     std::uint32_t map{no_index};
     std::uint32_t clip{no_index};
     std::uint32_t label{no_index};
+    std::uint32_t mask{no_index};
     float opacity{1.0F};
     Box box{};
+};
+
+// How a mask's content becomes its weight: SVG's luminance (mask-type
+// luminance, the default: 0.2126 R + 0.7152 G + 0.0722 B of the
+// premultiplied content, so luminance times alpha, on the sRGB-encoded
+// values) or its alpha (mask-type alpha).
+enum class MaskMode : std::uint8_t {
+    luminance = 0,
+    alpha = 1,
+};
+
+// A mask (SVG 1.1 section 14.4): its content is the run of `draw_count`
+// draws of the mask draws table from `first_draw` (between its begin_mask
+// and end_mask, with the content's own masks' runs nested inside, which a
+// player skips by their records). The content is drawn to a layer of its
+// own, in the drawing's user space through each draw's map, and read by
+// `mode`; outside the mask region the weight is 0. The region, when
+// `has_region` is 1, is `region` through the map `region_map`; without
+// one (a group's mask in bounding-box units, whose box the reader does not
+// know) the content alone bounds it.
+// How deeply masks' content may nest (a masked element inside a mask's
+// content, and so on).
+inline constexpr std::size_t maximum_mask_nesting = 32U;
+
+struct Mask final {
+    std::uint32_t first_draw{0U};
+    std::uint32_t draw_count{0U};
+    std::uint32_t region_map{no_index};
+    std::uint8_t has_region{0U};
+    MaskMode mode{MaskMode::luminance};
+    Box region{};
 };
 
 enum class GradientKind : std::uint8_t {
@@ -316,8 +353,10 @@ enum class Skipped : std::uint8_t {
     image = 1,
     pattern = 2,
     marker = 3,
-    // A mask's content is drawn unmasked; a filter's unfiltered
-    // (DESIGN_OUTPUT_FIRST.md, Q5).
+    // A mask the drawing cannot hold, drawn unmasked: one used inside its
+    // own content (a cycle), or content in bounding-box units on a group,
+    // whose box the reader does not know. A filter's content is drawn
+    // unfiltered (DESIGN_OUTPUT_FIRST.md, Q5).
     mask = 4,
     filter = 5,
     foreign_object = 6,
@@ -385,9 +424,11 @@ enum class Table : std::uint8_t {
     slots = 12,
     labels = 13,
     names = 14,
+    masks = 15,
+    mask_draws = 16,
 };
 
-inline constexpr std::size_t table_count = 15U;
+inline constexpr std::size_t table_count = 17U;
 
 // The entries of each table, as the reader counts them before it writes.
 struct Counts final {
@@ -400,7 +441,8 @@ struct Counts final {
 };
 
 inline constexpr std::uint32_t drawing_magic = 0x44475653U; // "SVGD" little-endian
-inline constexpr std::uint16_t drawing_version = 1U;
+// 2: masks (the masks and mask draws tables, Draw::mask).
+inline constexpr std::uint16_t drawing_version = 2U;
 
 // The block's first bytes.
 struct TableRun final {
@@ -467,6 +509,10 @@ public:
     [[nodiscard]] std::span<const Slot> slots() const noexcept;
     [[nodiscard]] std::span<const Label> labels() const noexcept;
     [[nodiscard]] std::string_view names() const noexcept;
+    [[nodiscard]] std::span<const Mask> masks() const noexcept;
+    // Every mask's content with its brackets; mask_content gives one mask's.
+    [[nodiscard]] std::span<const Draw> mask_draws() const noexcept;
+    [[nodiscard]] std::span<const Draw> mask_content(std::uint32_t mask) const noexcept;
 
     // A run of the names table (offsets were checked by open()).
     [[nodiscard]] std::string_view name(std::uint32_t offset, std::uint32_t bytes) const noexcept;

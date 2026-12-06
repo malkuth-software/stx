@@ -368,7 +368,16 @@ void apply_declaration(Style& style, const Style& parent, const std::string_view
             valid = false;
         }
     } else if (name == "mask") {
-        own.masked = inherit ? parent.own.masked : value != "none";
+        std::string_view id{};
+        if (inherit) {
+            own.mask = parent.own.mask;
+        } else if (value == "none") {
+            own.mask = std::string_view();
+        } else if (parse_url(value, id)) {
+            own.mask = id;
+        } else {
+            valid = false;
+        }
     } else if (name == "filter") {
         own.filtered = inherit ? parent.own.filtered : value != "none";
     } else if (name == "vector-effect") {

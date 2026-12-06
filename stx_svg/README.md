@@ -4,7 +4,8 @@ The SVG reader: SVG text to a flat, immutable drawing in bounded memory,
 and packs of pre-read drawings for builds that embed their icons.
 
 - `include/stx_svg/drawing.hpp`: the drawing (draws, paths, paints, slots,
-  gradients with ready ramps, clips, labels, frame, diagnostics) and its
+  gradients with ready ramps, clips, masks with their content, labels,
+  frame, diagnostics) and its
   validation.
 - `include/stx_svg/reader.hpp`: the reader in four steps over three caller
   blocks, its limits and its named refusals; `read_drawing` for callers that

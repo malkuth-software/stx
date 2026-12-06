@@ -8,8 +8,10 @@
 #include "stx_svg/pack.hpp"
 #include "stx_svg/reader.hpp"
 
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -237,7 +239,60 @@ void test_frame_map() {
 
 } // namespace
 
+// Masks as a class: a masked shape and a masked group are groups naming
+// their mask; each mask's content is its own run of the mask draws table,
+// bracketed, with the region and mode the file gives; a mask used inside
+// its own content, and bounding-box content units on a group, are drawn
+// unmasked and counted; a masked shape inside a mask's content nests its
+// own mask's run inside the outer one.
+void test_masks() {
+    const stx_svg::OwnedDrawing owned = read(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'>"
+        "<mask id='m'><rect width='10' height='5' fill='white'/></mask>"
+        "<mask id='a' mask-type='alpha' maskUnits='userSpaceOnUse' x='1' y='1' width='8' height='8'>"
+        "<circle cx='5' cy='5' r='4' fill='black' mask='url(#m)'/></mask>"
+        "<mask id='loop'><rect width='4' height='4' mask='url(#loop)'/></mask>"
+        "<mask id='box' maskContentUnits='objectBoundingBox'><rect width='1' height='1' fill='white'/></mask>"
+        "<rect width='10' height='10' fill='red' mask='url(#m)'/>"
+        "<g mask='url(#a)'><rect width='10' height='10' fill='blue'/></g>"
+        "<rect width='2' height='2' mask='url(#loop)'/>"
+        "<g mask='url(#box)'><rect width='3' height='3'/></g>"
+        "</svg>");
+    CHECK(owned.succeeded());
+    const stx_svg::Drawing& drawing = owned.drawing();
+    std::size_t masked_groups = 0U;
+    for (const stx_svg::Draw& draw : drawing.draws()) {
+        CHECK(draw.kind != stx_svg::DrawKind::begin_mask && draw.kind != stx_svg::DrawKind::end_mask);
+        if (draw.kind == stx_svg::DrawKind::begin_group && draw.mask != stx_svg::no_index) ++masked_groups;
+    }
+    // The red rect, the blue group and the looping rect's own mask; the
+    // box-unit group is drawn unmasked.
+    CHECK(masked_groups == 3U);
+    CHECK(drawing.diagnostics().count(stx_svg::Skipped::mask) == 2U);
+    CHECK(drawing.masks().size() >= 4U);
+    std::size_t alpha_masks = 0U;
+    for (std::uint32_t index = 0U; index < drawing.masks().size(); ++index) {
+        const stx_svg::Mask& mask = drawing.masks()[index];
+        const std::span<const stx_svg::Draw> content = drawing.mask_content(index);
+        CHECK(content.size() == mask.draw_count);
+        CHECK(mask.first_draw >= 1U && drawing.mask_draws()[mask.first_draw - 1U].kind == stx_svg::DrawKind::begin_mask);
+        CHECK(drawing.mask_draws()[mask.first_draw + mask.draw_count].kind == stx_svg::DrawKind::end_mask);
+        CHECK(mask.has_region == 1U);
+        if (mask.mode == stx_svg::MaskMode::alpha) {
+            ++alpha_masks;
+            CHECK(mask.region.left == 1.0F && mask.region.right == 9.0F);
+            // The circle is masked itself: a group naming m, and m's run
+            // nested inside this one.
+            bool nested = false;
+            for (const stx_svg::Draw& draw : content) nested = nested || draw.kind == stx_svg::DrawKind::begin_mask;
+            CHECK(nested);
+        }
+    }
+    CHECK(alpha_masks == 1U);
+}
+
 int main() {
+    test_masks();
     test_shapes();
     test_cascade();
     test_use_and_slots();

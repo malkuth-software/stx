@@ -176,6 +176,17 @@ struct GradientEntry final {
 enum class FrameKind : std::uint8_t {
     container = 0,
     use = 1,
+    // A mask's content, written to the mask draws table.
+    mask_content = 2,
+};
+
+// A mask resolved for an element (Walker::mask_for), its content still to
+// be written after the element: the record, the mask element and the map
+// its content is drawn through.
+struct PendingMask final {
+    std::uint32_t record{no_index};
+    std::uint32_t node{0U};
+    Map content_map{};
 };
 
 struct WalkFrame final {
@@ -191,6 +202,9 @@ struct WalkFrame final {
     std::uint32_t use_target{0U};
     FrameKind kind{FrameKind::container};
     bool group_open{false};
+    // A container's mask, written when the container closes; for a
+    // mask_content frame, the mask being written.
+    PendingMask mask{};
     bool single{false};
     bool switch_group{false};
     bool switch_taken{false};
@@ -400,6 +414,8 @@ public:
         table_limits_[static_cast<std::size_t>(Table::slots)] = limits.slots;
         table_limits_[static_cast<std::size_t>(Table::labels)] = limits.draws;
         table_limits_[static_cast<std::size_t>(Table::names)] = limits.name_bytes;
+        table_limits_[static_cast<std::size_t>(Table::masks)] = limits.draws;
+        table_limits_[static_cast<std::size_t>(Table::mask_draws)] = limits.draws;
         if (!counting) {
             std::size_t offset = rounded8(sizeof(DrawingHeader));
             for (std::size_t index = 0U; index < table_count; ++index) {
@@ -421,7 +437,8 @@ private:
         constexpr std::array<std::size_t, table_count> sizes{
             sizeof(Verb),  sizeof(Point),     sizeof(Path), sizeof(Map),   sizeof(Paint),
             sizeof(Stroke), sizeof(Draw),     sizeof(Gradient), sizeof(Stop), sizeof(std::uint32_t),
-            sizeof(Clip),  sizeof(ClipShape), sizeof(Slot), sizeof(Label), sizeof(char)};
+            sizeof(Clip),  sizeof(ClipShape), sizeof(Slot), sizeof(Label), sizeof(char),
+            sizeof(Mask),  sizeof(Draw)};
         return sizes[table];
     }
 
@@ -720,7 +737,15 @@ private:
                            float width, float height) noexcept;
     std::uint32_t stroke_for(const Style& style, float width, float height) noexcept;
 
-    bool open_group(const float opacity, const std::uint32_t clip, const std::uint32_t label) noexcept {
+    // A draw, into the mask draws table while a mask's content is written.
+    std::uint32_t append_draw(const Draw& draw) noexcept {
+        const Table table = mask_depth_ > 0U ? Table::mask_draws : Table::draws;
+        const std::uint32_t at = append(table, draw);
+        return at;
+    }
+
+    bool open_group(const float opacity, const std::uint32_t clip, const std::uint32_t label,
+                    const std::uint32_t mask) noexcept {
         if (group_depth_ >= limits_.group_depth) {
             fail(ReadError::depth_exceeded);
             return false;
@@ -730,8 +755,9 @@ private:
         draw.opacity = opacity;
         draw.clip = clip;
         draw.label = label;
+        draw.mask = mask;
         if (clip != no_index) draw.box = clip_box(clip);
-        if (append(Table::draws, draw) == no_index) return false;
+        if (append_draw(draw) == no_index) return false;
         ++group_depth_;
         return true;
     }
@@ -739,9 +765,28 @@ private:
     void close_group() noexcept {
         Draw draw{};
         draw.kind = DrawKind::end_group;
-        (void)append(Table::draws, draw);
+        (void)append_draw(draw);
         if (group_depth_ > 0U) --group_depth_;
     }
+
+    // A length in bounding-box units: a number or a percentage of the box.
+    float fraction(const std::uint32_t node, const std::string_view name, const float fallback) noexcept {
+        bool found = false;
+        const std::string_view text = nodes_.attribute(node, name, found);
+        if (!found) return fallback;
+        Length value{};
+        if (!parse_length(text, value) || (value.unit != Unit::number && value.unit != Unit::percent)) {
+            skip(Skipped::invalid_value);
+            return fallback;
+        }
+        const double scaled = value.unit == Unit::percent ? value.value / 100.0 : value.value;
+        return static_cast<float>(scaled);
+    }
+
+    PendingMask mask_for(std::string_view id, const Map& map, const Box& box, bool box_known, float width,
+                         float height) noexcept;
+    bool begin_mask_content(const PendingMask& mask, const WalkFrame& parent) noexcept;
+    void end_mask_content(const WalkFrame& frame) noexcept;
 
     Box clip_box(const std::uint32_t clip) noexcept {
         if (counting_ || clip == no_index) return Box{};
@@ -783,6 +828,8 @@ private:
     std::size_t top_{0U};
     std::uint32_t visits_{0U};
     std::uint32_t group_depth_{0U};
+    // Open mask_content frames: draws go to the mask draws table.
+    std::uint32_t mask_depth_{0U};
     std::array<SlotKey, slot_ceiling> slot_keys_{};
     std::size_t slot_count_{0U};
     Map last_map_{};
@@ -1311,16 +1358,135 @@ std::uint32_t Walker::clip_for(const std::string_view id, const Map& map, const 
     return index;
 }
 
+// The mask `id` names for an element drawn through `map` whose box (in its
+// own coordinates) is `box` when `box_known`: its record written, the
+// content still to come (begin_mask_content, after the element). No
+// record (and the element drawn unmasked) for a reference to no mask, a
+// mask inside its own content, nesting past maximum_mask_nesting, or
+// bounding-box content units with no box known.
+PendingMask Walker::mask_for(const std::string_view id, const Map& map, const Box& box, const bool box_known,
+                             const float width, const float height) noexcept {
+    PendingMask pending{};
+    const std::uint32_t target = find_id(id);
+    if (target == no_index || tables_.tags[target] != Tag::mask) {
+        skip(Skipped::invalid_reference);
+        return pending;
+    }
+    for (std::size_t index = 0U; index < top_; ++index) {
+        const WalkFrame& open = tables_.frames[index];
+        if (open.kind == FrameKind::mask_content && open.mask.node == target) {
+            skip(Skipped::mask);
+            return pending;
+        }
+    }
+    if (mask_depth_ >= maximum_mask_nesting) {
+        skip(Skipped::mask);
+        return pending;
+    }
+    const float box_width = box.right - box.left;
+    const float box_height = box.bottom - box.top;
+    const bool content_in_box = trimmed(nodes_.attribute(target, "maskContentUnits")) == "objectBoundingBox";
+    if (content_in_box && !box_known) {
+        skip(Skipped::mask);
+        return pending;
+    }
+    Mask record{};
+    record.mode = trimmed(nodes_.attribute(target, "mask-type")) == "alpha" ? MaskMode::alpha : MaskMode::luminance;
+    // The region (SVG 1.1 14.4): maskUnits, objectBoundingBox by default,
+    // -10% -10% 120% 120% of the box; in user space, of the viewport.
+    const bool region_in_user_space = trimmed(nodes_.attribute(target, "maskUnits")) == "userSpaceOnUse";
+    if (region_in_user_space) {
+        const float x = length(target, "x", Axis::x, -0.1F * width, width, height);
+        const float y = length(target, "y", Axis::y, -0.1F * height, width, height);
+        const float region_width = length(target, "width", Axis::x, 1.2F * width, width, height);
+        const float region_height = length(target, "height", Axis::y, 1.2F * height, width, height);
+        record.region = Box{x, y, x + std::max(region_width, 0.0F), y + std::max(region_height, 0.0F)};
+        record.has_region = 1U;
+    } else if (box_known) {
+        const float x = fraction(target, "x", -0.1F);
+        const float y = fraction(target, "y", -0.1F);
+        const float region_width = std::max(fraction(target, "width", 1.2F), 0.0F);
+        const float region_height = std::max(fraction(target, "height", 1.2F), 0.0F);
+        const bool empty = !(box_width > 0.0F) || !(box_height > 0.0F);
+        record.region = empty ? Box{0.0F, 0.0F, 0.0F, 0.0F}
+                              : Box{box.left + x * box_width, box.top + y * box_height,
+                                    box.left + (x + region_width) * box_width,
+                                    box.top + (y + region_height) * box_height};
+        record.has_region = 1U;
+    }
+    if (record.has_region != 0U) {
+        record.region_map = map_index(map);
+        if (record.region_map == no_index) return pending;
+    }
+    pending.content_map = map;
+    if (content_in_box) {
+        const Map unit{box_width, 0.0F, 0.0F, box_height, box.left, box.top};
+        pending.content_map = multiply(map, unit);
+    }
+    pending.record = append(Table::masks, record);
+    pending.node = target;
+    return pending;
+}
+
+// Opens a mask_content frame for `mask` above the frames: its begin_mask
+// bracket, then its children are walked as any container's, into the mask
+// draws table, with the style the mask element itself computes (its
+// content inherits from the mask, not from the element masked).
+bool Walker::begin_mask_content(const PendingMask& mask, const WalkFrame& parent) noexcept {
+    if (mask.record == no_index) return true;
+    const float width = parent.viewport_width;
+    const float height = parent.viewport_height;
+    const std::uint32_t use_depth = parent.use_depth;
+    WalkFrame* const frame = push_frame();
+    if (frame == nullptr) return false;
+    ++mask_depth_;
+    Draw bracket{};
+    bracket.kind = DrawKind::begin_mask;
+    bracket.mask = mask.record;
+    if (append_draw(bracket) == no_index) {
+        --mask_depth_;
+        --top_;
+        return false;
+    }
+    if (!counting_) (*record_at<Mask>(Table::masks, mask.record)).first_draw = counts_.of(Table::mask_draws);
+    compute_style(mask.node, Style{}, (*frame).style);
+    (*frame).node = mask.node;
+    (*frame).next = nodes_.first_child(mask.node);
+    (*frame).map = mask.content_map;
+    (*frame).viewport_width = width;
+    (*frame).viewport_height = height;
+    (*frame).use_depth = use_depth;
+    (*frame).kind = FrameKind::mask_content;
+    (*frame).mask = mask;
+    return true;
+}
+
+// Closes a mask_content frame: its end_mask bracket, and its record's run.
+void Walker::end_mask_content(const WalkFrame& frame) noexcept {
+    if (!counting_) {
+        Mask& record = *record_at<Mask>(Table::masks, frame.mask.record);
+        record.draw_count = counts_.of(Table::mask_draws) - record.first_draw;
+    }
+    Draw bracket{};
+    bracket.kind = DrawKind::end_mask;
+    (void)append_draw(bracket);
+    if (mask_depth_ > 0U) --mask_depth_;
+}
+
 bool Walker::open_container(const std::uint32_t node, const Style& style, const Map& map, const float width,
                             const float height, const std::uint32_t first_child, WalkFrame& frame) noexcept {
-    if (style.own.masked) skip(Skipped::mask);
     if (style.own.filtered) skip(Skipped::filter);
     if (style.own.blended) skip(Skipped::blend_mode);
     std::uint32_t clip = no_index;
     if (!style.own.clip_path.empty()) clip = clip_for(style.own.clip_path, map, Box{}, false, 0U, width, height);
+    // A group's box is not known here: a mask in bounding-box content units
+    // is refused, and one in bounding-box region units has no region.
+    PendingMask mask{};
+    if (!style.own.mask.empty()) mask = mask_for(style.own.mask, map, Box{}, false, width, height);
     if (error_ != ReadError::none) return false;
-    const bool group = style.own.opacity < 1.0F || clip != no_index;
-    if (group && !open_group(style.own.opacity, clip, no_index)) return false;
+    const bool group = style.own.opacity < 1.0F || clip != no_index || mask.record != no_index;
+    if (group && !open_group(style.own.opacity, clip, no_index, mask.record)) return false;
+    frame.mask = mask;
     frame.node = node;
     frame.next = first_child;
     frame.style = style;
@@ -1414,7 +1580,6 @@ void Walker::visit_viewport(const std::uint32_t node, const Tag tag, const Style
 void Walker::draw_shape(const std::uint32_t node, const Tag tag, const Style& style, const Map& map) noexcept {
     if (!style.in.visible) return;
     if (style.own.markers) skip(Skipped::marker);
-    if (style.own.masked) skip(Skipped::mask);
     if (style.own.filtered) skip(Skipped::filter);
     if (style.own.blended) skip(Skipped::blend_mode);
     const WalkFrame& parent = tables_.frames[top_ - 1U];
@@ -1431,13 +1596,16 @@ void Walker::draw_shape(const std::uint32_t node, const Tag tag, const Style& st
     const std::uint32_t path_index = (*path).path;
     std::uint32_t clip = no_index;
     if (!style.own.clip_path.empty()) clip = clip_for(style.own.clip_path, map, path_box, true, 0U, width, height);
+    PendingMask mask{};
+    if (!style.own.mask.empty()) mask = mask_for(style.own.mask, map, path_box, true, width, height);
     const std::uint32_t map_at = map_index(map);
     const std::uint32_t label = label_for(node);
     if (error_ != ReadError::none) return;
     float opacity = style.own.opacity;
-    const bool group = opacity < 1.0F && fill_on && stroke_on;
+    // A mask weights the shape's layer: the shape is drawn in a group.
+    const bool group = (opacity < 1.0F && fill_on && stroke_on) || mask.record != no_index;
     if (group) {
-        if (!open_group(opacity, clip, label)) return;
+        if (!open_group(opacity, clip, label, mask.record)) return;
         opacity = 1.0F;
         clip = no_index;
     }
@@ -1455,7 +1623,7 @@ void Walker::draw_shape(const std::uint32_t node, const Tag tag, const Style& st
             draw.label = label;
             draw.opacity = opacity * style.in.fill_opacity;
             draw.box = user_box;
-            (void)append(Table::draws, draw);
+            (void)append_draw(draw);
         }
     }
     if (stroke_on && error_ == ReadError::none) {
@@ -1473,10 +1641,13 @@ void Walker::draw_shape(const std::uint32_t node, const Tag tag, const Style& st
             float reach = stroke_width * 0.5F * (style.in.join == LineJoin::miter ? style.in.miter_limit : 1.5F);
             reach = style.own.non_scaling ? reach : reach * map_scale(map);
             draw.box = widened(user_box, reach);
-            (void)append(Table::draws, draw);
+            (void)append_draw(draw);
         }
     }
     if (group) close_group();
+    if (mask.record != no_index && error_ == ReadError::none) {
+        static_cast<void>(begin_mask_content(mask, parent));
+    }
 }
 
 void Walker::visit(const std::uint32_t node) noexcept {
@@ -1617,7 +1788,13 @@ ReadError Walker::run() noexcept {
         WalkFrame& frame = tables_.frames[top_ - 1U];
         if (frame.next == 0U || (frame.switch_group && frame.switch_taken)) {
             if (frame.group_open) close_group();
+            if (frame.kind == FrameKind::mask_content) end_mask_content(frame);
+            // A container's mask: its content after the container closes,
+            // as a frame of its own above the container's parent.
+            const PendingMask mask = frame.kind == FrameKind::mask_content ? PendingMask{} : frame.mask;
+            const WalkFrame closed = frame;
             --top_;
+            if (mask.record != no_index) static_cast<void>(begin_mask_content(mask, closed));
             continue;
         }
         const std::uint32_t child = frame.next;
@@ -1678,7 +1855,8 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, Di
         }
     }
     const std::size_t frames = static_cast<std::size_t>(limits.depth) * (static_cast<std::size_t>(limits.use_depth) + 1U);
-    census.frames = (frames < 4096U ? frames : 4096U) + 2U;
+    // Twice the walk's own depth: room for masks' content frames.
+    census.frames = (frames < 2048U ? frames * 2U : 4096U) + 2U;
     return census;
 }
 

@@ -46,7 +46,8 @@ struct OwnStyle final {
     float opacity{1.0F};
     bool displayed{true};
     std::string_view clip_path{};
-    bool masked{false};
+    // mask=url(#id): the mask element's id; empty for none.
+    std::string_view mask{};
     bool filtered{false};
     bool non_scaling{false};
     bool blended{false};
