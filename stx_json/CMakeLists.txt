@@ -115,7 +115,8 @@ endif()
 if(STX_JSON_BENCH)
     add_executable(stx_json_bench tools/json_bench.cpp)
     target_link_libraries(stx_json_bench PRIVATE stx_json stxlib::algorithms)
-    target_compile_options(stx_json_bench PRIVATE ${_stx_json_warnings})
+    # The C++ warnings only: yyjson.c is someone else's code.
+    target_compile_options(stx_json_bench PRIVATE $<$<COMPILE_LANGUAGE:CXX>:${_stx_json_warnings}>)
     # yyjson for the comparison column: a source checkout given at
     # configure time (MIT), compiled into the tool only.
     set(STX_JSON_BENCH_YYJSON_DIR "" CACHE PATH "A yyjson source checkout, for stx_json_bench's comparison")
