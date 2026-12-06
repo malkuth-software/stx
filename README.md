@@ -38,7 +38,7 @@ toolchain.
 | `stx_map` | a small built-in world map (Natural Earth 1:50m, TMAP 2) and its integer decoder |
 | `stx_fontpack` | the font pack: packs font files into one compressed container (FPK3) and loads them back byte for byte (through STXlib's CRC-32C; needs `STX_WITH_STXLIB`) |
 | `stx_svg` | the SVG reader: SVG text to a flat drawing in bounded memory, and packs of pre-read drawings (through STXlib's XML and path data readers; needs `STX_WITH_STXLIB`) |
-| `stx_json` | the JSON reader and writer: RFC 8259 text to a flat value tape in bounded memory, numbers exact or correctly rounded, and a checked writer (its scan kernels by STXlib's SIMD level; needs `STX_WITH_STXLIB`) |
+| `stx_json` | JSON in standard C++ types over STXlib's one JSON reader core (`stxlib/json_tape.hpp`): RFC 8259 text to a flat value tape in bounded memory, numbers exact or correctly rounded, and a checked writer (needs `STX_WITH_STXLIB`) |
 | `stx_rtf2md` | rich text: RTF and Markdown reading and writing |
 | `stx_vorbis` | Ogg Vorbis decoding (its inverse MDCT through STXlib's shifted FFT; needs `STX_WITH_STXLIB`) |
 | `stx_skia` | the CPU-only Skia derivative GUI.Forms draws with (pruned and converted from Skia `chrome/m152`) |

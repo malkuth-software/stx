@@ -22,8 +22,9 @@ option(STX_JSON_BENCH "Build stx_json_bench, the speed comparison tool (not a te
 set(STX_JSON_TEST_SUITE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/JSONTestSuite/test_parsing"
     CACHE PATH "JSONTestSuite's test_parsing directory")
 
-# stx_json's only dependency: STXlib's process-wide SIMD level
-# (stxlib::simd in stxlib::algorithms), which picks the scan kernels.
+# stx_json's only dependency: STXlib's algorithms, which hold the JSON
+# reader core (stxlib/json_tape.hpp, named in json.hpp, so the dependency is
+# public) and the process-wide SIMD level that picks its kernels.
 if(NOT TARGET stxlib::algorithms)
     find_package(stxlib CONFIG REQUIRED)
 endif()
@@ -35,7 +36,7 @@ elseif(MSVC)
     set(_stx_json_warnings /W4)
 endif()
 
-set(_stx_json_sources src/reader.cpp src/document.cpp src/number.cpp src/writer.cpp)
+set(_stx_json_sources src/reader.cpp src/document.cpp src/writer.cpp)
 
 add_library(stx_json STATIC ${_stx_json_sources})
 add_library(stx_json::stx_json ALIAS stx_json)
@@ -46,7 +47,7 @@ target_include_directories(stx_json
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
         $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(stx_json PRIVATE stxlib::algorithms)
+target_link_libraries(stx_json PUBLIC stxlib::algorithms)
 target_compile_options(stx_json PRIVATE ${_stx_json_warnings})
 
 # The same objects again, for a consumer that compiles them into its own
@@ -57,12 +58,14 @@ set_target_properties(stx_json_objects PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(stx_json_objects
     PUBLIC $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(stx_json_objects PRIVATE stxlib::algorithms)
+target_link_libraries(stx_json_objects PUBLIC stxlib::algorithms)
 target_compile_options(stx_json_objects PRIVATE ${_stx_json_warnings})
 
 if(STX_JSON_TESTS)
     enable_testing()
-    foreach(_stx_json_test json_reader_tests json_number_tests json_writer_tests json_rfc8259_tests)
+    # The number reader's class tests are STXlib's (stxlib_json_number_tests),
+    # beside the core.
+    foreach(_stx_json_test json_reader_tests json_writer_tests json_rfc8259_tests)
         add_executable(stx_${_stx_json_test} tests/${_stx_json_test}.cpp)
         target_link_libraries(stx_${_stx_json_test} PRIVATE stx_json stxlib::algorithms)
         target_include_directories(stx_${_stx_json_test} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)

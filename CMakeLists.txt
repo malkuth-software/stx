@@ -64,8 +64,8 @@ add_subdirectory(stx_rtf2md)
 if(STX_WITH_STXLIB)
     add_subdirectory(stx_svg)
 endif()
-# stx_json, the JSON reader and writer, picks its scan kernels by STXlib's
-# SIMD level (stxlib::algorithms).
+# stx_json, JSON in standard types, wraps STXlib's JSON reader core
+# (stxlib::algorithms).
 if(STX_WITH_STXLIB)
     add_subdirectory(stx_json)
 endif()

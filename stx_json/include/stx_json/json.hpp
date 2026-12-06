@@ -1,8 +1,13 @@
 #pragma once
 
-// stx_json: the one JSON reader of GUI.Forms, STXlib's consumers and the
-// stx packages (RFC 8259), in bounded memory, with a writer beside it
-// (writer.hpp). Public types are standard C++ types only.
+// stx_json: JSON (RFC 8259) in standard C++ types, over STXlib's one JSON
+// reader core (stxlib/json_tape.hpp, beside stxlib::xml; the owner,
+// 2026-12-05: the core in STXlib, this package its standard-typed public
+// face, as with conv). A writer is beside it (writer.hpp). Public types are
+// standard C++ types; the enumerations Error, Duplicates and Scan are the
+// core's own (plain enumerations, re-exported by name), and the tape's node
+// is the core's 16-byte aggregate. Design and proofs: STXlib's
+// src/algorithms/json/DESIGN.md.
 //
 // The document is a flat value tape. Every value, and every member's name,
 // is one 16-byte node in one array, in document order of its start (a
@@ -19,7 +24,7 @@
 //      input into the arena block (arena_bytes(), the input's size) and, in
 //      the same pass, counts the bytes that can introduce a node ('[', '{',
 //      ',' and ':'). That count bounds the nodes any parse of this input
-//      can write, valid or not (DESIGN.md, "The node bound").
+//      can write, valid or not (STXlib's DESIGN.md, "The node bound").
 //   2. node_block_bytes(), then read(): one pass of a flat state machine
 //      over the arena, with an explicit stack of at most Limits::depth
 //      frames, writing nodes, decoding strings in place and checking
@@ -27,7 +32,10 @@
 // The copy-and-count and the string scanner have a scalar reference and a
 // 128-bit vector form (SSE2 on x86-64, NEON on arm64), chosen by STXlib's
 // process-wide SIMD level (stxlib::simd::selected_level); both give the
-// same document for every input, and the fuzz target compares them.
+// same document for every input, and the fuzz targets compare them. The
+// state machine, the kernels and the number reader are the core's; this
+// package adds the standard-typed queries and read(), whose blocks come from
+// new so its bounded-memory test can count them.
 //
 // The rules, beyond RFC 8259's grammar:
 // - the input is UTF-8; a byte order mark is refused (byte_order_mark), as
@@ -59,6 +67,8 @@
 // for that document while it lives. A ref out of a document's range ends
 // the process (a programmer error, never input).
 
+#include "stxlib/json_tape.hpp"
+
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -69,40 +79,14 @@
 
 namespace stx_json {
 
-enum class Error : std::uint8_t {
-    none = 0,
-    // A limit is zero (Limits::input_bytes and string_bytes may be zero) or
-    // depth is above depth_ceiling.
-    invalid_limits = 1,
-    input_too_large = 2,
-    byte_order_mark = 3,
-    invalid_utf8 = 4,
-    unexpected_end = 5,
-    syntax_error = 6,
-    // A value starting t, f or n that is not true, false or null.
-    invalid_literal = 7,
-    invalid_number = 8,
-    number_too_long = 9,
-    invalid_escape = 10,
-    invalid_unicode_escape = 11,
-    control_character = 12,
-    nul_character = 13,
-    string_too_long = 14,
-    depth_exceeded = 15,
-    value_limit_exceeded = 16,
-    member_limit_exceeded = 17,
-    duplicate_name = 18,
-    content_after_value = 19,
-    // read() could not allocate its blocks.
-    out_of_memory = 20,
-    // Reader only: a block smaller than its step asked for, or misaligned.
-    block_too_small = 21,
-    // Reader only: a step called out of order.
-    misuse = 22,
-    // A node past the node bound (DESIGN.md), which the block's size rules
-    // out: a defect, never an input's fault.
-    internal = 23,
-};
+// The core's refusals (stxlib/json_tape.hpp lists them): none,
+// invalid_limits, input_too_large, byte_order_mark, invalid_utf8,
+// unexpected_end, syntax_error, invalid_literal, invalid_number,
+// number_too_long, invalid_escape, invalid_unicode_escape,
+// control_character, nul_character, string_too_long, depth_exceeded,
+// value_limit_exceeded, member_limit_exceeded, duplicate_name,
+// content_after_value, out_of_memory, block_too_small, misuse, internal.
+using Error = stxlib::JsonError;
 
 // A stable lower-case name ("duplicate_name"), for messages; "unknown" for a
 // value outside the set.
@@ -126,22 +110,17 @@ struct Limits final {
 
 // The largest Limits::depth accepted: the reader keeps one 16-byte frame
 // per open container in its node block, never on the call stack.
-inline constexpr std::uint32_t depth_ceiling = 1024U;
+inline constexpr std::uint32_t depth_ceiling = stxlib::json_depth_ceiling;
 
-enum class Duplicates : std::uint8_t {
-    // A repeated name is duplicate_name (RFC 8259 section 4: names SHOULD
-    // be unique; a repeated name has no agreed meaning).
-    refuse = 0,
-    // Both members are kept, in document order.
-    keep = 1,
-};
+// refuse: a repeated name is duplicate_name (RFC 8259 section 4: names
+// SHOULD be unique; a repeated name has no agreed meaning). keep: both
+// members are kept, in document order.
+using Duplicates = stxlib::JsonDuplicates;
 
-enum class Scan : std::uint8_t {
-    // The kernels of the process's SIMD level (stxlib::simd).
-    selected = 0,
-    // The scalar reference kernels, for differential tests and benchmarks.
-    scalar = 1,
-};
+// selected: the kernels of the process's SIMD level (stxlib::simd).
+// scalar: the scalar reference kernels, for differential tests and
+// benchmarks.
+using Scan = stxlib::JsonScan;
 
 struct Options final {
     Duplicates duplicates{Duplicates::refuse};
@@ -190,53 +169,13 @@ struct ValueRef final {
 
 namespace detail {
 
-// What a node is. A member's name is a name node, never handed out as a
-// value.
-enum class NodeKind : std::uint8_t {
-    null_value = 0,
-    false_value = 1,
-    true_value = 2,
-    number = 3,
-    string = 4,
-    array = 5,
-    object = 6,
-    name = 7,
-};
-
-// Node::flags.
-inline constexpr std::uint8_t node_member = 1U;    // a member's value: its name is the node before it
-inline constexpr std::uint8_t node_integral = 2U;  // a number without fraction or exponent
-inline constexpr std::uint8_t node_negative = 4U;  // a number with a leading '-'
-
-// One node of the tape (16 bytes).
-// - number: offset and bytes are its text in the arena (as written);
-// - string and name: offset and bytes are its decoded text in the arena;
-// - array and object: offset is the index one past its last descendant,
-//   bytes its child count (members for an object);
-// - next is the next element or member value of the same parent, or 0 for
-//   the last (0 is the root, never a child); a name's next is 0.
-// A plain aggregate: the reader writes every field of each node it adds,
-// and only nodes [0, count) are read.
-struct Node final {
-    std::uint32_t offset;
-    std::uint32_t bytes;
-    std::uint32_t next;
-    NodeKind kind;
-    std::uint8_t flags;
-    std::uint16_t reserved;
-};
-static_assert(sizeof(Node) == 16U, "a node is 16 bytes");
-
-// A reader frame: one open container (16 bytes), kept in the node block.
-struct Frame final {
-    std::uint32_t container;
-    // The last child added (0 while none).
-    std::uint32_t last_child;
-    std::uint32_t members;
-    NodeKind kind;
-    std::uint8_t reserved[3];
-};
-static_assert(sizeof(Frame) == 16U, "a frame is 16 bytes");
+// The core's tape (stxlib/json_tape.hpp): what a node is, its flags, and the
+// 16-byte node. A member's name is a name node, never handed out as a value.
+using NodeKind = stxlib::detail::JsonNodeKind;
+using Node = stxlib::detail::JsonNode;
+inline constexpr std::uint8_t node_member = stxlib::detail::json_node_member;
+inline constexpr std::uint8_t node_integral = stxlib::detail::json_node_integral;
+inline constexpr std::uint8_t node_negative = stxlib::detail::json_node_negative;
 
 struct alignas(16) Chunk final {
     std::byte bytes[16];
@@ -358,7 +297,7 @@ private:
 };
 
 // Caller blocks are aligned to this.
-inline constexpr std::size_t block_alignment = 16U;
+inline constexpr std::size_t block_alignment = stxlib::json_block_alignment;
 
 // The most bytes read() allocates for an input of `input_bytes` under
 // `limits`, whatever the input holds: the arena (the input's size) and the
@@ -385,25 +324,12 @@ public:
 
     // Step 2: the node block's size (a multiple of block_alignment), known
     // after prepare; then read into it.
-    [[nodiscard]] std::size_t node_block_bytes() const noexcept { return node_block_bytes_; }
+    [[nodiscard]] std::size_t node_block_bytes() const noexcept { return core_.node_block_bytes(); }
     [[nodiscard]] ReadFailure read(std::span<std::byte> node_block, Document& document) noexcept;
 
 private:
-    enum class Stage : std::uint8_t {
-        fresh = 0,
-        prepared = 1,
-        read = 2,
-        failed = 3,
-    };
-
-    std::string_view text_{};
-    Limits limits_{};
-    Options options_{};
-    char* arena_{nullptr};
-    std::size_t node_capacity_{0U};
-    std::size_t name_scratch_capacity_{0U};
-    std::size_t node_block_bytes_{0U};
-    Stage stage_{Stage::fresh};
+    stxlib::JsonTapeReader core_{};
+    std::size_t input_bytes_{0U};
 };
 
 } // namespace stx_json

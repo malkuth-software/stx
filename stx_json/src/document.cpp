@@ -1,8 +1,7 @@
-// Document's queries and the names of the enumerations (json.hpp).
+// Document's queries and the names of the enumerations (json.hpp), over
+// the core's tape and number reader (stxlib/json_tape.hpp).
 
 #include "stx_json/json.hpp"
-
-#include "number.hpp"
 
 #include <cstdlib>
 #include <utility>
@@ -42,58 +41,8 @@ constexpr char empty_arena[1] = {'\0'};
 } // namespace
 
 std::string_view error_name(const Error error) noexcept {
-    switch (error) {
-    case Error::none:
-        return "none";
-    case Error::invalid_limits:
-        return "invalid_limits";
-    case Error::input_too_large:
-        return "input_too_large";
-    case Error::byte_order_mark:
-        return "byte_order_mark";
-    case Error::invalid_utf8:
-        return "invalid_utf8";
-    case Error::unexpected_end:
-        return "unexpected_end";
-    case Error::syntax_error:
-        return "syntax_error";
-    case Error::invalid_literal:
-        return "invalid_literal";
-    case Error::invalid_number:
-        return "invalid_number";
-    case Error::number_too_long:
-        return "number_too_long";
-    case Error::invalid_escape:
-        return "invalid_escape";
-    case Error::invalid_unicode_escape:
-        return "invalid_unicode_escape";
-    case Error::control_character:
-        return "control_character";
-    case Error::nul_character:
-        return "nul_character";
-    case Error::string_too_long:
-        return "string_too_long";
-    case Error::depth_exceeded:
-        return "depth_exceeded";
-    case Error::value_limit_exceeded:
-        return "value_limit_exceeded";
-    case Error::member_limit_exceeded:
-        return "member_limit_exceeded";
-    case Error::duplicate_name:
-        return "duplicate_name";
-    case Error::content_after_value:
-        return "content_after_value";
-    case Error::out_of_memory:
-        return "out_of_memory";
-    case Error::block_too_small:
-        return "block_too_small";
-    case Error::misuse:
-        return "misuse";
-    case Error::internal:
-        return "internal";
-    default:
-        return "unknown";
-    }
+    const std::string_view name(stxlib::json_error_text(error));
+    return name;
 }
 
 std::string_view kind_name(const Kind kind) noexcept {
@@ -189,21 +138,27 @@ std::optional<std::string_view> Document::number_text(const ValueRef value) cons
 std::optional<std::int64_t> Document::integer(const ValueRef value) const noexcept {
     const Node& held = node(value);
     if (held.kind != NodeKind::number || (held.flags & detail::node_integral) == 0U) return std::nullopt;
-    const std::optional<std::int64_t> read = detail::read_signed(node_text(held));
-    return read;
+    const std::string_view text = node_text(held);
+    stxlib::i64 read = 0;
+    if (!stxlib::json_read_signed(text.data(), text.size(), read)) return std::nullopt;
+    return static_cast<std::int64_t>(read);
 }
 
 std::optional<std::uint64_t> Document::unsigned_integer(const ValueRef value) const noexcept {
     const Node& held = node(value);
     if (held.kind != NodeKind::number || (held.flags & detail::node_integral) == 0U) return std::nullopt;
-    const std::optional<std::uint64_t> read = detail::read_unsigned(node_text(held));
-    return read;
+    const std::string_view text = node_text(held);
+    stxlib::u64 read = 0;
+    if (!stxlib::json_read_unsigned(text.data(), text.size(), read)) return std::nullopt;
+    return static_cast<std::uint64_t>(read);
 }
 
 std::optional<double> Document::number(const ValueRef value) const noexcept {
     const Node& held = node(value);
     if (held.kind != NodeKind::number) return std::nullopt;
-    const std::optional<double> read = detail::read_double(node_text(held));
+    const std::string_view text = node_text(held);
+    double read = 0.0;
+    if (!stxlib::json_read_double(text.data(), text.size(), read)) return std::nullopt;
     return read;
 }
 

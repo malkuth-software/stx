@@ -85,7 +85,9 @@
 # stx_svg (2026-12-05): stxlib::path_data, the one SVG path data reader (b63b6bd).
 # 3dffef6 is e654467 with the batch queue (claude/batch-queue round 3, 5426cd5) and
 # b63b6bd.
+# stx_json (2026-12-05): stxlib::json, the one JSON reader core, which stx_json
+# wraps and stx_mcp and the web interface read through (4f079d4, on 3dffef6).
 
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "3dffef6cf0e7a5417ed714e6001e0853465133ae"
+commit = "4f079d4fa00cf7723d8c8e793cf8bea2298176f8"
