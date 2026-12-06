@@ -283,37 +283,39 @@ inline void blend_pixel(std::uint8_t* const pixel, const std::uint32_t colour, c
 
 // A run of wholly covered pixels, each blended with its colour: one sum
 // per pixel, the transparent colour's pixel kept by a select.
-inline void blend_covered(std::uint8_t* pixels, const std::uint32_t* const colours, const std::int64_t count,
+inline void blend_covered(std::uint8_t* const pixels, const std::uint32_t* const colours, const std::int64_t count,
                           const bool opaque_target) noexcept {
     const std::uint32_t alpha_mask = opaque_target ? 0xFF000000U : 0U;
-    for (std::int64_t index = 0; index < count; ++index, pixels += 4) {
+    for (std::int64_t index = 0; index < count; ++index) {
+        std::uint8_t* const at = pixels + index * 4;
         const std::uint32_t colour = colours[index];
         if ((colour >> 24U) == 255U) {
-            std::memcpy(pixels, &colour, 4U);
+            std::memcpy(at, &colour, 4U);
         } else if (colour != 0U) {
             std::uint32_t pixel = 0U;
-            std::memcpy(&pixel, pixels, 4U);
+            std::memcpy(&pixel, at, 4U);
             const std::uint32_t blended = over_word(colour, pixel, alpha_mask);
-            std::memcpy(pixels, &blended, 4U);
+            std::memcpy(at, &blended, 4U);
         }
     }
 }
 
 // A run of wholly covered pixels of one colour: stored when it is opaque,
 // nothing when it is transparent, else blended, chosen once for the run.
-inline void blend_constant(std::uint8_t* pixels, const std::uint32_t colour, const std::int64_t count,
+inline void blend_constant(std::uint8_t* const pixels, const std::uint32_t colour, const std::int64_t count,
                            const bool opaque_target) noexcept {
     if ((colour >> 24U) == 255U) {
-        for (std::int64_t index = 0; index < count; ++index, pixels += 4) std::memcpy(pixels, &colour, 4U);
+        for (std::int64_t index = 0; index < count; ++index) std::memcpy(pixels + index * 4, &colour, 4U);
         return;
     }
     if (colour == 0U) return;
     const std::uint32_t alpha_mask = opaque_target ? 0xFF000000U : 0U;
-    for (std::int64_t index = 0; index < count; ++index, pixels += 4) {
+    for (std::int64_t index = 0; index < count; ++index) {
+        std::uint8_t* const at = pixels + index * 4;
         std::uint32_t pixel = 0U;
-        std::memcpy(&pixel, pixels, 4U);
+        std::memcpy(&pixel, at, 4U);
         const std::uint32_t blended = over_word(colour, pixel, alpha_mask);
-        std::memcpy(pixels, &blended, 4U);
+        std::memcpy(at, &blended, 4U);
     }
 }
 

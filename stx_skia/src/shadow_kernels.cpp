@@ -106,6 +106,11 @@ struct Mask final {
     return static_cast<std::size_t>(rect.width64()) * static_cast<std::size_t>(rect.height64());
 }
 
+// A rectangle side as a size: a negative side (an empty rectangle) is none.
+[[nodiscard]] std::size_t extent(const std::int64_t side) noexcept {
+    return side > 0 ? static_cast<std::size_t>(side) : 0U;
+}
+
 [[nodiscard]] std::int32_t side_of(const SkIRect& rect) noexcept {
     return static_cast<std::int32_t>(std::max(rect.width64(), rect.height64()));
 }
@@ -128,11 +133,11 @@ struct GaussFactors final {
     const double quarter_squared = t * t / 4.0;
     double sum = 1.0;
     double factor = 1.0;
-    int k = 1;
+    double k = 1.0;
     while (factor > 1.0 / 1000000.0) {
         factor *= quarter_squared / (k * k);
         sum += factor;
-        k += 1;
+        k += 1.0;
     }
     return sum;
 }
@@ -141,11 +146,11 @@ struct GaussFactors final {
     const double quarter_squared = t * t / 4.0;
     double sum = t / 2.0;
     double factor = sum;
-    int k = 1;
+    double k = 1.0;
     while (factor > 1.0 / 1000000.0) {
-        factor *= quarter_squared / (k * (k + 1));
+        factor *= quarter_squared / (k * (k + 1.0));
         sum += factor;
-        k += 1;
+        k += 1.0;
     }
     return sum;
 }
@@ -159,27 +164,27 @@ struct GaussFactors final {
     std::array<double, gauss_array_maximum> gauss{};
     gauss[0] = bessel[0] / scale;
     gauss[1] = bessel[1] / scale;
-    int count = 1;
-    while (gauss[static_cast<std::size_t>(count)] > 1.0 / 100.0 &&
-           static_cast<std::size_t>(count) + 1U < gauss_array_maximum) {
-        const std::size_t at = static_cast<std::size_t>(count);
-        bessel[at + 1U] = -(2 * count / variance) * bessel[at] + bessel[at - 1U];
-        gauss[at + 1U] = bessel[at + 1U] / scale;
-        count += 1;
+    // count stays within [1, gauss_array_maximum): its narrowing below is
+    // exact.
+    std::size_t count = 1U;
+    while (gauss[count] > 1.0 / 100.0 && count + 1U < gauss_array_maximum) {
+        bessel[count + 1U] = -(2.0 * static_cast<double>(count) / variance) * bessel[count] + bessel[count - 1U];
+        gauss[count + 1U] = bessel[count + 1U] / scale;
+        count += 1U;
     }
     // normalize(count, gauss).
     double sum = 0.0;
-    for (int index = count - 1; index >= 1; --index) sum += 2 * gauss[static_cast<std::size_t>(index)];
+    for (std::size_t index = count - 1U; index >= 1U; --index) sum += 2.0 * gauss[index];
     sum += gauss[0];
-    for (int index = 0; index < count; ++index) gauss[static_cast<std::size_t>(index)] /= sum;
+    for (std::size_t index = 0U; index < count; ++index) gauss[index] /= sum;
     sum = 0.0;
-    for (int index = count - 1; index >= 1; --index) sum += 2 * gauss[static_cast<std::size_t>(index)];
-    gauss[0] = 1 - sum;
+    for (std::size_t index = count - 1U; index >= 1U; --index) sum += 2.0 * gauss[index];
+    gauss[0] = 1.0 - sum;
     GaussFactors result{};
-    result.radius = count - 1;
-    for (int index = 0; index < count; ++index) {
-        const double scaled = std::round(gauss[static_cast<std::size_t>(index)] * (1 << 16));
-        result.factors[static_cast<std::size_t>(index)] = static_cast<std::uint16_t>(static_cast<std::uint32_t>(scaled));
+    result.radius = static_cast<std::int32_t>(count - 1U);
+    for (std::size_t index = 0U; index < count; ++index) {
+        const double scaled = std::round(gauss[index] * 65536.0);
+        result.factors[index] = static_cast<std::uint16_t>(static_cast<std::uint32_t>(scaled));
     }
     return result;
 }
@@ -238,18 +243,20 @@ struct BoxPlan final {
 };
 
 [[nodiscard]] BoxPlan box_plan(const double sigma) noexcept {
-    const int possible = static_cast<int>(std::floor(sigma * 3 * std::sqrt(2 * pi) / 4 + 0.5));
-    const int window = std::max(1, possible);
+    // sigma is pinned to largest_filter_sigma, so the window fits 32 bits.
+    const std::int32_t possible = static_cast<std::int32_t>(std::floor(sigma * 3.0 * std::sqrt(2.0 * pi) / 4.0 + 0.5));
+    const std::int32_t window = std::max(1, possible);
     BoxPlan plan{};
     plan.pass0 = window - 1;
     plan.pass1 = window - 1;
     plan.pass2 = (window & 1) == 1 ? window - 1 : window;
     plan.border = (window & 1) == 1 ? 3 * ((window - 1) / 2) : 3 * (window / 2) - 1;
     plan.sliding = 2 * plan.border + 1;
-    const int window2 = window * window;
-    const int window3 = window2 * window;
-    const int divisor = (window & 1) == 1 ? window3 : window3 + window2;
-    plan.weight = static_cast<std::uint64_t>(std::round(1.0 / divisor * static_cast<double>(1ULL << 32U)));
+    const std::int32_t window2 = window * window;
+    const std::int32_t window3 = window2 * window;
+    const std::int32_t divisor = (window & 1) == 1 ? window3 : window3 + window2;
+    plan.weight =
+        static_cast<std::uint64_t>(std::round(1.0 / static_cast<double>(divisor) * static_cast<double>(1ULL << 32U)));
     return plan;
 }
 
@@ -317,13 +324,15 @@ void box_line(const BoxPlan& plan, const std::int32_t width, std::uint32_t* cons
     const std::int32_t no_change = plan.sliding > width ? plan.sliding - width : 0;
     box_reset(state);
     std::int32_t forward = 0;
-    for (std::int32_t index = 0; index < count; ++index, ++forward) {
+    for (std::int32_t index = 0; index < count; ++index) {
         const std::uint32_t sum = box_step(state, source[static_cast<std::size_t>(index) * step]);
         out[static_cast<std::size_t>(forward) * out_step] = final_scale(plan, sum);
+        ++forward;
     }
-    for (std::int32_t index = 0; index < no_change; ++index, ++forward) {
+    for (std::int32_t index = 0; index < no_change; ++index) {
         const std::uint32_t sum = box_step(state, 0U);
         out[static_cast<std::size_t>(forward) * out_step] = final_scale(plan, sum);
+        ++forward;
     }
     box_reset(state);
     std::int32_t reverse = out_count;
@@ -387,48 +396,52 @@ void box_blur(const Mask& source, const float sigma, const Mask& out, ShadowScra
     return 0.4375F + (-x3 / 6.0F - 3.0F * x2 * 0.25F - 1.125F * x);
 }
 
-[[nodiscard]] int ceil_to_int(const float value) noexcept {
-    return static_cast<int>(std::ceil(value));
+// sk_float_ceil2int and sk_float_round2int: the callers' values are within
+// nine_patch_limit or largest_sigma, so they fit 32 bits.
+[[nodiscard]] std::int32_t ceil_to_int(const float value) noexcept {
+    return static_cast<std::int32_t>(std::ceil(value));
 }
 
-[[nodiscard]] int round_to_int(const float value) noexcept {
-    return static_cast<int>(std::floor(value + 0.5F));
+[[nodiscard]] std::int32_t round_to_int(const float value) noexcept {
+    return static_cast<std::int32_t>(std::floor(value + 0.5F));
 }
 
 // The rectangle blur's profile size and pad.
-[[nodiscard]] int profile_size_of(const float sigma) noexcept {
-    return ceil_to_int(6 * sigma);
+[[nodiscard]] std::int32_t profile_size_of(const float sigma) noexcept {
+    return ceil_to_int(6.0F * sigma);
 }
 
-void blur_profile(std::uint8_t* const profile, const int size, const float sigma) noexcept {
-    const int centre = size >> 1;
-    const float inverse = 1.F / (2 * sigma);
+void blur_profile(std::uint8_t* const profile, const std::int32_t size, const float sigma) noexcept {
+    const std::int32_t centre = size >> 1;
+    const float inverse = 1.F / (2.0F * sigma);
     profile[0] = 255;
-    for (int x = 1; x < size; ++x) {
+    for (std::int32_t x = 1; x < size; ++x) {
         const float scaled = (static_cast<float>(centre - x) - .5F) * inverse;
         const float integral = gaussian_integral(scaled);
         profile[x] = static_cast<std::uint8_t>(255 - static_cast<std::uint8_t>(255.F * integral));
     }
 }
 
-[[nodiscard]] std::uint8_t profile_lookup(const std::uint8_t* const profile, const int at, const int blurred,
-                                          const int sharp) noexcept {
-    const int centre = blurred / 2;
-    const int delta = at - centre;
-    const int distance = 2 * delta + ((blurred & 1) == 0 ? 1 : 0);
-    const int absolute = distance < 0 ? -distance : distance;
-    const int dx = absolute - sharp;
-    const int offset = dx > 0 ? dx / 2 : 0;
+[[nodiscard]] std::uint8_t profile_lookup(const std::uint8_t* const profile, const std::int32_t at,
+                                          const std::int32_t blurred, const std::int32_t sharp) noexcept {
+    const std::int32_t centre = blurred / 2;
+    const std::int32_t delta = at - centre;
+    const std::int32_t distance = 2 * delta + ((blurred & 1) == 0 ? 1 : 0);
+    const std::int32_t absolute = distance < 0 ? -distance : distance;
+    const std::int32_t dx = absolute - sharp;
+    const std::int32_t offset = dx > 0 ? dx / 2 : 0;
     return profile[offset];
 }
 
-void blurred_scanline(std::uint8_t* const pixels, const std::uint8_t* const profile, const unsigned int width,
+// `width` is a mask side (an SkIRect's, so at most INT32_MAX): it and the
+// profile size go back to 32-bit signed exactly.
+void blurred_scanline(std::uint8_t* const pixels, const std::uint8_t* const profile, const std::uint32_t width,
                       const float sigma) noexcept {
-    const unsigned int profile_size = static_cast<unsigned int>(profile_size_of(sigma));
+    const std::uint32_t profile_size = static_cast<std::uint32_t>(profile_size_of(sigma));
     if (width < profile_size) {
         const std::int64_t narrow_centre = static_cast<std::int64_t>(profile_size & ~1U) - 1;
         const std::int64_t narrow_extent = static_cast<std::int64_t>(width) - profile_size - narrow_centre;
-        for (unsigned int x = 0; x < width; ++x) {
+        for (std::uint32_t x = 0U; x < width; ++x) {
             const std::int64_t distance = 2 * static_cast<std::int64_t>(x) + 1 - static_cast<std::int64_t>(width);
             const std::int64_t absolute = distance < 0 ? -distance : distance;
             const std::int64_t offset = (absolute - narrow_extent) / 2;
@@ -436,26 +449,27 @@ void blurred_scanline(std::uint8_t* const pixels, const std::uint8_t* const prof
         }
         return;
     }
-    const unsigned int sharp_width = width - profile_size;
-    const int centre = static_cast<int>(profile_size & ~1U) - 1;
-    const int sharp_extent = static_cast<int>(sharp_width) - centre;
+    const std::uint32_t sharp_width = width - profile_size;
+    const std::int32_t centre = static_cast<std::int32_t>(profile_size & ~1U) - 1;
+    const std::int32_t sharp_extent = static_cast<std::int32_t>(sharp_width) - centre;
     if (profile_size <= sharp_width) {
-        for (unsigned int x = 0; x < width; ++x) {
-            pixels[x] = profile_lookup(profile, static_cast<int>(x), static_cast<int>(width), sharp_extent);
+        for (std::uint32_t x = 0U; x < width; ++x) {
+            pixels[x] = profile_lookup(profile, static_cast<std::int32_t>(x), static_cast<std::int32_t>(width),
+                                       sharp_extent);
         }
         return;
     }
-    const float span = static_cast<float>(sharp_width) / (2 * sigma);
-    for (unsigned int x = 0; x < width; ++x) {
-        const float position = 1.5F - (static_cast<float>(x) + .5F) / (2 * sigma);
-        const float coverage = 255 * (gaussian_integral(position) - gaussian_integral(position + span));
+    const float span = static_cast<float>(sharp_width) / (2.0F * sigma);
+    for (std::uint32_t x = 0U; x < width; ++x) {
+        const float position = 1.5F - (static_cast<float>(x) + .5F) / (2.0F * sigma);
+        const float coverage = 255.0F * (gaussian_integral(position) - gaussian_integral(position + span));
         pixels[x] = static_cast<std::uint8_t>(coverage);
     }
 }
 
 // BlurRect's bounds for `rect`.
 [[nodiscard]] SkIRect blur_rect_bounds(const SkRect& rect, const float sigma) noexcept {
-    const int pad = profile_size_of(sigma) / 2;
+    const std::int32_t pad = profile_size_of(sigma) / 2;
     const float padding = static_cast<float>(pad);
     return SkIRect::MakeLTRB(round_to_int(rect.fLeft - padding), round_to_int(rect.fTop - padding),
                              round_to_int(rect.fRight + padding), round_to_int(rect.fBottom + padding));
@@ -465,18 +479,19 @@ void blurred_scanline(std::uint8_t* const pixels, const std::uint8_t* const prof
 // for the profile and the two scanlines (profile size + width + height
 // bytes).
 void blur_rect(const float sigma, const Mask& out, std::uint8_t* const line) noexcept {
-    const int size = profile_size_of(sigma);
-    const int width = out.bounds.width();
-    const int height = out.bounds.height();
+    // The caller sized `out` by blur_rect_bounds: its sides are not negative.
+    const std::int32_t size = profile_size_of(sigma);
+    const std::int32_t width = out.bounds.width();
+    const std::int32_t height = out.bounds.height();
     std::uint8_t* const profile = line;
     std::uint8_t* const horizontal = line + size;
     std::uint8_t* const vertical = horizontal + width;
     blur_profile(profile, size, sigma);
-    blurred_scanline(horizontal, profile, static_cast<unsigned int>(width), sigma);
-    blurred_scanline(vertical, profile, static_cast<unsigned int>(height), sigma);
-    for (int y = 0; y < height; ++y) {
+    blurred_scanline(horizontal, profile, static_cast<std::uint32_t>(width), sigma);
+    blurred_scanline(vertical, profile, static_cast<std::uint32_t>(height), sigma);
+    for (std::int32_t y = 0; y < height; ++y) {
         std::uint8_t* const row = out.pixels + static_cast<std::size_t>(y) * static_cast<std::size_t>(width);
-        for (int x = 0; x < width; ++x) row[x] = mul_div_255_round(horizontal[x], vertical[y]);
+        for (std::int32_t x = 0; x < width; ++x) row[x] = mul_div_255_round(horizontal[x], vertical[y]);
     }
 }
 
@@ -661,7 +676,8 @@ void nine_row(const NinePatch& patch, const std::int32_t y, const std::int32_t l
     }
     const std::uint8_t* const row = patch.mask.pixels + static_cast<std::size_t>(mask_row) *
                                                             static_cast<std::size_t>(mask_width);
-    const std::uint8_t stretched = middle ? (patch.fill_centre ? 255U : 0U) : row[cx];
+    const std::uint8_t filled = patch.fill_centre ? std::uint8_t{255U} : std::uint8_t{0U};
+    const std::uint8_t stretched = middle ? filled : row[cx];
     for (std::int32_t x = left; x < right; ++x) {
         std::uint8_t value = stretched;
         if (x < inner_left) {
@@ -799,7 +815,7 @@ Route rects_nine(const std::span<const SkRect> rects, const float sigma, NinePat
     const SkIRect drawn = small[0].roundOut();
     const std::int32_t border = *blur_border(sigma);
     const SkIRect blurred = drawn.makeOutset(border, border);
-    if (!ShadowAccess::fits(scratch, std::max(area_of(blurred), static_cast<std::size_t>(blurred.width()) * drawn.height()),
+    if (!ShadowAccess::fits(scratch, std::max(area_of(blurred), extent(blurred.width64()) * extent(drawn.height64())),
                             std::max(side_of(blurred), side_of(out_bounds)))) {
         return Route::too_small;
     }
@@ -845,7 +861,7 @@ Route rrect_nine(const SkRRect& shape, const float sigma, NinePatch& patch, Shad
                        radii.data());
     const SkIRect drawn = small.rect().roundOut();
     const SkIRect blurred = drawn.makeOutset(margin, margin);
-    if (!ShadowAccess::fits(scratch, std::max(area_of(blurred), static_cast<std::size_t>(blurred.width()) * drawn.height()),
+    if (!ShadowAccess::fits(scratch, std::max(area_of(blurred), extent(blurred.width64()) * extent(drawn.height64())),
                             std::max(side_of(blurred), side_of(out_bounds)))) {
         return Route::too_small;
     }
@@ -870,7 +886,7 @@ Route whole_mask(const SkPath& path, const SkRect& path_bounds, const SkIRect& c
     const std::int32_t reach = std::min(*border, largest_clip_margin);
     if (!drawn.intersect(clip_bounds.makeOutset(reach, reach))) return Route::refused;
     const SkIRect blurred = drawn.makeOutset(*border, *border);
-    if (!ShadowAccess::fits(scratch, std::max(area_of(blurred), static_cast<std::size_t>(blurred.width()) * drawn.height()),
+    if (!ShadowAccess::fits(scratch, std::max(area_of(blurred), extent(blurred.width64()) * extent(drawn.height64())),
                             side_of(blurred))) {
         return Route::too_small;
     }

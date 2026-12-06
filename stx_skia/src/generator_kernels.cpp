@@ -23,6 +23,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <optional>
@@ -126,39 +127,40 @@ public:
     CoverageCapture(std::uint8_t* rows, const std::size_t row_bytes, const SkIRect& area) noexcept
         : rows_(rows), row_bytes_(row_bytes), area_(area) {}
 
-    void blitH(const int x, const int y, const int width) override {
+    void blitH(const std::int32_t x, const std::int32_t y, const std::int32_t width) override {
         std::uint8_t* const row = address(x, y);
-        for (int index = 0; index < width; ++index) row[index] = 255U;
+        for (std::int32_t index = 0; index < width; ++index) row[index] = 255U;
     }
 
-    void blitAntiH(int x, const int y, const SkAlpha antialias[], const int16_t runs[]) override {
+    void blitAntiH(std::int32_t x, const std::int32_t y, const SkAlpha antialias[], const int16_t runs[]) override {
         std::size_t at = 0U;
         for (;;) {
-            const int count = runs[at];
+            const std::int32_t count = runs[at];
             if (count <= 0) break;
             const std::uint32_t alpha = antialias[at];
             if (alpha != 0U) {
                 std::uint8_t* const row = address(x, y);
-                for (int index = 0; index < count; ++index) row[index] = combined(row[index], alpha);
+                for (std::int32_t index = 0; index < count; ++index) row[index] = combined(row[index], alpha);
             }
             at += static_cast<std::size_t>(count);
             x += count;
         }
     }
 
-    void blitV(const int x, const int y, const int height, const SkAlpha alpha) override {
-        for (int row = 0; row < height; ++row) {
+    void blitV(const std::int32_t x, const std::int32_t y, const std::int32_t height, const SkAlpha alpha) override {
+        for (std::int32_t row = 0; row < height; ++row) {
             std::uint8_t* const pixel = address(x, y + row);
             *pixel = combined(*pixel, alpha);
         }
     }
 
-    void blitRect(const int x, const int y, const int width, const int height) override {
-        for (int row = 0; row < height; ++row) blitH(x, y + row, width);
+    void blitRect(const std::int32_t x, const std::int32_t y, const std::int32_t width,
+                  const std::int32_t height) override {
+        for (std::int32_t row = 0; row < height; ++row) blitH(x, y + row, width);
     }
 
-    void blitAntiRect(const int x, const int y, const int width, const int height, const SkAlpha left_alpha,
-                      const SkAlpha right_alpha) override {
+    void blitAntiRect(const std::int32_t x, const std::int32_t y, const std::int32_t width, const std::int32_t height,
+                      const SkAlpha left_alpha, const SkAlpha right_alpha) override {
         // x may be one left of the area when left_alpha is 0 (SkBlitter's
         // contract), so the left column is touched only when it has coverage.
         if (left_alpha > 0) blitV(x, y, height, left_alpha);
@@ -166,13 +168,13 @@ public:
         if (right_alpha > 0) blitV(x + 1 + width, y, height, right_alpha);
     }
 
-    void blitAntiH2(const int x, const int y, const U8CPU first, const U8CPU second) override {
+    void blitAntiH2(const std::int32_t x, const std::int32_t y, const U8CPU first, const U8CPU second) override {
         std::uint8_t* const pixel = address(x, y);
         pixel[0] = combined(pixel[0], first);
         pixel[1] = combined(pixel[1], second);
     }
 
-    void blitAntiV2(const int x, const int y, const U8CPU first, const U8CPU second) override {
+    void blitAntiV2(const std::int32_t x, const std::int32_t y, const U8CPU first, const U8CPU second) override {
         std::uint8_t* const upper = address(x, y);
         std::uint8_t* const lower = address(x, y + 1);
         *upper = combined(*upper, first);
@@ -184,16 +186,16 @@ public:
             SkBlitter::blitMask(mask, clip);
             return;
         }
-        for (int y = clip.fTop; y < clip.fBottom; ++y) {
+        for (std::int32_t y = clip.fTop; y < clip.fBottom; ++y) {
             const std::uint8_t* const source = mask.getAddr8(clip.fLeft, y);
             std::uint8_t* const row = address(clip.fLeft, y);
-            const int width = clip.width();
-            for (int index = 0; index < width; ++index) row[index] = combined(row[index], source[index]);
+            const std::int32_t width = clip.width();
+            for (std::int32_t index = 0; index < width; ++index) row[index] = combined(row[index], source[index]);
         }
     }
 
 private:
-    std::uint8_t* address(const int x, const int y) const noexcept {
+    std::uint8_t* address(const std::int32_t x, const std::int32_t y) const noexcept {
         const std::size_t row = static_cast<std::size_t>(static_cast<std::int64_t>(y) - area_.fTop);
         const std::size_t column = static_cast<std::size_t>(static_cast<std::int64_t>(x) - area_.fLeft);
         std::uint8_t* const pixel = rows_ + row * row_bytes_ + column;

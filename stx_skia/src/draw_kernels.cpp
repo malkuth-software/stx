@@ -37,6 +37,7 @@
 #include "src/image/SkImage_Base.h"
 #include "src/image/SkImage_Raster.h"
 
+#include <cstdint>
 #include <cstring>
 #include <limits>
 #include <utility>
@@ -1056,13 +1057,14 @@ SkPaint paint_with_bitmap(const SkPaint& source, const SkBitmap& bitmap, const S
 }
 
 // SkDraw.cpp's clipped_out and clipHandlesSprite.
-bool clipped_out(const SkMatrix& matrix, const SkRasterClip& clip, const int width, const int height) {
+bool clipped_out(const SkMatrix& matrix, const SkRasterClip& clip, const std::int32_t width,
+                 const std::int32_t height) {
     const SkRect device = matrix.mapRect(SkRect::MakeIWH(width, height));
     const bool rejected = clip.quickReject(device.roundOut());
     return rejected;
 }
 
-bool clip_handles_sprite(const SkRasterClip& clip, const int x, const int y, const SkPixmap& pixmap) {
+bool clip_handles_sprite(const SkRasterClip& clip, const std::int32_t x, const std::int32_t y, const SkPixmap& pixmap) {
     const bool handles = clip.isBW() || clip.quickContains(SkIRect::MakeXYWH(x, y, pixmap.width(), pixmap.height()));
     return handles;
 }
@@ -1189,8 +1191,8 @@ void image_rect(const KernelTarget& target, const DeviceMap& map, const KernelCl
         SkTreatAsSprite(total, bitmap.dimensions(), (*state).sampling, paint.isAntiAlias())) {
         const std::optional<SkPixmap> pixels = bitmap.peekPixels();
         if (!pixels) return;
-        const int x = SkScalarRoundToInt(total.getTranslateX());
-        const int y = SkScalarRoundToInt(total.getTranslateY());
+        const std::int32_t x = SkScalarRoundToInt(total.getTranslateX());
+        const std::int32_t y = SkScalarRoundToInt(total.getTranslateY());
         if (clip_handles_sprite(raster_clip, x, y, *pixels)) {
             SkSTArenaAlloc<kSkBlitterContextSize> allocator;
             SkBlitter* const blitter = SkBlitter::ChooseSprite(draw.fDst, paint, *pixels, x, y, &allocator,
