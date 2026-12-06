@@ -16,13 +16,8 @@
 #include <cstring>
 
 // The block kernels' operands are stack scratch and a source or target run,
-// which never overlap (each kernel states it); restrict says so to the
-// compiler.
-#if defined(_MSC_VER)
-#define STX_BLIT_RESTRICT __restrict
-#else
-#define STX_BLIT_RESTRICT __restrict__
-#endif
+// which never overlap (each kernel states it); __restrict (the spelling
+// Clang, GCC and MSVC all accept) says so to the compiler.
 
 namespace stx_skia::blit {
 
@@ -524,7 +519,7 @@ std::uint16_t lane_quotient_by_255(const std::uint16_t value) noexcept {
 }
 
 // out[i] = round(in[i] * weight / 255) over `bytes` bytes.
-void weight_bytes(const std::uint8_t* STX_BLIT_RESTRICT in, std::uint8_t* STX_BLIT_RESTRICT out,
+void weight_bytes(const std::uint8_t* __restrict in, std::uint8_t* __restrict out,
                   const std::size_t bytes, const std::uint16_t weight) noexcept {
     for (std::size_t index = 0U; index < bytes; ++index) {
         const std::uint16_t product = static_cast<std::uint16_t>(static_cast<std::uint16_t>(in[index]) * weight);
@@ -533,8 +528,8 @@ void weight_bytes(const std::uint8_t* STX_BLIT_RESTRICT in, std::uint8_t* STX_BL
 }
 
 // target[i] = min(255, added[i] + round(target[i] * remaining[i] / 255)).
-void over_bytes(const std::uint8_t* STX_BLIT_RESTRICT added, const std::uint8_t* STX_BLIT_RESTRICT remaining,
-                std::uint8_t* STX_BLIT_RESTRICT target, const std::size_t bytes) noexcept {
+void over_bytes(const std::uint8_t* __restrict added, const std::uint8_t* __restrict remaining,
+                std::uint8_t* __restrict target, const std::size_t bytes) noexcept {
     for (std::size_t index = 0U; index < bytes; ++index) {
         const std::uint16_t product =
             static_cast<std::uint16_t>(static_cast<std::uint16_t>(target[index]) * remaining[index]);
@@ -545,8 +540,8 @@ void over_bytes(const std::uint8_t* STX_BLIT_RESTRICT added, const std::uint8_t*
 }
 
 // target[i] = round((colour[i] * alpha[i] + target[i] * (255 - alpha[i])) / 255).
-void coverage_bytes(const std::uint8_t* STX_BLIT_RESTRICT colour, const std::uint8_t* STX_BLIT_RESTRICT alpha,
-                    std::uint8_t* STX_BLIT_RESTRICT target, const std::size_t bytes) noexcept {
+void coverage_bytes(const std::uint8_t* __restrict colour, const std::uint8_t* __restrict alpha,
+                    std::uint8_t* __restrict target, const std::size_t bytes) noexcept {
     for (std::size_t index = 0U; index < bytes; ++index) {
         const std::uint16_t weight = alpha[index];
         const std::uint16_t remaining = static_cast<std::uint16_t>(255U - weight);
@@ -565,8 +560,8 @@ struct BlockAlpha final {
 // over_bytes' operands from `pixels` weighted premultiplied words at
 // `source`: `added`, cleared where alpha is 0 and with alpha 255 on an opaque
 // target, and `remaining`, 255 - alpha in each byte.
-BlockAlpha prepare_over_block(const std::uint8_t* STX_BLIT_RESTRICT source, std::uint8_t* STX_BLIT_RESTRICT added,
-                              std::uint8_t* STX_BLIT_RESTRICT remaining, const std::size_t pixels,
+BlockAlpha prepare_over_block(const std::uint8_t* __restrict source, std::uint8_t* __restrict added,
+                              std::uint8_t* __restrict remaining, const std::size_t pixels,
                               const bool opaque) noexcept {
     const std::uint32_t forced = opaque ? opaque_alpha : 0U;
     std::uint32_t every = 255U;
@@ -651,7 +646,7 @@ struct BlockCoverage final {
     std::uint8_t any{};
 };
 
-BlockCoverage block_coverage(const std::uint8_t* STX_BLIT_RESTRICT coverage, const std::size_t count) noexcept {
+BlockCoverage block_coverage(const std::uint8_t* __restrict coverage, const std::size_t count) noexcept {
     std::uint8_t every = 255U;
     std::uint8_t any = 0U;
     for (std::size_t index = 0U; index < count; ++index) {
@@ -1381,9 +1376,9 @@ constexpr std::size_t sample_chunk_columns = 256U;
 
 // `pixels` bilinear samples of one target row from source rows `upper` and
 // `lower` (every sample's texels inside the source) into `out`.
-void sample_row(const std::uint8_t* STX_BLIT_RESTRICT upper, const std::uint8_t* STX_BLIT_RESTRICT lower,
-                const ColumnSample* STX_BLIT_RESTRICT samples, const std::size_t pixels, const std::uint32_t below,
-                std::uint8_t* STX_BLIT_RESTRICT out) noexcept {
+void sample_row(const std::uint8_t* __restrict upper, const std::uint8_t* __restrict lower,
+                const ColumnSample* __restrict samples, const std::size_t pixels, const std::uint32_t below,
+                std::uint8_t* __restrict out) noexcept {
     const std::uint32_t above = 256U - below;
     for (std::size_t index = 0U; index < pixels; ++index) {
         const std::size_t at = samples[index].offset;

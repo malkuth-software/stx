@@ -92,15 +92,26 @@ endif()
 # and the glyph run blend (glyph_kernels.hpp): integer kernels over plain pixel and coverage
 # rows that link no Skia code either, so a host drawing without Skia (GUI.Forms' shared
 # composite) links them beside the swizzle kernel.
-add_library(stx_skia_blit STATIC ${stx_library_root}/src/blit_kernels.cpp
-            ${stx_library_root}/src/gradient_kernels.cpp
-            ${stx_library_root}/src/glyph_kernels.cpp)
+# They are this tree's own (the reference pin has none), so the baseline profile
+# builds them from here too, with only their three headers on the include path:
+# the reference library's headers stay the only other stx_skia headers seen.
+set(stx_blit_include "${CMAKE_CURRENT_SOURCE_DIR}/include")
+if(STX_SKIA_BASELINE)
+    set(stx_blit_include "${CMAKE_CURRENT_BINARY_DIR}/blit_include")
+    foreach(stx_blit_header IN ITEMS blit_kernels.hpp gradient_kernels.hpp glyph_kernels.hpp)
+        configure_file(${CMAKE_CURRENT_SOURCE_DIR}/include/stx_skia/${stx_blit_header}
+                       ${stx_blit_include}/stx_skia/${stx_blit_header} COPYONLY)
+    endforeach()
+endif()
+add_library(stx_skia_blit STATIC ${CMAKE_CURRENT_SOURCE_DIR}/src/blit_kernels.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/gradient_kernels.cpp
+            ${CMAKE_CURRENT_SOURCE_DIR}/src/glyph_kernels.cpp)
 add_library(stx_skia::blit ALIAS stx_skia_blit)
 set_target_properties(stx_skia_blit PROPERTIES EXPORT_NAME blit
     POSITION_INDEPENDENT_CODE ON)
 target_compile_features(stx_skia_blit PUBLIC cxx_std_20)
 target_include_directories(stx_skia_blit PUBLIC
-    $<BUILD_INTERFACE:${stx_library_root}/include>
+    $<BUILD_INTERFACE:${stx_blit_include}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(stx_skia_blit PRIVATE -fno-exceptions -fno-rtti -ffp-contract=off)
