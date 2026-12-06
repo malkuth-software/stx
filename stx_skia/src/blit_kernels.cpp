@@ -1306,10 +1306,13 @@ void scaled_edge_span(const ScaledPixelsRow& row, const BlitTarget& target, cons
     const bool skip_transparent = row.blend != Blend::copy;
     const std::uint64_t opacity_weight = row.opacity;
     SampleStepper column = sample_stepper(from - row.left, source.width, shown_width);
-    for (std::int64_t x = from; x < to; ++x, advance_sample(column)) {
+    for (std::int64_t x = from; x < to; ++x) {
+        // This column's sample, the stepper moved on before any skip.
+        const std::int64_t position = column.position;
+        advance_sample(column);
         const std::uint64_t clipped = static_cast<std::uint64_t>(prepared_clip_coverage(clip, x, y));
         if (clipped == 0U) continue;
-        const SamplePoint point = sample_point(column.position, down.down);
+        const SamplePoint point = sample_point(position, down.down);
         std::array<std::uint64_t, 4> colour{};
         if (down.rows_inside && point.texel_x >= 0 && point.texel_x + 1 < static_cast<std::int64_t>(source.width)) {
             const std::size_t upper_offset =
@@ -1403,10 +1406,11 @@ void scaled_interior(const ScaledPixelsRow& row, const BlitTarget& target, const
          chunk_left += chunk_columns) {
         const std::int64_t chunk_right = std::min(chunk_left + chunk_columns, interior.inner_right);
         SampleStepper column = sample_stepper(chunk_left - row.left, source.width, shown_width);
-        for (std::int64_t x = chunk_left; x < chunk_right; ++x, advance_sample(column)) {
+        for (std::int64_t x = chunk_left; x < chunk_right; ++x) {
             ColumnSample& sample = samples[static_cast<std::size_t>(x - chunk_left)];
             sample.offset = static_cast<std::size_t>(column.position >> 8) * 4U;
             sample.after = static_cast<std::uint32_t>(column.position & 255);
+            advance_sample(column);
         }
         for (std::int64_t y = interior.inner_top; y < interior.inner_bottom; ++y) {
             const ColumnSpan span = interior_span(interior, y);
@@ -1500,10 +1504,13 @@ void draw_scaled_coverage_row(const BlitTarget& target, const BlitClip& clip, co
         const std::int64_t down = sample_position(y - coverage.top, coverage.height, shown_height);
         if (extent.left >= extent.right) break;
         SampleStepper column = sample_stepper(extent.left - coverage.left, coverage.width, shown_width);
-        for (std::int64_t x = extent.left; x < extent.right; ++x, advance_sample(column)) {
+        for (std::int64_t x = extent.left; x < extent.right; ++x) {
+            // This column's sample, the stepper moved on before any skip.
+            const std::int64_t position = column.position;
+            advance_sample(column);
             const std::uint64_t clipped = static_cast<std::uint64_t>(prepared_clip_coverage(clip, x, y));
             if (clipped == 0U) continue;
-            const std::uint64_t value = sample_coverage(coverage, sample_point(column.position, down));
+            const std::uint64_t value = sample_coverage(coverage, sample_point(position, down));
             if (value == 0U) continue;
             const std::uint32_t alpha = coverage_alpha(value, blend.colour_alpha, clipped);
             if (alpha == 0U) continue;
