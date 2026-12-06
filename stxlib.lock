@@ -80,6 +80,8 @@
 # Then ff5d61f (claude/stxlib-math-h): STXlib's own math.h on every
 # target, and the Loop::retire lifetime fix.
 
+# stx_svg (2026-12-05): stxlib::path_data, the one SVG path data reader.
+
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "ff5d61feaa12302ec6deacd951c6781cd7c71ba9"
+commit = "b63b6bdbe468c887463dc75adc2cd1200fb2106f"

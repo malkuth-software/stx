@@ -4,6 +4,8 @@
 
 #include "stx_svg/drawing.hpp"
 
+#include "stxlib/math.hpp"
+
 #include <cmath>
 #include <cstring>
 
@@ -255,12 +257,12 @@ std::uint8_t channel(const double value) noexcept {
 }
 
 double to_linear(const double encoded) noexcept {
-    const double result = encoded <= 0.04045 ? encoded / 12.92 : std::pow((encoded + 0.055) / 1.055, 2.4);
+    const double result = encoded <= 0.04045 ? encoded / 12.92 : stxlib::math::pow((encoded + 0.055) / 1.055, 2.4);
     return result;
 }
 
 double to_encoded(const double linear) noexcept {
-    const double result = linear <= 0.0031308 ? linear * 12.92 : 1.055 * std::pow(linear, 1.0 / 2.4) - 0.055;
+    const double result = linear <= 0.0031308 ? linear * 12.92 : 1.055 * stxlib::math::pow(linear, 1.0 / 2.4) - 0.055;
     return result;
 }
 
