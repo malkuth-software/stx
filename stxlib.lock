@@ -95,6 +95,7 @@
 # ef8c20b is STXlib main after the step 13 merges (stxlib#21, and stxlib#22: the
 # Windows own runtime's spin hint and barrier on arm64).
 # 2d09ccb adds stxlib#23: the CRT's math.h reaches libc++'s (Windows own runtime).
+# d4e3b31 adds stxlib#24: the Windows API headers declare every MSVC intrinsic.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "2d09ccbf77bc456acf512712f4424d9641f32569"
+commit = "d4e3b31f5d39ccd13e9220929bc7052abe0a738b"
