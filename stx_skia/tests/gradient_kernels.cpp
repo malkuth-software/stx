@@ -193,6 +193,8 @@ Made make_case(corpus::Sequence& sequence, const gradient::Shape shape) {
         const double reach = between(sequence, 0.0, 0.95);
         field.focus_u = std::cos(angle * 3.0) * reach;
         field.focus_v = std::sin(angle * 3.0) * reach;
+        // Half the focal fields start from a circle (SVG 2's fr).
+        if (sequence.pick(2U) == 0U) field.focus_radius = between(sequence, 0.0, (1.0 - reach) * 0.9);
     }
     const std::int64_t left = static_cast<std::int64_t>(sequence.pick(surface_width));
     const std::int64_t top = static_cast<std::int64_t>(sequence.pick(surface_height));
@@ -299,6 +301,32 @@ bool check_places() {
     field.focus_u = 0.0;
     field.focus_v = 0.0;
     good = good && near(gradient::field_position(field, 0.3, 0.4), 0.5, 1e-12);
+    // A focal circle (SVG 2's fr): every point's t puts it on the circle of
+    // radius r0 + t (1 - r0) about (1 - t) F, over a grid of points and
+    // several circles; its rim is t = 0 and the unit circle t = 1.
+    const double circles[][3] = {{0.0, 0.0, 0.25}, {0.4, -0.2, 0.3}, {-0.1, 0.6, 0.1}, {0.0, 0.5, 0.0}};
+    for (const double* circle : circles) {
+        field.focus_u = circle[0];
+        field.focus_v = circle[1];
+        field.focus_radius = circle[2];
+        good = good && near(gradient::field_position(field, circle[0] + circle[2], circle[1]), 0.0, 1e-9) &&
+               near(gradient::field_position(field, 0.6, -0.8), 1.0, 1e-9);
+        for (int row = -12; row <= 12; ++row) {
+            for (int column = -12; column <= 12; ++column) {
+                const double u = column / 8.0;
+                const double v = row / 8.0;
+                const double t = gradient::field_position(field, u, v);
+                const double radius = circle[2] + t * (1.0 - circle[2]);
+                const double cu = (1.0 - t) * circle[0];
+                const double cv = (1.0 - t) * circle[1];
+                const double distance = std::sqrt((u - cu) * (u - cu) + (v - cv) * (v - cv));
+                good = good && radius >= -1e-9 && near(distance, radius, 1e-9);
+            }
+        }
+    }
+    field.focus_u = 0.0;
+    field.focus_v = 0.0;
+    field.focus_radius = 0.0;
     field.shape = gradient::Shape::conic;
     // The quarter turns from +u towards +v, within the sweep polynomial's
     // error (largest at the octant's edge, 2.7e-5 of a turn at 1/8).

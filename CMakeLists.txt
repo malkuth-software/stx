@@ -59,6 +59,10 @@ if(STX_WITH_STXLIB)
     add_subdirectory(stx_fontpack)
 endif()
 add_subdirectory(stx_rtf2md)
+# stx_svg reads its XML and path data with STXlib (stxlib::algorithms).
+if(STX_WITH_STXLIB)
+    add_subdirectory(stx_svg)
+endif()
 # stx_vorbis's inverse MDCT runs on STXlib's shifted FFT (stxlib::algorithms).
 if(STX_WITH_VORBIS AND STX_WITH_STXLIB)
     add_subdirectory(stx_vorbis)

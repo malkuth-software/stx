@@ -811,12 +811,15 @@ Position reference_position(const kernels::DeviceMap& map, const kernels::Gradie
     } else if (const kernels::FocalGradient* focal = std::get_if<kernels::FocalGradient>(&geometry)) {
         const double dx = static_cast<double>((*focal).centre.fX) - static_cast<double>((*focal).focal.fX);
         const double dy = static_cast<double>((*focal).centre.fY) - static_cast<double>((*focal).focal.fY);
-        const double radius = static_cast<double>((*focal).radius);
+        // The circle of r0 + t (r - r0) about focal + t d (SVG 2's fr as r0):
+        // the larger t whose radius is not negative, else the smaller.
+        const double start_radius = static_cast<double>((*focal).focal_radius);
+        const double growth = static_cast<double>((*focal).radius) - start_radius;
         const double qx = local_x - static_cast<double>((*focal).focal.fX);
         const double qy = local_y - static_cast<double>((*focal).focal.fY);
-        const double a = dx * dx + dy * dy - radius * radius;
-        const double b = qx * dx + qy * dy;
-        const double c = qx * qx + qy * qy;
+        const double a = dx * dx + dy * dy - growth * growth;
+        const double b = qx * dx + qy * dy + start_radius * growth;
+        const double c = qx * qx + qy * qy - start_radius * start_radius;
         position.defined = false;
         if (std::abs(a) < 1e-9) {
             position.borderline = true;
@@ -826,9 +829,13 @@ Position reference_position(const kernels::DeviceMap& map, const kernels::Gradie
             if (discriminant >= 0.0) {
                 const double root = std::sqrt(discriminant);
                 const double larger = std::max((b + root) / a, (b - root) / a);
-                position.defined = larger >= 0.0;
-                position.borderline = position.borderline || std::abs(larger) < 1e-9;
-                position.t = larger;
+                const double smaller = std::min((b + root) / a, (b - root) / a);
+                const double chosen = start_radius + larger * growth >= 0.0 ? larger : smaller;
+                const double chosen_radius = start_radius + chosen * growth;
+                position.defined = chosen_radius >= 0.0;
+                position.borderline = position.borderline || std::abs(chosen_radius) < 1e-9 ||
+                                      std::abs(start_radius + larger * growth) < 1e-9;
+                position.t = chosen;
             }
         }
     }
@@ -896,6 +903,8 @@ kernels::GradientGeometry random_geometry(corpus::Sequence& sequence, const kern
         const float reach = well_behaved_focal ? 0.8F : 1.6F;
         focal.focal = SkPoint::Make(centre.fX + radius * uniform(sequence, -reach, reach) * 0.7F,
                                     centre.fY + radius * uniform(sequence, -reach, reach) * 0.7F);
+        // Half the focal gradients start from a circle (SVG 2's fr).
+        if (sequence.pick(2U) == 0U) focal.focal_radius = radius * uniform(sequence, 0.0F, 0.4F);
         return focal;
     }
     }
@@ -942,7 +951,8 @@ sk_sp<SkShader> skia_gradient(const RampStops& stops, const kernels::GradientGeo
     } else if (const kernels::ConicGradient* conic = std::get_if<kernels::ConicGradient>(&geometry)) {
         made = SkShaders::SweepGradient((*conic).centre, (*conic).start_degrees, (*conic).end_degrees, gradient);
     } else if (const kernels::FocalGradient* focal = std::get_if<kernels::FocalGradient>(&geometry)) {
-        made = SkShaders::TwoPointConicalGradient((*focal).focal, 0.0F, (*focal).centre, (*focal).radius, gradient);
+        made = SkShaders::TwoPointConicalGradient((*focal).focal, (*focal).focal_radius, (*focal).centre, (*focal).radius,
+                                                  gradient);
     }
     if (made.rejection != SkGradientRejection::kNone) return nullptr;
     return made.shader;

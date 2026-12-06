@@ -107,6 +107,12 @@ if(NOT EXISTS "${_stx_stxlib_source}/include/stxlib/xml.hpp")
     message(FATAL_ERROR "the STXlib source at ${_stx_stxlib_source} has no XML reader "
                         "(include/stxlib/xml.hpp, STXlib f0fb59d or later)")
 endif()
+# The path data reader (stxlib::path_data, moved from GUI.Forms' theme
+# language): stx_svg reads every `d` with it.
+if(NOT EXISTS "${_stx_stxlib_source}/include/stxlib/path_data.hpp")
+    message(FATAL_ERROR "the STXlib source at ${_stx_stxlib_source} has no path data reader "
+                        "(include/stxlib/path_data.hpp, STXlib b63b6bd or later)")
+endif()
 
 # STXlib installs nothing itself; its three libraries go into one export set
 # here. The shared state installs as lib/libstxlib_state.dylib (install name

@@ -82,6 +82,10 @@
 
 # e654467 is ff5d61f with the windows-arm64 track (arm64 libc++ toolchain, the
 # arm64 Windows switches).
+# stx_svg (2026-12-05): stxlib::path_data, the one SVG path data reader (b63b6bd).
+# 3dffef6 is e654467 with the batch queue (claude/batch-queue round 3, 5426cd5) and
+# b63b6bd.
+
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "e654467efc998beafe1068485381a495ff70340f"
+commit = "3dffef6cf0e7a5417ed714e6001e0853465133ae"
