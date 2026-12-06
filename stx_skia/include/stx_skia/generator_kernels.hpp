@@ -242,10 +242,12 @@ private:
 // - radial: the distance from `centre` over `radius`;
 // - conic: the angle about `centre`, clockwise from +x on the y-down surface,
 //   in degrees from `start_degrees`, over (end_degrees - start_degrees);
-// - focal: the largest t >= 0 for which the point lies on the circle centred
-//   at focal + t * (centre - focal) of radius t * radius (a two-point conical
-//   gradient whose start circle is the point `focal`); a point on no such
-//   circle is transparent whatever the spread.
+// - focal: the largest t for which the point lies on the circle centred at
+//   focal + t * (centre - focal) of radius focal_radius + t * (radius -
+//   focal_radius), that radius not negative (a two-point conical gradient
+//   from the circle of focal_radius about `focal`, the point itself when
+//   focal_radius is 0, to the circle of radius about `centre`; SVG 2's fr);
+//   a point on no such circle is transparent whatever the spread.
 struct LinearGradient final {
     SkPoint from{};
     SkPoint to{};
@@ -263,6 +265,7 @@ struct FocalGradient final {
     SkPoint focal{};
     SkPoint centre{};
     float radius{};
+    float focal_radius{};
 };
 using GradientGeometry = std::variant<LinearGradient, RadialGradient, ConicGradient, FocalGradient>;
 

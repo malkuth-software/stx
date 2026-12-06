@@ -40,9 +40,13 @@ namespace stx_skia::gradient {
 // Where in its field a pixel's t comes from, (u, v) the centre's place:
 // - linear: t = u (the gradient's start at u = 0, its end at u = 1);
 // - radial: t = sqrt(u^2 + v^2) (the ellipse mapped to the unit circle);
-// - focal: the largest t >= 0 for which (u, v) lies on the circle of radius
-//   t centred at (1 - t) * F, F = (focus_u, focus_v) inside the unit circle:
-//   the cone from the focus (t = 0) to the unit circle (t = 1);
+// - focal: the largest t for which (u, v) lies on the circle of radius
+//   r0 + t * (1 - r0) centred at (1 - t) * F, F = (focus_u, focus_v) and
+//   r0 = focus_radius with |F| + r0 < 1: the cone from the focal circle
+//   (t = 0; the focus itself when r0 is 0) to the unit circle (t = 1), the
+//   two-point conical gradient of SVG 2's fx, fy, fr and canvas's
+//   createRadialGradient with the start circle inside the end circle.
+//   Inside the focal circle t is negative (padded to the first stop);
 // - conic: t = the angle of (u, v) from +u towards +v over a whole turn,
 //   in [0, 1).
 enum class Shape : std::uint8_t { linear, radial, focal, conic };
@@ -62,9 +66,11 @@ struct Field final {
     double vx{0.0};
     double vy{1.0};
     double v0{0.0};
-    // focal only: the focus, |F| < 1.
+    // focal only: the focus and the focal circle's radius, in the unit
+    // circle's units, |F| + focus_radius < 1 and focus_radius >= 0.
     double focus_u{0.0};
     double focus_v{0.0};
+    double focus_radius{0.0};
 };
 
 // Intervals each span between two stops is sampled at.
@@ -104,7 +110,8 @@ struct GradientRow final {
 // maximum_extent, a coverage whose bytes do not hold its rows, a ramp whose
 // offsets are not finite, out of order or outside [0, 1], whose samples do
 // not match its stops, or that has no stop or more than maximum_stops, a
-// field whose numbers are not finite, or a focus not inside the unit circle.
+// field whose numbers are not finite, or a focal circle (focus and radius)
+// not inside the unit circle.
 [[nodiscard]] blit::BlitStatus fill_gradient(const blit::BlitTarget& target, const blit::BlitClip& clip,
                                              std::span<const GradientRow> rows) noexcept;
 

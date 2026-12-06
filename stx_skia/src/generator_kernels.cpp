@@ -572,25 +572,36 @@ void focal_positions(const FocalGradient& focal, const RowPlace& place, double* 
                      const std::size_t count) noexcept {
     const double dx = static_cast<double>(focal.centre.fX) - static_cast<double>(focal.focal.fX);
     const double dy = static_cast<double>(focal.centre.fY) - static_cast<double>(focal.focal.fY);
-    const double radius = static_cast<double>(focal.radius);
-    const double a = dx * dx + dy * dy - radius * radius;
+    const double start_radius = static_cast<double>(focal.focal_radius);
+    const double growth = static_cast<double>(focal.radius) - start_radius;
+    const double a = dx * dx + dy * dy - growth * growth;
     const double qy = place.local_y - static_cast<double>(focal.focal.fY);
     const double none = std::nan("");
     for (std::size_t index = 0U; index < count; ++index) {
         const double local_x = place.first_local_x + static_cast<double>(index) * place.step_x;
         const double qx = local_x - static_cast<double>(focal.focal.fX);
-        // |q - t d| = t r: t^2 (d.d - r^2) - 2 t (q.d) + q.q = 0.
-        const double b = qx * dx + qy * dy;
-        const double c = qx * qx + qy * qy;
+        // |q - t d| = r0 + t g (g = r - r0):
+        //   t^2 (d.d - g^2) - 2 t (q.d + r0 g) + (q.q - r0^2) = 0,
+        // the larger root whose radius r0 + t g is not negative.
+        const double b = qx * dx + qy * dy + start_radius * growth;
+        const double c = qx * qx + qy * qy - start_radius * start_radius;
         double t = none;
         if (std::abs(a) < 1e-12) {
-            if (b > 0.0) t = c / (2.0 * b);
+            if (std::abs(b) > 1e-12) {
+                const double only = c / (2.0 * b);
+                if (start_radius + only * growth >= 0.0) t = only;
+            }
         } else {
             const double discriminant = b * b - a * c;
             if (discriminant >= 0.0) {
                 const double root = std::sqrt(discriminant);
                 const double larger = std::max((b + root) / a, (b - root) / a);
-                if (larger >= 0.0) t = larger;
+                const double smaller = std::min((b + root) / a, (b - root) / a);
+                if (start_radius + larger * growth >= 0.0) {
+                    t = larger;
+                } else if (start_radius + smaller * growth >= 0.0) {
+                    t = smaller;
+                }
             }
         }
         positions[index] = t;
@@ -615,7 +626,8 @@ bool valid_geometry(const GradientGeometry& geometry) noexcept {
     }
     if (const FocalGradient* focal = std::get_if<FocalGradient>(&geometry)) {
         const bool valid = (*focal).focal.isFinite() && (*focal).centre.isFinite() &&
-                           std::isfinite((*focal).radius) && (*focal).radius > 0.0F;
+                           std::isfinite((*focal).radius) && (*focal).radius > 0.0F &&
+                           std::isfinite((*focal).focal_radius) && (*focal).focal_radius >= 0.0F;
         return valid;
     }
     return false;

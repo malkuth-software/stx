@@ -83,15 +83,18 @@ struct RampView final {
 }
 
 // What a field's place needs that is the same at every pixel, made once
-// before a chunk's loop: the focal field's 1 - |F|^2 and its inverse.
+// before a chunk's loop: the focal field's growth 1 - r0, its room
+// (1 - r0)^2 - |F|^2 and the room's inverse, r0 the focal radius.
 struct FieldConstants final {
+    double growth{1.0};
     double room{1.0};
     double room_inverse{1.0};
 };
 
 [[nodiscard]] inline FieldConstants field_constants(const Field& field) noexcept {
     FieldConstants constants{};
-    constants.room = 1.0 - (field.focus_u * field.focus_u + field.focus_v * field.focus_v);
+    constants.growth = 1.0 - field.focus_radius;
+    constants.room = constants.growth * constants.growth - (field.focus_u * field.focus_u + field.focus_v * field.focus_v);
     constants.room_inverse = 1.0 / constants.room;
     return constants;
 }
@@ -130,14 +133,18 @@ template <Shape shape>
         if (v < 0.0) turn = 1.0F - turn;
         return turn >= 1.0F ? 0.0 : static_cast<double>(turn);
     } else {
-        // |d + t F| = t with d = (u, v) - F: t^2 (1 - F^2) - 2 t (d . F) - d^2 = 0,
-        // the larger root (1 - F^2 > 0, so it is the one >= 0), divided by
-        // 1 - F^2 as a product with its inverse.
+        // |d + t F| = r0 + t g with d = (u, v) - F and g = 1 - r0:
+        //   t^2 room - 2 t b - (d^2 - r0^2) = 0,
+        // room = g^2 - F^2 > 0 and b = d . F - r0 g; the larger root, divided
+        // by room as a product with its inverse. With r0 = 0 this is the
+        // cone from the focus point. The discriminant is never negative for
+        // a focal circle inside the unit circle; rounding is held at 0.
         const double du = u - field.focus_u;
         const double dv = v - field.focus_v;
-        const double along = du * field.focus_u + dv * field.focus_v;
-        const double squared = du * du + dv * dv;
-        const double discriminant = along * along + constants.room * squared;
+        const double radius = field.focus_radius;
+        const double along = du * field.focus_u + dv * field.focus_v - radius * constants.growth;
+        const double squared = du * du + dv * dv - radius * radius;
+        const double discriminant = std::max(0.0, along * along + constants.room * squared);
         return (along + std::sqrt(discriminant)) * constants.room_inverse;
     }
 }
@@ -311,14 +318,18 @@ inline void blend_constant(std::uint8_t* pixels, const std::uint32_t colour, con
 }
 
 [[nodiscard]] bool finite_field(const Field& field) noexcept {
-    const std::array<double, 8> numbers{field.ux, field.uy, field.u0, field.vx,
-                                        field.vy, field.v0, field.focus_u, field.focus_v};
+    const std::array<double, 9> numbers{field.ux, field.uy, field.u0,      field.vx,          field.vy,
+                                        field.v0, field.focus_u, field.focus_v, field.focus_radius};
     for (const double number : numbers) {
         if (!std::isfinite(number)) return false;
     }
-    if (field.shape == Shape::focal &&
-        !(field.focus_u * field.focus_u + field.focus_v * field.focus_v < 1.0)) {
-        return false;
+    if (field.shape == Shape::focal) {
+        // |F| + r0 < 1: the focal circle strictly inside the unit circle.
+        const double growth = 1.0 - field.focus_radius;
+        if (!(field.focus_radius >= 0.0) || !(growth > 0.0) ||
+            !(field.focus_u * field.focus_u + field.focus_v * field.focus_v < growth * growth)) {
+            return false;
+        }
     }
     return true;
 }
