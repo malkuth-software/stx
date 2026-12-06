@@ -6,7 +6,9 @@
 
 #include "stxlib/math.hpp"
 
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 
 namespace stx_svg {
@@ -111,13 +113,31 @@ std::span<const Record> table_at(const std::span<const std::byte> block, const T
     return records;
 }
 
+// Whether every coordinate is finite: x * 0 is zero for a finite x and NaN otherwise, summed
+// in four lanes ((x, y) of two points) with no early exit, so the loop is vector multiplies and
+// adds, tested once after it.
+bool finite_points(const std::span<const Point> points) noexcept {
+    const Point* const data = points.data();
+    const std::size_t count = points.size();
+    std::array<float, 4> lanes{0.0F, 0.0F, 0.0F, 0.0F};
+    std::size_t index = 0U;
+    for (; index + 2U <= count; index += 2U) {
+        const std::array<float, 4> lane{data[index].x, data[index].y, data[index + 1U].x, data[index + 1U].y};
+        for (std::size_t k = 0U; k < 4U; ++k) lanes[k] += lane[k] * 0.0F;
+    }
+    if (index < count) {
+        lanes[0] += data[index].x * 0.0F;
+        lanes[1] += data[index].y * 0.0F;
+    }
+    const bool result = lanes[0] == 0.0F && lanes[1] == 0.0F && lanes[2] == 0.0F && lanes[3] == 0.0F;
+    return result;
+}
+
 bool valid_geometry(const Tables& tables) noexcept {
     for (const Verb verb : tables.verbs) {
         if (!valid_verb(verb)) return false;
     }
-    for (const Point& point : tables.points) {
-        if (!finite(point.x) || !finite(point.y)) return false;
-    }
+    if (!finite_points(tables.points)) return false;
     for (const Path& path : tables.paths) {
         if (!run_in_range(path.first_verb, path.verb_count, tables.verbs.size())) return false;
         if (!run_in_range(path.first_point, path.point_count, tables.points.size())) return false;

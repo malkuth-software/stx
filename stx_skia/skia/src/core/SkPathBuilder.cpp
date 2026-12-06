@@ -1245,12 +1245,26 @@ std::optional<SkRect> SkPathBuilder::computeTightBounds() const {
 }
 
 bool SkPathBuilder::isFinite() const {
-    for (const SkPoint& p : fPts) {
-        if (!p.isFinite()) {
-            return false;
+    // x * 0 is zero for a finite x and NaN for an infinity or NaN, so the points are finite
+    // when every lane's sum of those products is zero. Four lanes ((x, y) of two points), no
+    // early exit: the loop is vector multiplies and adds, tested once after it.
+    const SkSpan<const SkPoint> points(fPts);
+    const SkPoint* const data = points.data();
+    const size_t count = points.size();
+    float lanes[4] = {0, 0, 0, 0};
+    size_t index = 0;
+    for (; index + 2 <= count; index += 2) {
+        const float lane[4] = {data[index].fX, data[index].fY, data[index + 1].fX, data[index + 1].fY};
+        for (size_t k = 0; k < 4; ++k) {
+            lanes[k] += lane[k] * 0.0F;
         }
     }
-    return true;
+    if (index < count) {
+        lanes[0] += data[index].fX * 0.0F;
+        lanes[1] += data[index].fY * 0.0F;
+    }
+    const bool finite = lanes[0] == 0 && lanes[1] == 0 && lanes[2] == 0 && lanes[3] == 0;
+    return finite;
 }
 
 bool SkPathBuilder::contains(SkPoint p) const {

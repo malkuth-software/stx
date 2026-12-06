@@ -1730,6 +1730,17 @@ void accumulate_span(std::vector<std::int32_t>& partial, std::vector<std::int32_
     partial[last] += static_cast<std::int32_t>(end - last_pixel * unit);
 }
 
+// A row's coverage means: (partial + whole * unit + sub_rows / 2) / sub_rows per column.
+void coverage_means(const std::int32_t* __restrict partial, const std::int32_t* __restrict whole,
+                    std::uint16_t* __restrict coverage, const std::size_t width) noexcept {
+    constexpr std::int32_t sub_rows = static_cast<std::int32_t>(polygon_sub_rows);
+    constexpr std::int32_t whole_unit = static_cast<std::int32_t>(unit);
+    for (std::size_t column = 0U; column < width; ++column) {
+        const std::int32_t sum = partial[column] + whole[column] * whole_unit;
+        coverage[column] = static_cast<std::uint16_t>((sum + sub_rows / 2) / sub_rows);
+    }
+}
+
 PolygonStatus validate_polygon(const std::span<const PolygonPoint> points, const std::span<const std::size_t> ends,
                                const FillRule rule, const CoverageBounds& bounds, const PolygonWorkspace& workspace,
                                const std::span<std::uint16_t> coverage) noexcept {
@@ -1983,15 +1994,17 @@ PolygonStatus polygon_coverage(const std::span<const PolygonPoint> points, const
                 if (to > from) accumulate_span(partial, whole_changes, from, to);
             }
         }
-        const std::size_t row_offset = static_cast<std::size_t>(row) * width;
+        // The whole pixels' count per column, a running sum (serial), kept in place; then
+        // the means, a loop with no carried value, in 32-bit lanes: a column's sum is at most
+        // polygon_sub_rows * unit (4096), so 32 bits hold it and the division by the
+        // constant sub-row count is the 64-bit one's quotient.
         std::int32_t whole = 0;
         for (std::size_t column = 0U; column < width; ++column) {
             whole += whole_changes[column];
-            const std::int64_t sum =
-                static_cast<std::int64_t>(partial[column]) + static_cast<std::int64_t>(whole) * unit;
-            const std::int64_t mean = (sum + polygon_sub_rows / 2) / polygon_sub_rows;
-            coverage[row_offset + column] = static_cast<std::uint16_t>(mean);
+            whole_changes[column] = whole;
         }
+        coverage_means(partial.data(), whole_changes.data(), coverage.data() + static_cast<std::size_t>(row) * width,
+                       width);
         std::fill(partial.begin(), partial.end(), 0);
         std::fill(whole_changes.begin(), whole_changes.end(), 0);
     }

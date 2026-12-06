@@ -655,9 +655,15 @@ void job_decode_chunk(Loader& loader, const Job& job, Worker& worker) {
                                 worker.class_buffer);
         } else if (is_period_stream(stream) && (decoder.class_count & (decoder.class_count - 1)) == 0) {
             // Periods are powers of two.
+            // The buffer and the bounds in locals: a byte store through the member could
+            // otherwise change the member and the chunk, so the loop would reload them each
+            // step and could not count its trips; with them held it is a vector fill.
             const std::uint32_t mask = decoder.class_count - 1;
-            for (std::uint32_t k = 0; k < chunk.out_length; k += 1) {
-                worker.class_buffer[k] = static_cast<std::uint8_t>((chunk.out_start + k) & mask);
+            std::uint8_t* const buffer = worker.class_buffer;
+            const std::uint32_t start = chunk.out_start;
+            const std::uint32_t length = chunk.out_length;
+            for (std::uint32_t k = 0; k < length; k += 1) {
+                buffer[k] = static_cast<std::uint8_t>((start + k) & mask);
             }
         } else {
             ok = false;
