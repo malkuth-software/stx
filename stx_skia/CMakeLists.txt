@@ -195,8 +195,12 @@ if(STX_SKIA_TESTS)
     enable_testing()
     find_package(Threads REQUIRED)
     # The Release-check trap every stop test must end in (cmake/expect_stop.cmake): Clang's
-    # __builtin_trap is an illegal instruction (ud2) on x86-64 and a breakpoint (brk) on arm64.
+    # __builtin_trap is an illegal instruction (ud2) on x86-64 and a breakpoint (brk) on arm64,
+    # except on Windows arm64, where the windows-11-arm runner reports it as an illegal
+    # instruction (STATUS_ILLEGAL_INSTRUCTION; all 41 stop tests, run 47604482894).
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+        set(stx_skia_release_trap illegal_instruction)
+    elseif(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         set(stx_skia_release_trap illegal_instruction)
     elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         set(stx_skia_release_trap breakpoint)
