@@ -45,9 +45,13 @@ void SkIRect::join(const SkIRect& r) {
 
 /////////////////////////////////////////////////////////////////////////////
 
-// All supported targets are 64-bit. The scalar bounds loop is the form upstream
-// measured as faster there; the 32-bit vector alternative is not retained.
-static_assert(sizeof(void*) == 8, "stx_skia supports 64-bit targets only");
+// The scalar bounds loop is the form upstream measured as faster on 64-bit
+// targets; the 32-bit vector alternative is not retained. wasm32 (GUI.Forms'
+// browser host, the one 32-bit target) takes the same scalar loop, which does
+// not depend on the pointer width.
+#if !defined(__wasm32__)
+static_assert(sizeof(void*) == 8, "stx_skia supports 64-bit targets and wasm32 only");
+#endif
 
 std::optional<SkRect> SkRect::Bounds(SkSpan<const SkPoint> points) {
     if (points.empty()) {
