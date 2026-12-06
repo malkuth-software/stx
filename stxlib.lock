@@ -86,8 +86,8 @@
 # 3dffef6 is e654467 with the batch queue (claude/batch-queue round 3, 5426cd5) and
 # b63b6bd.
 # stx_json (2026-12-05): stxlib::json, the one JSON reader core, which stx_json
-# wraps and stx_mcp and the web interface read through (4f079d4, on 3dffef6).
+# wraps and stx_mcp and the web interface read through (14184d7, on 3dffef6).
 
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "4f079d4fa00cf7723d8c8e793cf8bea2298176f8"
+commit = "14184d77f45ec9cad1a1e73664c2fe71f965b4ed"
