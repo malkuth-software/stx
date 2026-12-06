@@ -86,6 +86,8 @@
 # 3dffef6 is e654467 with the batch queue (claude/batch-queue round 3, 5426cd5) and
 # b63b6bd.
 
+# e5c7c56 is 3dffef6 with batch_queue's GenMC runs under --disable-estimation (cf97f40,
+# recorded: 16 runs as expected) and the windows-arm64 frame records (1986cd0).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "3dffef6cf0e7a5417ed714e6001e0853465133ae"
+commit = "e5c7c56e0b2d79a8a3374a4d5efa1e1a0ddb089f"
