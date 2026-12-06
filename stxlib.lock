@@ -92,6 +92,8 @@
 # 4ab5d19 (step 13) adds the batch queue's IC declaration and record (da2c79d), the
 # web fixes (149636a: path_data offsets, wasm32 stack, math_header references) and
 # the deductions regenerated.
+# ef8c20b is STXlib main after the step 13 merges (stxlib#21, and stxlib#22: the
+# Windows own runtime's spin hint and barrier on arm64).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "4ab5d1920134197bdd235cb3eca7c028269a0854"
+commit = "ef8c20bb881fcc90b079e10c1d9570990ae19118"
