@@ -13,23 +13,25 @@
 // is one 16-byte node in one array, in document order of its start (a
 // container before its contents). An array's elements, and an object's
 // members, are linked by index; a member's name is the node just before
-// its value. Strings are decoded in place inside the document's own copy
-// of the input, so a document holds the input's bytes once and one node
-// per value, whatever its shape. Neither reading, querying, walking,
+// its value. Strings are decoded into the document's arena (the input's
+// size), each string's text and each number's text at its own offset, so a
+// document holds the input's bytes once and one node per value, whatever
+// its shape. Neither reading, querying, walking,
 // writing (Writer::copy) nor destroying a document recurses.
 //
 // How a read runs (Reader, in two steps over two caller blocks, or read()
 // with allocated ones):
-//   1. prepare(): checks the limits and the input's size, then copies the
-//      input into the arena block (arena_bytes(), the input's size) and, in
-//      the same pass, counts the bytes that can introduce a node ('[', '{',
-//      ',' and ':'). That count bounds the nodes any parse of this input
-//      can write, valid or not (STXlib's DESIGN.md, "The node bound").
+//   1. prepare(): checks the limits, the input's size and the byte order
+//      mark, and sizes the node block from the input's size alone: the node
+//      bound caps the nodes any parse of n bytes can write, valid or not
+//      (STXlib's DESIGN.md, "The node bound"). The arena block is the
+//      input's size (arena_bytes()). Nothing is read yet.
 //   2. node_block_bytes(), then read(): one pass of a flat state machine
-//      over the arena, with an explicit stack of at most Limits::depth
-//      frames, writing nodes, decoding strings in place and checking
-//      every rule and limit as it goes.
-// The copy-and-count and the string scanner have a scalar reference and a
+//      over the input, with an explicit stack of at most Limits::depth
+//      frames, writing nodes, decoding strings into the arena and checking
+//      every rule and limit as it goes. The input must stay unchanged until
+//      read() returns.
+// The string scanner and the whitespace skip have a scalar reference and a
 // 128-bit vector form (SSE2 on x86-64, NEON on arm64), chosen by STXlib's
 // process-wide SIMD level (stxlib::simd::selected_level); both give the
 // same document for every input, and the fuzz targets compare them. The
@@ -317,7 +319,9 @@ public:
     ~Reader() = default;
 
     // Step 1: the arena block's size (the input's), then prepare. `text`
-    // must stay valid until read() returns (failures quote positions in it).
+    // must stay valid and unchanged until read() returns (the read takes
+    // its bytes from it, and failures quote positions in it); the arena
+    // must not overlap it.
     [[nodiscard]] static std::size_t arena_bytes(std::string_view text) noexcept { return text.size(); }
     [[nodiscard]] ReadFailure prepare(std::string_view text, const Limits& limits, const Options& options,
                                       std::span<char> arena) noexcept;
