@@ -73,7 +73,11 @@ if(STX_SKIA_BASELINE)
     if(WIN32)
         list(REMOVE_ITEM stx_sources baseline/skia/src/utils/win/SkDWrite.cpp
             baseline/skia/src/utils/win/SkDWriteFontFileStream.cpp
-            baseline/skia/src/utils/win/SkDWriteGeometrySink.cpp)
+            baseline/skia/src/utils/win/SkDWriteGeometrySink.cpp
+            # Its IStream adapters have no user either, and need IStream enumerations
+            # (STREAM_SEEK_*, STATFLAG_NONAME, STGTY_STREAM) that the own headers gain only at
+            # their next regeneration.
+            baseline/skia/src/utils/win/SkIStream.cpp)
     endif()
 else()
     include(cmake/prune.cmake)
