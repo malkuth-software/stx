@@ -38,14 +38,34 @@ jobs:
             runner: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@v4
+      # template_harness at the commit harness.lock pins, at ./template_harness:
+      # its linux_llvm.py installs the pinned LLVM.
+      - uses: ./.github/actions/harness-checkout
+        with:
+          product-path: .
+      # The pinned LLVM (template_harness harness/linux_llvm.py): our llvm-23.1.7-gf1
+      # package for this host once published (pinned_toolchain.py), until then LLVM's own
+      # sha256-pinned release archive, trimmed; from actions/cache keyed on its sha256.
+      - name: Key the pinned LLVM cache
+        id: linux-llvm-key
+        run: |
+          echo "HARNESS_TOOLCHAIN_CACHE=$RUNNER_TEMP/linux-llvm" >> "$GITHUB_ENV"
+          python3 template_harness/harness/linux_llvm.py cache-key --cache "$RUNNER_TEMP/linux-llvm" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: linux-llvm
+        if: steps.linux-llvm-key.outputs.key != ''
+        with:
+          path: ${{ steps.linux-llvm-key.outputs.path }}
+          key: ${{ steps.linux-llvm-key.outputs.key }}
       - name: Install the pinned compiler series
         run: |
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm-key.asc"
-          sudo install -m 0644 "$RUNNER_TEMP/llvm-key.asc" /usr/share/keyrings/apt-llvm.asc
-          echo 'deb [signed-by=/usr/share/keyrings/apt-llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-23 main' | sudo tee /etc/apt/sources.list.d/llvm-23.list
-          sudo apt-get update
-          sudo apt-get install -y clang-23 libclang-rt-23-dev
+          python3 template_harness/harness/linux_llvm.py install
           echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
+      - uses: actions/cache/save@v4
+        if: steps.linux-llvm-key.outputs.key != '' && steps.linux-llvm.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: ${{ steps.linux-llvm-key.outputs.path }}
+          key: ${{ steps.linux-llvm-key.outputs.key }}
       - name: Fetch the pinned references
         run: |
           set -eu
