@@ -5,22 +5,22 @@ name: stx windows-arm64
 # stx-skia.yml as a windows-11-arm leg on every pull request. Other pull
 # requests skip it.
 #
-# On GitHub's windows-11-arm runner (the test gate, D7), built natively with
-# MSYS2's CLANGARM64 toolchain (aarch64-w64-windows-gnu; a native cmake, so
-# CMAKE_SYSTEM_PROCESSOR is ARM64):
+# On GitHub's windows-11-arm runner (the test gate, D7), built natively for
+# aarch64-pc-windows-msvc on STXlib's own runtime (owner ruling, 2026-12-07:
+# no Visual C++ tools, no Windows SDK, no MinGW or MSYS2), with the pinned
+# LLVM 22.1.8 windows-msvc arm64 archive, CMake and Ninja of template_harness's
+# windows-tools action (a native cmake, so CMAKE_SYSTEM_PROCESSOR is ARM64);
+# every step runs on the runner's Git Bash:
 # - the packages, as stx-packages.yml builds them: stx_zlib, stx_png and
 #   stx_rtf2md built, tested, installed, relocated and consumed;
 # - stx_skia's candidate and scalar profiles, tested, with the instruction-set
 #   comparison (the NEON paths against the scalar reference) and the
 #   Release-check stops, whose arm64 trap on Windows is the open point
 #   cmake/expect_stop.cmake names.
-# GUI.Forms builds the shipped windows-arm64 product for
-# aarch64-pc-windows-msvc on STXlib's own runtime; stx's packages are built
-# there as part of it.
+# GUI.Forms builds the shipped windows-arm64 product for the same target on
+# the same runtime; stx's packages are built there as part of it.
 #
-# Toolchain: MSYS2's CLANGARM64 carries only its current LLVM; the job prints
-# the version and warns when it is not 22.1.8 (the harness's pinned archive is
-# the x64 CLANG64 tree).
+# A cold libc++ build (once per change of its sources) adds about ten minutes.
 on:
   pull_request:
   schedule:
@@ -36,27 +36,32 @@ jobs:
     name: stx (windows-11-arm)
     if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'checkpoint/') }}
     runs-on: windows-11-arm
-    timeout-minutes: 30
+    timeout-minutes: 50
     defaults:
       run:
-        shell: msys2 {0}
+        shell: bash
+    env:
+      HARNESS_WINDOWS_ARCH: arm64
     steps:
       - uses: actions/checkout@v4
-      - uses: msys2/setup-msys2@v2
+      # template_harness at the commit harness.lock pins, at ./template_harness.
+      - uses: ./.github/actions/harness-checkout
         with:
-          msystem: CLANGARM64
-          update: false
-          install: >-
-            mingw-w64-clang-aarch64-clang
-            mingw-w64-clang-aarch64-lld
-            mingw-w64-clang-aarch64-cmake
-            mingw-w64-clang-aarch64-ninja
-            mingw-w64-clang-aarch64-python
+          product-path: .
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Restore the pinned Windows tools
+        uses: ./template_harness/.github/actions/windows-tools
       - name: Compiler
         run: |
           clang++ --version | head -2
-          clang++ --version | head -1 | grep -q ' 22\.1\.8' || echo "::warning::LLVM is not 22.1.8 on windows-arm64 (MSYS2 carries only its current LLVM): $(clang++ --version | head -1)"
+          clang++ --version | head -1 | grep -q ' 22\.1\.8' || { echo "::error::not the pinned LLVM 22.1.8: $(clang++ --version | head -1)"; exit 1; }
           clang++ -dumpmachine | grep -q '^aarch64-' || { echo "::error::not an aarch64 compiler: $(clang++ -dumpmachine)"; exit 1; }
+      - name: Build STXlib's own Windows runtime
+        uses: ./.github/actions/windows-own-runtime
+        with:
+          arch: arm64
       - name: Build, test and install the packages
         run: |
           set -eu
