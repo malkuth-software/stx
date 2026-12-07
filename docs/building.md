@@ -51,6 +51,6 @@ STXlib checkout instead.
 
 ## Toolchain and checkers
 
-The toolchains (LLVM 22.1.8; the pinned CLANG64 archive on Windows) and the
+The toolchains (LLVM 23.1.7; the pinned CLANG64 archive on Windows) and the
 house-style and lifetime checkers come from template_harness at the commit
 `harness.lock` pins.

@@ -49,8 +49,8 @@ def main() -> None:
             raise RuntimeError('oracle source digest mismatch: ' + name)
     compilers = {name: subprocess.check_output([name, '--version'], text=True)
                  for name in ('clang', 'clang++')}
-    if any('clang version 22.1.8' not in value for value in compilers.values()):
-        raise RuntimeError('LLVM 22.1.8 required')
+    if any('clang version 23.1.7' not in value for value in compilers.values()):
+        raise RuntimeError('LLVM 23.1.7 required')
     commands: list[list[str]] = []
 
     def run(command: list[str], log: str | None = None) -> None:

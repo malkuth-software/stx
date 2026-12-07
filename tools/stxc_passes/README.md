@@ -36,10 +36,10 @@ In apply order (`passes.toml`):
 
 Kinds: **text** passes read source text with comments and literals blanked
 and need no build. **tidy** passes run clang-tidy (the build compiler's
-own, LLVM 22) over the build's `compile_commands.json`; compiler warnings
+own, LLVM 23) over the build's `compile_commands.json`; compiler warnings
 are read through clang-tidy as `clang-diagnostic-*`, so a warning gate has a
 baseline instead of breaking the build before its sites are fixed. **tool**
-passes run `rewrite/stxc_rewrite`, a Clang 22 LibTooling program
+passes run `rewrite/stxc_rewrite`, a Clang 23 LibTooling program
 (`stxc_rewrite.cpp` says what each rule matches and changes).
 
 A fixer writes clang-apply-replacements YAML per unit and the fixes are
@@ -194,5 +194,5 @@ When a unit stops parsing during `apply`, the error names the passes the
 run had already applied: an earlier fix broke it, not the build's flags.
 
 The tests' `FixtureTests` run the fixers on a small tree holding each shape
-the first sweep broke and compile the result (LLVM 22 needed; set
+the first sweep broke and compile the result (LLVM 23 needed; set
 `STXC_FIXTURES=0` on a machine that must not run a compiler).

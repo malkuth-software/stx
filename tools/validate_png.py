@@ -45,8 +45,8 @@ def main() -> None:
     versions = {}
     for compiler in ('clang', 'clang++'):
         versions[compiler] = subprocess.check_output([compiler, '--version'], text=True)
-        if 'clang version 22.1.8' not in versions[compiler]:
-            raise RuntimeError('LLVM 22.1.8 required')
+        if 'clang version 23.1.7' not in versions[compiler]:
+            raise RuntimeError('LLVM 23.1.7 required')
     sources = ['stx_png/include/stx_png/decoder.hpp', 'stx_png/src/decoder.cpp',
                'stx_png/src/encoder.cpp', 'stx_zlib/include/stx_zlib/inflate.hpp',
                'stx_zlib/src/inflate.cpp', 'stx_png/tests/png_decoder_tests.cpp',

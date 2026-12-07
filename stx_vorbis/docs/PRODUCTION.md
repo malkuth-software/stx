@@ -83,7 +83,7 @@ Fresh builds already default to stx; specify it explicitly when reusing an older
 CMake cache. Rebuild and reinstall the SDK before rebuilding the consumer.
 The explicit `stb` fallback remains available.
 
-Use the provider's LLVM 22.1.x toolchain contract for both the SDK and its C++
+Use the provider's LLVM 23.1.x toolchain contract for both the SDK and its C++
 consumer. Do not mix the historical PlaySuite GCC/LLVM 20 archives with the new
 SDK. The full PlaySuite source build also uses GUI.Forms text-mask/bar-audio
 surfaces beyond the installed Audio component; this audio validation does not

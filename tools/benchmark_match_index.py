@@ -53,8 +53,8 @@ def main():
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
     compiler = subprocess.check_output(['clang++', '--version'], text=True)
-    if 'clang version 22.1.8' not in compiler:
-        raise RuntimeError('LLVM 22.1.8 required')
+    if 'clang version 23.1.7' not in compiler:
+        raise RuntimeError('LLVM 23.1.7 required')
     flags = ['-std=c++20', '-O3', '-DNDEBUG', '-Wall', '-Wextra', '-Wpedantic', '-Wconversion', '-Wshadow']
     link_flags = []
     if args.no_sharing:
