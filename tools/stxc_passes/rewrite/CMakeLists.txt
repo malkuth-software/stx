@@ -20,7 +20,10 @@ endif()
 add_executable(stxc_rewrite stxc_rewrite.cpp)
 target_include_directories(stxc_rewrite SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
 target_compile_definitions(stxc_rewrite PRIVATE ${LLVM_DEFINITIONS})
-target_link_libraries(stxc_rewrite PRIVATE clang-cpp LLVM)
+# LLVM's own Linux release archive (the pinned LLVM on Linux, template_harness
+# harness/linux_llvm.py) has no shared libLLVM: its libclang-cpp carries the
+# LLVM it uses, so the tool links libclang-cpp alone there.
+target_link_libraries(stxc_rewrite PRIVATE clang-cpp $<TARGET_NAME_IF_EXISTS:LLVM>)
 if(NOT LLVM_ENABLE_RTTI)
     target_compile_options(stxc_rewrite PRIVATE -fno-rtti)
 endif()
