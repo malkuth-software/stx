@@ -104,4 +104,4 @@
 # the thread_local and MCP test fixes).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "078f734b67978b2da75e3754e3c0a78d1d945116"
+commit = "7a45dfc2c1b4941e5b6ac391164fc72de1e84e61"
