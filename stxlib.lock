@@ -106,4 +106,4 @@
 # recorded on the own MSVC runtime; _fltused and __chkstk known ABI symbols in the scans).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "808ef0187488a56cf2e7819ed2632c4daf96598a"
+commit = "cd6f71ab70511b90cb8c8e218a0665d99ccb9ef2"
