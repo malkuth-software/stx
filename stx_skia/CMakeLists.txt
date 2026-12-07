@@ -65,6 +65,16 @@ if(STX_SKIA_BASELINE)
     list(REMOVE_ITEM stx_sources skia/src/core/SkData.cpp)
     list(APPEND stx_sources baseline/SkData.cpp)
     include(cmake/reference.cmake)
+    # The reference builds no system font manager on any host (the pin lists none; GUI.Forms
+    # draws with its own fonts, as the candidate does), so its DirectWrite helpers have no
+    # user. They need the DirectWrite and Direct2D headers, which the windows-msvc build on
+    # STXlib's own runtime does not have, and are left out there to keep the comparison like
+    # for like.
+    if(WIN32)
+        list(REMOVE_ITEM stx_sources baseline/skia/src/utils/win/SkDWrite.cpp
+            baseline/skia/src/utils/win/SkDWriteFontFileStream.cpp
+            baseline/skia/src/utils/win/SkDWriteGeometrySink.cpp)
+    endif()
 else()
     include(cmake/prune.cmake)
 endif()
