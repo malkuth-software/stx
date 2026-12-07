@@ -20,7 +20,8 @@ name: stx windows-arm64
 # GUI.Forms builds the shipped windows-arm64 product for the same target on
 # the same runtime; stx's packages are built there as part of it.
 #
-# A cold libc++ build (once per change of its sources) adds about ten minutes.
+# libc++ and the own runtime come from caches keyed by their inputs; only a
+# miss (once per change of those inputs) builds them.
 on:
   pull_request:
   schedule:
@@ -36,7 +37,7 @@ jobs:
     name: stx (windows-11-arm)
     if: ${{ github.event_name != 'pull_request' || startsWith(github.head_ref, 'checkpoint/') }}
     runs-on: windows-11-arm
-    timeout-minutes: 50
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash

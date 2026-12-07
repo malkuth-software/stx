@@ -4,8 +4,9 @@ description: >-
   windows-msvc target on STXlib's own runtime (its CRT and Windows API
   headers, its import libraries, a static libc++), with no Visual C++ tools,
   no Windows SDK and no MinGW. Checks STXlib out at the commit stxlib.lock
-  names, restores or builds libc++ (cached by its source digest) and builds
-  the own runtime with STXlib's tools/windows_own_runtime.py, then points
+  names, restores libc++ and the own runtime from caches keyed by their
+  inputs before any configure (STXlib's tools/windows_own_runtime.py key;
+  each is built only on a miss, so a warm job builds neither), then points
   CMAKE_TOOLCHAIN_FILE (which CMake reads for every new build tree) at
   STXlib's cmake/windows-msvc-own.cmake for the job's later steps. Use it
   after template_harness's windows-tools action, which puts the pinned LLVM
@@ -43,8 +44,12 @@ runs:
       run: python -B .build/stxlib-runtime-source/tools/windows_own_runtime.py key --arch "$ARCH" --out .build/own-runtime --github-output
     - uses: actions/cache@v4
       with:
-        path: ${{ steps.key.outputs.path }}
-        key: ${{ steps.key.outputs.key }}
+        path: ${{ steps.key.outputs.libcxx_path }}
+        key: ${{ steps.key.outputs.libcxx_key }}
+    - uses: actions/cache@v4
+      with:
+        path: ${{ steps.key.outputs.runtime_path }}
+        key: ${{ steps.key.outputs.runtime_key }}
     - shell: bash
       env:
         ARCH: ${{ inputs.arch }}
