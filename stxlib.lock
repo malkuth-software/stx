@@ -98,4 +98,4 @@
 # d4e3b31 adds stxlib#24: the Windows API headers declare every MSVC intrinsic.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "d4e3b31f5d39ccd13e9220929bc7052abe0a738b"
+commit = "ce1a0adb12f72050a0169965092c8bf653a64fcd"
