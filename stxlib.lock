@@ -102,6 +102,8 @@
 # its inputs), which stx's Windows legs build with, and the fixes of RAVEN's
 # first runs (printf standard rounding, host-free and order-free test inputs,
 # the thread_local and MCP test fixes).
+# 808ef01 is STXlib main after stxlib#26: 078f734 with 7a45dfc (exception types
+# recorded on the own MSVC runtime; _fltused and __chkstk known ABI symbols in the scans).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "7a45dfc2c1b4941e5b6ac391164fc72de1e84e61"
+commit = "808ef0187488a56cf2e7819ed2632c4daf96598a"
