@@ -61,3 +61,12 @@ runs:
         test -f "$toolchain"
         echo "CMAKE_TOOLCHAIN_FILE=$toolchain" >> "$GITHUB_ENV"
         echo "CMAKE_TOOLCHAIN_FILE=$toolchain"
+        # The compilers by full path: a bare -DCMAKE_CXX_COMPILER=clang++ is an
+        # untyped cache entry, which the toolchain file's FILEPATH entry makes
+        # absolute against the build's working directory (D:/a/stx/stx/clang++).
+        llvm_bin=${GUI_FORMS_WINDOWS_LLVM_BIN//\\//}
+        test -f "$llvm_bin/clang.exe"
+        test -f "$llvm_bin/clang++.exe"
+        echo "CC=$llvm_bin/clang.exe" >> "$GITHUB_ENV"
+        echo "CXX=$llvm_bin/clang++.exe" >> "$GITHUB_ENV"
+        echo "CC=$llvm_bin/clang.exe CXX=$llvm_bin/clang++.exe"

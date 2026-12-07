@@ -144,7 +144,7 @@ jobs:
           clang++ --version
           python -B template_harness/harness/check_house_style.py stx_zlib stx_png stx_rtf2md
           sdk="$GITHUB_WORKSPACE/.build/stx-sdk-original"
-          common="-G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release"
+          common="-G Ninja -DCMAKE_CXX_COMPILER=${CXX:-clang++} -DCMAKE_BUILD_TYPE=Release"
           cmake -S stx_zlib -B .build/stx-zlib $common -DCMAKE_INSTALL_PREFIX="$sdk"
           cmake --build .build/stx-zlib --parallel 4
           ctest --test-dir .build/stx-zlib --output-on-failure
@@ -168,7 +168,7 @@ jobs:
             test -f "$relocated/share/licenses/$file"
           done
           for package in stx_zlib stx_png stx_rtf2md; do
-            cmake -S $package/tests/installed -B .build/installed-$package -G Ninja -DCMAKE_CXX_COMPILER=clang++ \
+            cmake -S $package/tests/installed -B .build/installed-$package -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-clang++}" \
               -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$relocated"
             cmake --build .build/installed-$package --parallel 4
             ctest --test-dir .build/installed-$package --output-on-failure

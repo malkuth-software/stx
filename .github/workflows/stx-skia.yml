@@ -204,10 +204,10 @@ jobs:
         run: |
           set -eu
           prefix="$GITHUB_WORKSPACE/.build/stx-root-prefix"
-          cmake -S . -B .build/stx-root -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++             -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$prefix"
+          cmake -S . -B .build/stx-root -G Ninja -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}"             -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$prefix"
           cmake --build .build/stx-root --target install --parallel 4
           test -f "$prefix/share/licenses/stx_skia/LICENSE-Skia"
-          cmake -S stx_skia/tests/installed -B .build/root-installed-skia -G Ninja -DCMAKE_CXX_COMPILER=clang++             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix"
+          cmake -S stx_skia/tests/installed -B .build/root-installed-skia -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-clang++}"             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix"
           cmake --build .build/root-installed-skia
           .build/root-installed-skia/consumer
           .build/root-installed-skia/swizzle_only

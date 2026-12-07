@@ -140,7 +140,7 @@ jobs:
       # static: every program here is one module.
       - name: Build and install STXlib
         run: |
-          cmake -S cmake/stxlib-package -B .build/stxlib -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DSTXLIB_STATE_SHARED=OFF
+          cmake -S cmake/stxlib-package -B .build/stxlib -G Ninja -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" -DCMAKE_BUILD_TYPE=Release -DSTXLIB_STATE_SHARED=OFF
           cmake --build .build/stxlib --parallel 4
           cmake --install .build/stxlib --prefix "$GITHUB_WORKSPACE/.build/stxlib-sdk"
       - name: Compile and test the independent library
@@ -149,7 +149,7 @@ jobs:
           python template_harness/harness/check_house_style.py stx_vorbis
           reference=ON
           if [ "$RUNNER_OS" = Windows ]; then reference=OFF; fi
-          cmake -S stx_vorbis -B .build/stx-vorbis -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DSTX_VORBIS_REFERENCE=$reference -DSTX_VORBIS_BENCHMARKS=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
+          cmake -S stx_vorbis -B .build/stx-vorbis -G Ninja -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" -DCMAKE_BUILD_TYPE=Release -DSTX_VORBIS_REFERENCE=$reference -DSTX_VORBIS_BENCHMARKS=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
           cmake --build .build/stx-vorbis --parallel 4
           ctest --test-dir .build/stx-vorbis --output-on-failure
           if [ "$reference" = ON ]; then
@@ -168,7 +168,7 @@ jobs:
           mv .build/stx-sdk-original .build/stx-sdk-relocated
           test -f .build/stx-sdk-relocated/share/licenses/stx_vorbis/LICENSE
           test ! -e .build/stx-sdk-relocated/share/licenses/stx_vorbis/BFFT-LICENSE.txt
-          cmake -S stx_vorbis/tests/installed -B .build/stx-installed-test -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stx-sdk-relocated"
+          cmake -S stx_vorbis/tests/installed -B .build/stx-installed-test -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-clang++}" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stx-sdk-relocated"
           cmake --build .build/stx-installed-test --parallel 4
           ctest --test-dir .build/stx-installed-test --output-on-failure
       - name: Sanitizers and independent fuzz stages
@@ -177,7 +177,7 @@ jobs:
         # sanitized run at checkpoint fold time is the gate.
         if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.run_sanitizers
         run: |
-          cmake -S stx_vorbis -B .build/stx-sanitize -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTX_VORBIS_SANITIZERS=ON -DSTX_VORBIS_FUZZ=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
+          cmake -S stx_vorbis -B .build/stx-sanitize -G Ninja -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTX_VORBIS_SANITIZERS=ON -DSTX_VORBIS_FUZZ=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
           cmake --build .build/stx-sanitize --parallel 4
           ctest --test-dir .build/stx-sanitize --output-on-failure
           python stx_vorbis/tools/seed_fuzz.py .build/stx-seeds stx_vorbis/tests/corpus/*.ogg .build/stx-differential/*.ogg
