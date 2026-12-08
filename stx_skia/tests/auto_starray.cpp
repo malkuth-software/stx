@@ -10,12 +10,10 @@
 using skia_private::AutoSTArray;
 static_assert(!std::is_copy_constructible_v<AutoSTArray<4, int>>);
 static_assert(!std::is_move_assignable_v<AutoSTArray<4, int>>);
-#ifndef STX_SKIA_REFERENCE
 template <typename T> concept TemporaryConstructedBorrow = requires(T&& owner) { std::move(owner).get(); };
 static_assert(!TemporaryConstructedBorrow<AutoSTArray<4, int>>);
 using ConstInlineElement = decltype(std::declval<const AutoSTArray<4, int>&>()[0]);
 static_assert(std::is_same_v<ConstInlineElement, const int&>);
-#endif
 
 namespace {
 struct ConstructionFailure {};
@@ -86,13 +84,8 @@ template <int Inline> bool scalar_transitions(size_t& total) {
     if (storage.count() != 2 || storage.get() != retained || storage[1] != 1) return false;
     storage.trimTo(0);
     if (storage.count() != 0 || storage.begin() != retained || storage.end() != retained) return false;
-#ifndef STX_SKIA_REFERENCE
     storage.reset(0);
     if (storage.get() != nullptr) return false;
-#else
-    // Avoid the original zero-count reset retaining this heap block at destruction.
-    storage.reset(1);
-#endif
     return true;
 }
 
@@ -135,15 +128,12 @@ bool ownership_moves() {
             } else if (count != 0) {
                 if (destination.get() == previous || Element::moves != movesBefore + count) return false;
             }
-#ifndef STX_SKIA_REFERENCE
             if (source.count() != 0 || source.get() != nullptr || Element::live != count) return false;
-#endif
             source.reset(1);
             if (source.count() != 1 || Element::live != count + 1) return false;
         }
         if (Element::live != 0) return false;
     }
-#ifndef STX_SKIA_REFERENCE
     // Empty live extent can still own a heap block after trim; move/destruction
     // must release that block without trying to move or destroy absent elements.
     Storage trimmed(Storage::kCount + 4);
@@ -151,11 +141,9 @@ bool ownership_moves() {
     Element* allocation = trimmed.get();
     Storage moved(std::move(trimmed));
     if (trimmed.get() != nullptr || moved.get() != allocation || moved.count() != 0) return false;
-#endif
     return Element::live == 0;
 }
 
-#ifndef STX_SKIA_REFERENCE
 bool failed_construction() {
     using Storage = AutoSTArray<2, Element>;
     const std::array<int, 2> counts{2, Storage::kCount + 4};
@@ -197,16 +185,13 @@ bool failed_construction() {
     }
     return Element::live == 0;
 }
-#endif
 }
 
 int main() {
     size_t transitions = 0;
     if (!scalar_transitions<1>(transitions) || !scalar_transitions<4>(transitions) ||
         !scalar_transitions<32>(transitions) || !destruction_order() || !ownership_moves()) return 1;
-#ifndef STX_SKIA_REFERENCE
     if (!failed_construction()) return 2;
-#endif
     std::printf("constructed inline arrays: %zu reset transitions, trimming, reverse destruction and moves PASS; sizes=%zu/%zu/%zu\n",
                 transitions, sizeof(AutoSTArray<1, uint32_t>), sizeof(AutoSTArray<4, uint32_t>),
                 sizeof(AutoSTArray<32, uint32_t>));

@@ -602,7 +602,6 @@ uint64_t fnv1a(const std::vector<uint8_t>& bytes) {
     return hash;
 }
 
-#ifndef STX_SKIA_REFERENCE
 template <typename T>
 concept TemporaryRRectRect = requires(T& value) { std::move(value).rect(); };
 template <typename T>
@@ -645,18 +644,15 @@ bool corrected_behavior() {
     if (!SkPointPriv::AreFinite(nullptr, 0)) return false;
     return true;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 2) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!corrected_behavior()) {
         std::printf("geometry primitives: corrected behavior FAIL\n");
         return 1;
     }
-#endif
     Output output{};
     irect_corpus(output);
     rect_corpus(output);

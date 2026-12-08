@@ -9,13 +9,11 @@
 
 using skia_private::AutoTArray;
 static_assert(!std::is_copy_constructible_v<AutoTArray<int>>);
-#ifndef STX_SKIA_REFERENCE
 template <typename T> concept TemporaryArrayBorrow = requires(T&& owner) { std::move(owner).get(); };
 static_assert(!TemporaryArrayBorrow<AutoTArray<int>>);
 static_assert(std::is_nothrow_move_constructible_v<AutoTArray<int>>);
 using ConstArrayElement = decltype(std::declval<const AutoTArray<int>&>()[0]);
 static_assert(std::is_same_v<ConstArrayElement, const int&>);
-#endif
 
 namespace {
 struct ConstructionFailure {};

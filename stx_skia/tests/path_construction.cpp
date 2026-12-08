@@ -580,7 +580,6 @@ void degenerate_corpus(Output& output, Sequence& sequence) {
     }
 }
 
-#ifndef STX_SKIA_REFERENCE
 template <typename T>
 concept TemporaryPathPoints = requires(T& value) { std::move(value).points(); };
 template <typename T>
@@ -626,18 +625,15 @@ bool corrected_behavior() {
     if (reversed.countPoints() == 0) return false;
     return true;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 2) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!corrected_behavior()) {
         std::printf("path construction: corrected behavior FAIL\n");
         return 1;
     }
-#endif
     Output output{};
     Sequence sequence{};
     const std::vector<SkPath> factories = factory_paths(sequence);

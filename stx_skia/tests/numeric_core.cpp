@@ -293,7 +293,6 @@ void interp_cases(Output& output) {
     ++output.cases;
 }
 
-#ifndef STX_SKIA_REFERENCE
 // Every conversion into SkFixed saturates to the same two limits.
 bool fixed_limits_agree() {
     if (SK_FixedMin != INT32_MIN || SK_FixedMax != INT32_MAX) return false;
@@ -343,18 +342,15 @@ bool out_of_range_defined() {
     if (SkFixedAve(SK_FixedMin, SK_FixedMin) != SK_FixedMin) return false;
     return fixed_limits_agree();
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 3) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!out_of_range_defined()) {
         std::puts("numeric core: an out-of-range input gave the wrong result");
         return 1;
     }
-#endif
     Output output{};
     float_cases(output);
     fixed_cases(output);

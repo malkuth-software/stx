@@ -18,14 +18,10 @@ template <typename T>
 concept HasTextWriters = requires(T& stream) { stream.writeDecAsText(1); };
 template <typename T>
 concept HasStreamCopy = requires(T& stream, SkStream* input) { stream.writeStream(input, 1); };
-#ifndef STX_SKIA_REFERENCE
 static_assert(!HasTypedReads<SkStream> && !HasTextWriters<SkWStream> &&
               !HasStreamCopy<SkWStream>);
 #if __has_include("src/core/SkMD5.h")
 #error SkMD5 must not be part of the candidate.
-#endif
-#else
-static_assert(HasTypedReads<SkStream> && HasTextWriters<SkWStream> && HasStreamCopy<SkWStream>);
 #endif
 
 class ChunkedStream final : public SkStream {
@@ -115,7 +111,6 @@ bool ownership_and_streams() {
     data = SkData::MakeFromStream(&whole, input.size());
     if (!data || std::memcmp((*data).data(), input.data(), input.size()) != 0) return false;
     if (SkData::MakeFromStream(&whole, 1)) return false;
-#ifndef STX_SKIA_REFERENCE
     ChunkedStream chunked(input.data(), input.size(), 1);
     data = SkData::MakeFromStream(&chunked, input.size());
     if (!data || std::memcmp((*data).data(), input.data(), input.size()) != 0) return false;
@@ -124,7 +119,6 @@ bool ownership_and_streams() {
     ChunkedStream invalidPosition(input.data(), input.size(), 1, true, true);
     if (SkData::MakeFromStream(&invalidPosition, 1)) return false;
     if (SkData::MakeFromStream(nullptr, 0)) return false;
-#endif
     data = SkData::MakeZeroInitialized(31);
     for (std::size_t i = 0; i < (*data).size(); ++i) {
         if ((*data).bytes()[i] != 0) return false;

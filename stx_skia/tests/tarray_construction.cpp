@@ -12,7 +12,6 @@
 using skia_private::STArray;
 using skia_private::TArray;
 
-#ifndef STX_SKIA_REFERENCE
 template <typename Array> concept BorrowFromTemporary = requires(Array&& owner) {
     std::move(owner).data();
 };
@@ -21,7 +20,6 @@ template <typename Array> concept ReferenceFromTemporary = requires(Array&& owne
 };
 static_assert(!BorrowFromTemporary<TArray<uint32_t>>);
 static_assert(!ReferenceFromTemporary<TArray<uint32_t>>);
-#endif
 
 namespace {
 struct ConstructionFailure {};
@@ -42,7 +40,6 @@ bool trivial_copy_without_constructor() {
     }
     return true;
 }
-#ifndef STX_SKIA_REFERENCE
 struct EqualityOnly {
     int value = 0;
     bool operator==(const EqualityOnly& right) const { return value == right.value; }
@@ -69,7 +66,6 @@ bool empty_end_contract() {
     if (empty.size() != 0) return false;
     return true;
 }
-#endif
 struct Element {
     inline static int live = 0;
     inline static int attempts = 0;
@@ -234,7 +230,6 @@ bool successful_relocation(size_t& total) {
     return true;
 }
 
-#ifndef STX_SKIA_REFERENCE
 // The original publishes live counts before construction; do not ask it to
 // clean up failed construction. These cases exercise only the corrected paths.
 template <typename Array> bool unused_capacity_guarded(const Array& owner) {
@@ -626,7 +621,6 @@ template <typename Array> bool trivial_alias_reset(size_t& total) {
     return true;
 }
 
-#endif
 
 uint64_t benchmark_sink = 0;
 void benchmark() {
@@ -661,17 +655,14 @@ void benchmark() {
 int main(int argc, char** argv) {
     size_t ordinary = 0;
     bool valid = trivial_copy_without_constructor();
-#ifndef STX_SKIA_REFERENCE
     valid = empty_end_contract() && valid;
     valid = equality_only_contract() && valid;
-#endif
     valid = successful_construction<TArray<uint32_t>>(ordinary) && valid;
     valid = successful_construction<STArray<1, uint32_t>>(ordinary) && valid;
     valid = successful_construction<STArray<4, uint32_t>>(ordinary) && valid;
     valid = successful_construction<STArray<64, uint32_t>>(ordinary) && valid;
     valid = successful_objects(ordinary) && valid;
     valid = successful_relocation(ordinary) && valid;
-#ifndef STX_SKIA_REFERENCE
     size_t failures = 0;
     size_t aliases = 0;
     size_t interruptedMoves = 0;
@@ -688,7 +679,6 @@ int main(int argc, char** argv) {
     valid = trivial_alias_reset<STArray<4, uint32_t>>(aliases) && valid;
     if (valid) std::printf("candidate: %zu construction failures, %zu interrupted moves, %zu append cases, %zu alias resets PASS\n",
                            failures, interruptedMoves, appendCases, aliases);
-#endif
     if (!valid || Element::live != 0) {
         std::fputs("TArray construction: contract mismatch\n", stderr);
         return 1;

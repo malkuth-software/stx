@@ -83,11 +83,10 @@ aliases. The returned data, shared subsets and images retain the storage until
 its final release. Skia's existing fail-fast allocation policy still applies.
 
 `tools/build_native.sh candidate` builds and tests this tree and writes its
-corpora; `baseline` builds the reference profile, whose library comes from a
-checkout of `malkuth-software/stx_skia` at the pin (`STX_SKIA_REFERENCE_ROOT`)
-and whose tests come from this tree; `tools/compare_profiles.py` then requires
-the two profiles' corpora to match except the intentional differences listed in
-`tests/intentional_differences.txt`. `candidate-sanitize` runs the suite under
+corpora; `tools/check_corpora.py` then requires them to match stx_skia's own
+record for the host (`recorded/<host>/corpora.json`), and the timing tools
+check their workloads' outputs against `recorded/<host>/timings/`
+(`tools/recorded.py`). `candidate-sanitize` runs the suite under
 AddressSanitizer and UndefinedBehaviorSanitizer with diagnostics on the console.
 `tools/verify_installed.sh` checks a relocated installation. The retained GN
 profiles in the pinned repository describe the original intake, not this build.

@@ -241,7 +241,6 @@ bool benchmark() {
     return true;
 }
 
-#ifndef STX_SKIA_REFERENCE
 bool rejected_inputs() {
     const SkImageInfo info = SkImageInfo::MakeN32Premul(3, 2);
     std::array<uint32_t, 8> src{};
@@ -270,7 +269,6 @@ bool rejected_inputs() {
     SkRectMemcpy(nullptr, 0, nullptr, 0, 4, 0);
     return true;
 }
-#endif
 }
 
 int main(int argc, char** argv) {
@@ -285,9 +283,7 @@ int main(int argc, char** argv) {
     }
     Record record{.output = file.get()};
     if (!formats(record) || !rgba_rows(record) || !exact_extents()) return 1;
-#ifndef STX_SKIA_REFERENCE
     if (!rejected_inputs()) return 1;
-#endif
     if (file && std::fflush(file.get()) != 0) return 2;
     std::printf("pixel conversions: %zu cases, %zu bytes, hash=%llu PASS\n",
                 record.cases, record.bytes, static_cast<unsigned long long>(record.hash));

@@ -10,12 +10,10 @@
 #include <utility>
 #include <vector>
 
-#ifndef STX_SKIA_REFERENCE
 using ReadValue = decltype(std::declval<const SkWriter32&>().readTAt<uint32_t>(0));
 static_assert(std::is_same_v<ReadValue, uint32_t>);
 template <typename T> concept HasStreamInput = requires { &T::readFromStream; };
 static_assert(!HasStreamInput<SkWriter32>);
-#endif
 
 namespace {
 void append_word(std::vector<uint8_t>& expected, uint32_t word) {
@@ -104,7 +102,6 @@ bool inline_and_empty() {
     for (int32_t value = 0; value < 6; ++value) writer.write32(value + 10);
     if (!writer.usingInitialStorage()) return false;
     if (writer.readTAt<int32_t>(20) != 15) return false;
-#ifndef STX_SKIA_REFERENCE
     SkWriter32 empty{};
     if (empty.reserve(0) != nullptr || empty.reservePad(0) != nullptr) return false;
     empty.write(nullptr, 0);
@@ -115,7 +112,6 @@ bool inline_and_empty() {
     if (SkWriter32::WriteStringSize(nullptr) != 8) return false;
     empty.writeString(nullptr);
     if (empty.bytesWritten() != 8 || empty.readTAt<uint32_t>(0) != 0) return false;
-#endif
     return true;
 }
 

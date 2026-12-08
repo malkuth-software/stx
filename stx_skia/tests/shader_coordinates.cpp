@@ -29,13 +29,11 @@ template <typename T>
 concept TemporaryShaderBase = requires(T&& value) { as_SB(std::move(value)); };
 template <typename T>
 concept FragmentProcessorMatrix = requires(T& value) { value.applyForFragmentProcessor(SkMatrix::I()); };
-#ifndef STX_SKIA_REFERENCE
 static_assert(!TemporaryShaderBase<sk_sp<SkShader>>);
 static_assert(!FragmentProcessorMatrix<SkShaders::MatrixRec>);
 static_assert(!TemporaryLocalMatrix<SkLocalMatrixShader>);
 static_assert(!TemporaryCTM<SkCTMShader>);
 static_assert(!TemporaryImage<SkLocalMatrixShader>);
-#endif
 
 constexpr int width = 19;
 constexpr int height = 13;
@@ -148,12 +146,7 @@ bool transform_child_failure() {
                          SkColors::kWhite, props, SkRect::MakeEmpty()};
     const SkShaders::MatrixRec identity{};
     const bool appended = transform.appendStages(rec, identity);
-#ifdef STX_SKIA_REFERENCE
-    // Preserve evidence that the original wrapper masks its child's failure.
-    return appended;
-#else
     return !appended;
-#endif
 }
 
 bool transform_updates() {
@@ -227,7 +220,6 @@ bool matrix_state() {
     return true;
 }
 
-#ifndef STX_SKIA_REFERENCE
 bool large_translations() {
     const std::array<uint8_t, 12> colors{255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255};
     const SkImageInfo info = SkImageInfo::Make(3, 1, kRGBA_8888_SkColorType, kOpaque_SkAlphaType);
@@ -257,7 +249,6 @@ bool large_translations() {
     }
     return true;
 }
-#endif
 
 bool empty_and_singular() {
     const sk_sp<SkShader> empty = SkShaders::Empty();
@@ -287,10 +278,8 @@ int main(int argc, char** argv) {
     if (!matrix_state()) return 4;
     if (!transform_child_failure()) return 5;
     if (!transform_updates()) return 6;
-#ifndef STX_SKIA_REFERENCE
     // The upstream integrality test narrows these values outside int range.
     if (!large_translations()) return 7;
-#endif
     if (argc == 2) {
         FILE* file = std::fopen(argv[1], "wb");
         if (file == nullptr) return 3;

@@ -176,7 +176,6 @@ void fan_limit_corpus(Output& output) {
     }
 }
 
-#ifndef STX_SKIA_REFERENCE
 // Builder users write indices directly; detach() clamps them to the vertex range.
 bool builder_indices_are_clamped() {
     SkVertices::Builder triangles(SkVertices::kTriangles_VertexMode, 4, 6, 0);
@@ -237,18 +236,15 @@ bool invalid_descriptions_are_refused() {
     const bool noTriangles = proc != nullptr && !proc(&state);
     return noTriangles;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 2) return 2;
     Output output{};
-#ifndef STX_SKIA_REFERENCE
     if (!builder_indices_are_clamped()) { std::puts("vertices: builder clamping failed"); return 1; }
     if (!large_vertex_counts_keep_indices()) { std::puts("vertices: large counts failed"); return 1; }
     if (!invalid_descriptions_are_refused()) { std::puts("vertices: refusals failed"); return 1; }
-#endif
     copy_corpus(output);
     builder_corpus(output);
     fan_limit_corpus(output);

@@ -19,11 +19,9 @@ public:
     }
 };
 
-#ifndef STX_SKIA_REFERENCE
 template <typename T> concept TemporarySlot = requires(T&& value) { std::move(value).front(); };
 static_assert(!TemporarySlot<SkDeque>);
 static_assert(!std::is_constructible_v<SkDeque::Iter, SkDeque&&, SkDeque::Iter::IterStart>);
-#endif
 
 namespace {
 uint64_t trace = 1469598103934665603ULL;
@@ -93,7 +91,6 @@ template <size_t N> bool ordinary() {
     return true;
 }
 
-#ifndef STX_SKIA_REFERENCE
 template <size_t N> bool mixed(bool borrowed) {
     for (const int allocation : {1, 7, 32}) {
         alignas(std::max_align_t) std::array<std::byte, 519> storage{};
@@ -121,7 +118,6 @@ template <size_t N> bool mixed(bool borrowed) {
     }
     return true;
 }
-#endif
 
 void benchmark() {
     for (const int allocation : {1, 8, 32}) {
@@ -157,7 +153,6 @@ int main(int argc, char** argv) {
     valid = ordinary<8>() && valid;
     valid = ordinary<64>() && valid;
     const size_t ordinarySteps = steps;
-#ifndef STX_SKIA_REFERENCE
     valid = mixed<1>(false) && valid;
     valid = mixed<3>(false) && valid;
     valid = mixed<8>(false) && valid;
@@ -167,7 +162,6 @@ int main(int argc, char** argv) {
     valid = mixed<8>(true) && valid;
     valid = mixed<64>(true) && valid;
     if (valid) std::printf("candidate mixed operations: %zu PASS\n", steps - ordinarySteps);
-#endif
     if (!valid) { std::fputs("deque contract mismatch\n", stderr); return 1; }
     std::printf("deque: %zu ordinary steps, trace=%llu PASS; owner=%zu iterator=%zu bytes\n",
                 ordinarySteps, static_cast<unsigned long long>(trace), sizeof(SkDeque), sizeof(SkDeque::Iter));

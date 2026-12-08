@@ -21,7 +21,6 @@ struct Tracked {
     }
 };
 
-#ifndef STX_SKIA_REFERENCE
 struct ConstructionFailure {};
 struct ThrowingElement {
     inline static int live = 0;
@@ -130,7 +129,6 @@ bool interrupted_construction_case() {
     }
     return true;
 }
-#endif
 
 bool heap_only_case() {
     Tracked::live = 0;
@@ -195,7 +193,6 @@ bool reset_case() {
 }
 
 int main(int argc, char** argv) {
-#ifndef STX_SKIA_REFERENCE
     if (argc == 2 && std::strcmp(argv[1], "--invalid-alignment") == 0) {
         SkArenaAlloc arena(64);
         arena.makeBytesAlignedTo(8, 3);
@@ -206,11 +203,8 @@ int main(int argc, char** argv) {
         SkArenaAlloc arena(nullptr, oversized, 64);
         return 0;
     }
-#endif
     bool valid = heap_only_case() && inline_case() && reset_case();
-#ifndef STX_SKIA_REFERENCE
     valid = interrupted_construction_case() && valid;
-#endif
     if (!valid) {
         std::fputs("arena allocation contract mismatch\n", stderr);
         return 1;

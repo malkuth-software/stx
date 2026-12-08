@@ -27,16 +27,12 @@ template <typename T>
 concept PeeksAsOptional = requires(T& value) {
     requires std::same_as<decltype(value.peekPixels()), std::optional<SkPixmap>>;
 };
-#ifndef STX_SKIA_REFERENCE
 static_assert(!TemporaryBitmapInfo<SkBitmap>);
 static_assert(!TemporaryBitmapPixmap<SkBitmap>);
 static_assert(PeeksAsOptional<const SkBitmap> && !PeeksIntoOutParameter<const SkBitmap>);
 static_assert(PeeksAsOptional<SkCanvas> && !PeeksIntoOutParameter<SkCanvas>);
 static_assert(PeeksAsOptional<const SkImage> && !PeeksIntoOutParameter<const SkImage>);
 static_assert(PeeksAsOptional<SkSurface> && !PeeksIntoOutParameter<SkSurface>);
-#else
-static_assert(PeeksIntoOutParameter<const SkBitmap> && PeeksIntoOutParameter<SkSurface>);
-#endif
 
 struct ReleaseCount {
     int calls = 0;
@@ -112,13 +108,11 @@ bool metadata() {
     }
     if (!bitmap.installPixels(valid, nullptr, 8, CountRelease, &failed) || failed.calls != 2 ||
         bitmap.width() != 2 || bitmap.getPixels() != nullptr) return false;
-#ifndef STX_SKIA_REFERENCE
     // A-stx-skia-02-F1: rowBytes 0 with pixels releases them and reports failure, rather than
     // returning true for a bitmap without pixels. The reference Skia predates the fix.
     ReleaseCount zero_stride{};
     if (bitmap.installPixels(valid, pixels.data(), 0, CountRelease, &zero_stride) || zero_stride.calls != 1 ||
         bitmap.getPixels() != nullptr || bitmap.width() != 0) return false;
-#endif
     return true;
 }
 

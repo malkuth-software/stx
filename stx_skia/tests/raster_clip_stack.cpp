@@ -231,7 +231,6 @@ void sequence_corpus(Output& output, bool allowReplace) {
     }
 }
 
-#ifndef STX_SKIA_REFERENCE
 bool resized_clip_case() {
     SkRasterClipStack grown(16, 16);
     grown.setNewSize(20000, 16);
@@ -350,11 +349,9 @@ bool bw_translation_preserves_bounds_case() {
         translated.getBounds().height() != original.height()) return false;
     return true;
 }
-#endif
 }
 
 int main(int argc, char** argv) {
-#ifndef STX_SKIA_REFERENCE
     if (argc == 2 && std::strcmp(argv[1], "--resize-saved") == 0) {
         SkRasterClipStack invalid(16, 16);
         invalid.save();
@@ -379,15 +376,12 @@ int main(int argc, char** argv) {
         invalid.restore();
         return invalid.rc().isEmpty() ? 0 : 1;
     }
-#endif
     bool valid = ordinary_clip_case();
-#ifndef STX_SKIA_REFERENCE
     valid = resized_clip_case() && valid;
     valid = replacement_drops_shader_case() && valid;
     valid = aa_translation_preserves_bounds_case() && valid;
     valid = bw_translation_preserves_bounds_case() && valid;
     valid = null_shader_keeps_clip_case() && valid;
-#endif
     if (!valid) {
         std::fputs("raster clip stack mismatch\n", stderr);
         return 1;

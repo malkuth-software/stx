@@ -47,11 +47,10 @@ cache invalidation; listeners cannot inspect released pixels. Mutability/dimensi
 updates and pixel edits require external synchronization. Atomic generation-ID
 acquisition is not a promise of concurrent pixel mutation support.
 
-Original versions of converted files live under `baseline/skia/`, with the first
-SkData implementation at `baseline/SkData.cpp`. `cmake/reference.cmake` selects
-original implementations; the baseline include path selects original converted
-headers. Unchanged dependencies are shared. This prevents a conversion from
-silently changing both sides of its differential test.
+A conversion is checked against stx_skia's own recorded corpora
+(`recorded/<host>/corpora.json`, `tools/check_corpora.py`): a respelling must
+leave every corpus file as recorded, and a deliberate change is recorded again
+in the commit that makes it.
 
 ## Reference and view conversion notes
 

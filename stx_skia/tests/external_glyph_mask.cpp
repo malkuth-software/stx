@@ -23,15 +23,9 @@ concept HasFontCache = requires {
     T::GetFontCacheUsed();
     T::PurgeFontCache();
 };
-#ifdef STX_SKIA_REFERENCE
-static_assert(HasTextBlobDrawing<SkCanvas>);
-static_assert(HasPictureDrawing<SkCanvas>);
-static_assert(HasFontCache<SkGraphics>);
-#else
 static_assert(!HasTextBlobDrawing<SkCanvas>);
 static_assert(!HasPictureDrawing<SkCanvas>);
 static_assert(!HasFontCache<SkGraphics>);
-#endif
 
 namespace {
 constexpr int maskWidth = 16;

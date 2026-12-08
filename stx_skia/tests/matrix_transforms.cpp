@@ -514,7 +514,6 @@ void matrix_corpus(Output& output) {
     fit(output, sequence);
 }
 
-#ifndef STX_SKIA_REFERENCE
 template <typename T>
 concept HasStrideMapping = requires { &T::MapPointsWithStride; };
 template <typename T>
@@ -550,18 +549,15 @@ bool corrected_behavior() {
     if (mapped[0] != SkPoint::Make(7, 12)) return false;
     return true;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 2) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!corrected_behavior()) {
         std::printf("matrix transforms: corrected behavior FAIL\n");
         return 1;
     }
-#endif
     Output output{};
     matrix_corpus(output);
     if (argc == 2 && !corpus::write_file(argv[1], output)) return 2;

@@ -51,11 +51,7 @@ public:
 // Stencil clipping was a GPU device hook; no CPU device overrode or called it.
 template <typename T>
 concept HasStencilClip = requires(T& device) { device.android_utils_clipWithStencil(); };
-#ifndef STX_SKIA_REFERENCE
 static_assert(!HasStencilClip<SkDevice>);
-#else
-static_assert(HasStencilClip<SkDevice>);
-#endif
 
 namespace {
 
@@ -335,7 +331,6 @@ void reset_corpus(Output& output, bool fresh) {
     }
 }
 
-#ifndef STX_SKIA_REFERENCE
 // A restriction at the root save level lasts until the canvas is reset, and only then can
 // another be set.
 bool reset_ends_restriction_case() {
@@ -377,13 +372,11 @@ bool nested_restriction_case() {
     canvas.androidFramework_setDeviceClipRestriction(restriction);
     return canvas.getDeviceClipBounds() == restriction;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 3) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (argc == 2 && std::strcmp(argv[1], "--restrict-twice") == 0) {
         SkNoDrawCanvas invalid(16, 16);
         invalid.androidFramework_setDeviceClipRestriction(SkIRect::MakeWH(8, 8));
@@ -416,7 +409,6 @@ int main(int argc, char** argv) {
         std::fputs("android clip contract mismatch\n", stderr);
         return 1;
     }
-#endif
     Output output{};
     Output reset{};
     shared_corpus(output);

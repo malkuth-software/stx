@@ -248,7 +248,6 @@ void strict_cases(Output& output) {
     for (const SkUnichar value : {0xD800, 0xDBFF, 0xDC00, 0xDFFF}) record_encoders(output, value);
 }
 
-#ifndef STX_SKIA_REFERENCE
 bool rejects_utf8(const std::vector<uint8_t>& bytes) {
     const char* text = reinterpret_cast<const char*>(bytes.data());
     const char* cursor = text;
@@ -299,13 +298,11 @@ bool refuses_bad_arguments() {
     std::array<char, 4> bytes{};
     return SkUTF::UTF16ToUTF8(bytes.data(), -2, source.data(), 3) == -1;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 3) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!strict_unicode()) {
         std::puts("utf core: text that is not Unicode was accepted");
         return 1;
@@ -314,7 +311,6 @@ int main(int argc, char** argv) {
         std::puts("utf core: a null source or negative capacity was not refused");
         return 1;
     }
-#endif
     Output output{};
     valid_cases(output);
     malformed_cases(output);

@@ -427,7 +427,6 @@ bool band_case(Output& clipCuts, const char* name, const SkPath& path,
     }
     corpus::append(clipCuts, corpus::fnv1a(banded.coverage()));
     ++clipCuts.cases;
-#ifndef STX_SKIA_REFERENCE
     const std::optional<SkIPoint> difference = whole.firstDifference(banded);
     if (!whole.valid() || !banded.valid() || difference.has_value()) {
         if (difference.has_value()) {
@@ -439,9 +438,6 @@ bool band_case(Output& clipCuts, const char* name, const SkPath& path,
         }
         return false;
     }
-#else
-    static_cast<void>(name);
-#endif
     return true;
 }
 
@@ -580,7 +576,6 @@ bool canvas_band_case(Output& clipCuts, const CanvasShape& shape, CanvasSplit sp
         const uint8_t* const pixels = static_cast<const uint8_t*>(part.getPixels());
         corpus::append(clipCuts, corpus::fnv1a(std::vector<uint8_t>(pixels, pixels + bytes)));
         ++clipCuts.cases;
-#ifndef STX_SKIA_REFERENCE
         if (same && std::memcmp(pixels, whole.getPixels(), bytes) != 0) {
             for (size_t index = 0; index < bytes; ++index) {
                 if (pixels[index] != static_cast<const uint8_t*>(whole.getPixels())[index]) {
@@ -594,7 +589,6 @@ bool canvas_band_case(Output& clipCuts, const CanvasShape& shape, CanvasSplit sp
             }
             same = false;
         }
-#endif
     }
     return same;
 }

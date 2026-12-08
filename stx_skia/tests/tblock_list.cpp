@@ -72,7 +72,6 @@ bool nontrivial_case() {
     return Element::live == 0;
 }
 
-#ifndef STX_SKIA_REFERENCE
 bool move_only_case() {
     SkTBlockList<std::unique_ptr<int>, 2> target;
     SkTBlockList<std::unique_ptr<int>, 2> source;
@@ -151,11 +150,9 @@ bool interrupted_concat_case() {
     }
     return Element::live == 0;
 }
-#endif
 }
 
 int main(int argc, char** argv) {
-#ifndef STX_SKIA_REFERENCE
     if (argc == 2 && std::strcmp(argv[1], "--invalid-block") == 0) {
         SkTBlockList<int, 2> invalid(0);
         return invalid.count();
@@ -189,16 +186,13 @@ int main(int argc, char** argv) {
         SkBlockAllocator invalid(invalidPolicy, 64);
         return 0;
     }
-#endif
     bool valid = ordinary_case() && nontrivial_case();
-#ifndef STX_SKIA_REFERENCE
     valid = move_only_case() && valid;
 #ifdef SK_SANITIZE_ADDRESS
     valid = shrunk_range_is_poisoned() && valid;
 #endif
     valid = interrupted_append_case() && valid;
     valid = interrupted_concat_case() && valid;
-#endif
     if (!valid) {
         std::fputs("block list contract mismatch\n", stderr);
         return 1;

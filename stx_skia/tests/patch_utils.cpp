@@ -37,11 +37,7 @@ using Cubics = std::array<SkPoint, 12>;
 
 // The reference takes the matrix by pointer; the candidate by reference.
 SkISize level_of_detail(const Cubics& cubics, const SkMatrix& matrix) {
-#ifdef STX_SKIA_REFERENCE
-    const SkISize lod = SkPatchUtils::GetLevelOfDetail(cubics.data(), &matrix);
-#else
     const SkISize lod = SkPatchUtils::GetLevelOfDetail(cubics.data(), matrix);
-#endif
     return lod;
 }
 
@@ -198,7 +194,6 @@ void large_corpus(Output& output) {
     }
 }
 
-#ifndef STX_SKIA_REFERENCE
 int vertex_count(const sk_sp<SkVertices>& vertices) {
     return vertices == nullptr ? 0 : (*vertices).priv().vertexCount();
 }
@@ -233,18 +228,15 @@ bool large_levels_tessellate() {
     if (refused.width() != 0 || refused.height() != 0) return false;
     return SkPatchUtils::MakeVertices(bad.data(), nullptr, nullptr, 0, 0, nullptr) == nullptr;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 3) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!large_levels_tessellate()) {
         std::puts("patch utils: large levels did not tessellate");
         return 1;
     }
-#endif
     Output output{};
     Output large{};
     shared_corpus(output);

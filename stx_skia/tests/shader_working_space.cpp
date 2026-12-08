@@ -17,9 +17,7 @@
 namespace {
 template <typename T>
 concept TemporaryShaderColor = requires(T&& shader) { std::move(shader).color(); };
-#ifndef STX_SKIA_REFERENCE
 static_assert(!TemporaryShaderColor<SkColorShader>);
-#endif
 bool render(const sk_sp<SkShader>& shader, const sk_sp<SkColorSpace>& destination,
             std::array<float, 4>& pixel) {
     const SkImageInfo info = SkImageInfo::Make(1, 1, kRGBA_F32_SkColorType,
@@ -55,17 +53,10 @@ bool inherited_input_regression() {
     std::array<float, 4> adjusted{};
     if (!render(base, linear, direct) || !render(wrapped, linear, adjusted)) return false;
     std::printf("inherited input: direct red %.9g, wrapped red %.9g\n", direct[0], adjusted[0]);
-#ifdef STX_SKIA_REFERENCE
-    // Keep the original defect observable; do not redefine it as valid output.
-    const bool reproduced = !same_pixel(direct, adjusted);
-    return reproduced;
-#else
     const bool correct = same_pixel(direct, adjusted);
     return correct;
-#endif
 }
 
-#ifndef STX_SKIA_REFERENCE
 struct ObservedStage {
     SkPoint offset{};
     bool called = false;
@@ -103,7 +94,6 @@ bool device_offset_regression() {
     const bool preserved = observed.offset == rec.fDeviceOffset;
     return preserved;
 }
-#endif
 
 bool explicit_spaces(std::vector<float>& output) {
     const std::array<sk_sp<SkColorSpace>, 3> spaces{
@@ -139,9 +129,7 @@ bool explicit_spaces(std::vector<float>& output) {
 
 int main(int argc, char** argv) {
     if (!inherited_input_regression()) return 1;
-#ifndef STX_SKIA_REFERENCE
     if (!device_offset_regression()) return 5;
-#endif
     std::vector<float> output{};
     if (!explicit_spaces(output)) return 2;
     if (argc == 2) {

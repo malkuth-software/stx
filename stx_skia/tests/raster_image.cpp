@@ -42,17 +42,10 @@ template <typename T>
 concept AcceptsGpuContext = requires(const T& image, GrDirectContext* context, const SkPixmap& dst) {
     image.readPixels(context, dst, 0, 0);
 };
-#ifdef STX_SKIA_REFERENCE
-static_assert(HasTextureQuery<SkImage>);
-static_assert(HasProtectedQuery<SkImage>);
-static_assert(HasYuvRead<SkImage>);
-static_assert(AcceptsGpuContext<SkImage>);
-#else
 static_assert(!HasTextureQuery<SkImage>);
 static_assert(!HasProtectedQuery<SkImage>);
 static_assert(!HasYuvRead<SkImage>);
 static_assert(!AcceptsGpuContext<SkImage>);
-#endif
 
 namespace {
 constexpr int width = 9;
@@ -113,12 +106,7 @@ bool factory_ownership() {
     if (!copyBitmap) return false;
     const SkPixelRef* copyPixels = (*copyBitmap).pixelRef();
     if (!copyPixels) return false;
-#ifdef STX_SKIA_REFERENCE
-    // Capture bookkeeping keeps a second owner in the original implementation.
-    if ((*copyPixels).unique()) return false;
-#else
     if (!(*copyPixels).unique()) return false;
-#endif
     pixels[0] = 255;
     if (!check_pixels(*copy, 0, 0)) return false;
     fill_pixels(pixels);
@@ -523,7 +511,7 @@ bool generated_reads(bool succeed) {
     return true;
 }
 
-#if !defined(_WIN32) && !defined(STX_SKIA_REFERENCE)
+#if !defined(_WIN32)
 bool oversized_immutable_rescale() {
     constexpr int largeHeight = (1 << 28) + 1;
     constexpr std::size_t largeStride = 8;
@@ -565,7 +553,7 @@ int main() {
     if (!mipmaps_and_subsets()) return 3;
     if (!conversions_and_reads()) return 4;
     if (!generated_reads(false) || !generated_reads(true)) return 5;
-#if !defined(_WIN32) && !defined(STX_SKIA_REFERENCE)
+#if !defined(_WIN32)
     if (!oversized_immutable_rescale()) return 9;
 #endif
     if (!facade_scaling()) return 6;

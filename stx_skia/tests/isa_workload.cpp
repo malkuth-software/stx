@@ -43,9 +43,7 @@
 #include "include/core/SkSurface.h"
 #include "include/effects/SkGradient.h"
 #include "gradient_result.hpp"
-#if !defined(STX_SKIA_REFERENCE)
 #include "stx_skia/simd.hpp"
-#endif
 
 #include <algorithm>
 #include <array>
@@ -635,9 +633,7 @@ int main(int argc, char** argv) {
     int first_argument = 1;
     if (argc >= 2 && std::strcmp(argv[1], "--dispatch") == 0) {
         SkGraphics::Init();
-#if !defined(STX_SKIA_REFERENCE)
         std::fprintf(stderr, "level=%s\n", stx_skia::simd::level_name(stx_skia::simd::selected_level()));
-#endif
         first_argument = 2;
     }
     const int remaining = argc - first_argument;

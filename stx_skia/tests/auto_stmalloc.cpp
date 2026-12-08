@@ -11,13 +11,11 @@
 using skia_private::AutoSTMalloc;
 static_assert(!std::is_copy_constructible_v<AutoSTMalloc<4, uint32_t>>);
 static_assert(!std::is_move_assignable_v<AutoSTMalloc<4, uint32_t>>);
-#ifndef STX_SKIA_REFERENCE
 template <typename T> concept TemporaryInlineBorrow = requires(T&& owner) { std::move(owner).get(); };
 static_assert(!TemporaryInlineBorrow<AutoSTMalloc<4, uint32_t>>);
 static_assert(!std::is_convertible_v<AutoSTMalloc<4, uint32_t>&&, uint32_t*>);
 using InlineObservation = decltype(std::declval<const AutoSTMalloc<4, uint32_t>&>().get());
 static_assert(std::is_same_v<InlineObservation, const uint32_t*>);
-#endif
 
 namespace {
 struct alignas(std::max_align_t) AlignedRecord {
@@ -95,9 +93,7 @@ template <size_t Inline, typename T> bool moves() {
         if (count == capacity && destination.get() == previous) return false;
         if (count > capacity && destination.get() != previous) return false;
         if (!has_pattern(destination.get(), count * sizeof(T), 0x69)) return false;
-#ifndef STX_SKIA_REFERENCE
         if (source.get() != nullptr) return false;
-#endif
         if (source.reset(capacity) == nullptr) return false;
         std::memset(source.get(), 0x21, capacity * sizeof(T));
         if (!has_pattern(destination.get(), count * sizeof(T), 0x69)) return false;

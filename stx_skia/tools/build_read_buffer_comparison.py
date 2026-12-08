@@ -27,7 +27,7 @@ def main():
         args[output_index] = str(destination / name)
         if name == "reader.o":
             args[-1] = str(override / "SkReadBuffer.cpp")
-        args[1:1] = ["-I" + str(destination / "include"), "-DSTX_SKIA_REFERENCE=1"]
+        args[1:1] = ["-I" + str(destination / "include")]
         subprocess.run(args, cwd=entry["directory"], check=True)
         recorded.append(args)
     lines = subprocess.check_output(

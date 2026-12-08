@@ -52,11 +52,7 @@ private:
 
 // The intake helper takes a pointer; the candidate's takes a reference.
 bool below(SkStream& stream, size_t length) {
-#ifdef STX_SKIA_REFERENCE
-    const bool result = SkStreamPriv::RemainingLengthIsBelow(&stream, length);
-#else
     const bool result = SkStreamPriv::RemainingLengthIsBelow(stream, length);
-#endif
     return result;
 }
 
@@ -107,7 +103,6 @@ void text_cases(Output& output) {
     output.bytes.insert(output.bytes.end(), sink.bytes().begin(), sink.bytes().end());
 }
 
-#ifndef STX_SKIA_REFERENCE
 // A stream reporting a position past its length has nothing left, so any positive request is
 // refused, and so is an empty one.
 bool past_end_refused() {
@@ -125,13 +120,11 @@ bool null_text_refused() {
     if (sink.bytesWritten() != 0) return false;
     return sink.writeText("ok") && sink.bytesWritten() == 2;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 2) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!null_text_refused()) {
         std::puts("stream core: a null text was not refused");
         return 1;
@@ -140,7 +133,6 @@ int main(int argc, char** argv) {
         std::puts("stream core: a position past the length was not refused");
         return 1;
     }
-#endif
     Output output{};
     remaining_cases(output);
     skip_cases(output);

@@ -361,7 +361,6 @@ void construction_cases(Output& output) {
     record(output, listed);
 }
 
-#ifndef STX_SKIA_REFERENCE
 // Each mode violates one Release-checked precondition and must stop the program. The first five
 // guard the existing bounds and emptiness checks, which trap through SkUNREACHABLE in the intake
 // code too. At the last, the intake code reads elements it is still constructing.
@@ -400,19 +399,16 @@ bool own_elements_append() {
     const TArray<int> tightExpected{1, 2, 3, 4, 1, 2, 3, 4};
     return roomy == roomyExpected && tight == tightExpected;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 3) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (argc == 2 && std::strncmp(argv[1], "--", 2) == 0) return stop_mode(argv[1]);
     if (!own_elements_append()) {
         std::puts("tarray core: appending the array's own elements went wrong");
         return 1;
     }
-#endif
     Output output{};
     construction_cases<TArray<int>>(output);
     construction_cases<TArray<Tracked>>(output);

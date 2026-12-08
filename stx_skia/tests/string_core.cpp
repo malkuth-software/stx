@@ -38,14 +38,9 @@ template <typename T>
 concept HasSearch = requires(const T& text) { text.find("a"); text.startsWith("a"); };
 template <typename T>
 concept HasIndexing = requires(T& text) { text[0]; text.begin(); };
-#ifdef STX_SKIA_REFERENCE
-static_assert(HasNumberAppends<SkString> && HasPrepend<SkString> && HasResizeAndRemove<SkString> &&
-              HasStdStringConstruction<SkString> && HasSearch<SkString> && HasIndexing<SkString>);
-#else
 static_assert(!HasNumberAppends<SkString> && !HasPrepend<SkString> &&
               !HasResizeAndRemove<SkString> && !HasStdStringConstruction<SkString> &&
               !HasSearch<SkString> && !HasIndexing<SkString>);
-#endif
 
 using corpus::Output;
 using corpus::append;
@@ -292,7 +287,6 @@ void scalar_cases(Output& output) {
     }
 }
 
-#ifndef STX_SKIA_REFERENCE
 bool same(const SkString& actual, const std::string& expected) {
     const bool sizes = actual.size() == expected.size();
     const bool equal = sizes && std::memcmp(actual.c_str(), expected.data(), expected.size()) == 0;
@@ -383,13 +377,11 @@ int stop_mode(const char* mode) {
     }
     return 0;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 2) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (argc == 2 && std::strncmp(argv[1], "--", 2) == 0) return stop_mode(argv[1]);
     if (!own_text_edits_match()) {
         std::puts("string core: an edit with the string's own text went wrong");
@@ -403,7 +395,6 @@ int main(int argc, char** argv) {
         std::puts("string core: a null text with a length did not give zero bytes");
         return 1;
     }
-#endif
     Output output{};
     construction_cases(output);
     comparison_cases(output);

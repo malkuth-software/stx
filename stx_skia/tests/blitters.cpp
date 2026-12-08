@@ -598,7 +598,6 @@ void blitter_corpus(Output& output, Output& clipKinds) {
     shader_blitter_corpus(output, sequence);
 }
 
-#ifndef STX_SKIA_REFERENCE
 // A 32-bit mask clipped from its left edge is read at the clipped column; it used to be read
 // at a byte offset, shifting the pixels.
 bool left_clipped_argb32_mask_reads_its_pixels() {
@@ -656,13 +655,11 @@ bool bw_mask_padding_is_not_drawn() {
     }
     return true;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 3) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!left_clipped_argb32_mask_reads_its_pixels()) {
         std::fprintf(stderr, "left-clipped 32-bit mask was read at the wrong column\n");
         return 1;
@@ -671,7 +668,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "BW mask padding bits were drawn\n");
         return 1;
     }
-#endif
     Output output{};
     Output clipKinds{};
     blitter_corpus(output, clipKinds);

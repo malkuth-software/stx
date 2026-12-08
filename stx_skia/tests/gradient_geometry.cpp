@@ -31,7 +31,6 @@ concept TemporaryGradientScope = requires(T& value, SkReadBuffer& buffer, SkMatr
 };
 template <typename T>
 concept HasGradientBitmapCache = requires(T& value) { value.cachedBitmap(); };
-#ifndef STX_SKIA_REFERENCE
 static_assert(!TemporaryCenter<SkRadialGradient>);
 static_assert(!TemporaryCenter<SkSweepGradient>);
 static_assert(!TemporaryStart<SkLinearGradient>);
@@ -39,7 +38,6 @@ static_assert(!TemporaryFocal<SkConicalGradient>);
 static_assert(!TemporaryStops<SkGradientBaseShader>);
 static_assert(!TemporaryGradientScope<SkGradientScope>);
 static_assert(!HasGradientBitmapCache<SkGradientBaseShader>);
-#endif
 
 constexpr int width = 33;
 constexpr int height = 23;
@@ -127,7 +125,6 @@ bool factory_contract() {
     return true;
 }
 
-#ifndef STX_SKIA_REFERENCE
 // Each factory names why it made no shader, in the documented order, and makes a shader with
 // kNone for valid degenerate input. Upstream made a shader for a NaN radius and for a
 // non-finite center; those are kNonFiniteGeometry here.
@@ -190,7 +187,6 @@ bool rejection_contract() {
     }
     return true;
 }
-#endif
 
 bool corpus(std::vector<uint32_t>& output) {
     const std::array<Geometry, 19> geometries{{
@@ -272,9 +268,7 @@ bool corpus(std::vector<uint32_t>& output) {
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 2) return 2;
     if (!factory_contract()) return 1;
-#ifndef STX_SKIA_REFERENCE
     if (!rejection_contract()) return 1;
-#endif
     std::vector<uint32_t> pixels{};
     if (!corpus(pixels)) return 1;
     if (argc == 2) {

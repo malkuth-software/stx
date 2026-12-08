@@ -67,14 +67,12 @@ bool allocations() {
     if (events.releases != 1) return false;
     data = SkData::MakeZeroInitialized(27);
     if (SkMallocPixelRef::MakeWithData(info, 16, data)) return false;
-#ifndef STX_SKIA_REFERENCE
     sk_sp<SkData> absent;
     if (SkMallocPixelRef::MakeWithData(info, 16, absent)) return false;
     data = SkData::MakeZeroInitialized(28);
     if (SkMallocPixelRef::MakeWithData(info, 13, data)) return false;
     sk_sp<SkData> missingBytes = SkData::MakeWithProc(nullptr, 28, nullptr, nullptr);
     if (SkMallocPixelRef::MakeWithData(info, 16, missingBytes)) return false;
-#endif
     return true;
 }
 
@@ -185,7 +183,7 @@ bool bitmap_origin_contract() {
     const SkIPoint zeroWidthOrigin = zeroWidth.pixelRefOrigin();
     if (zeroWidthOrigin.x() != 1 || zeroWidthOrigin.y() != 1) return false;
 
-#if !defined(SK_DEBUG) && !defined(STX_SKIA_REFERENCE)
+#if !defined(SK_DEBUG)
     pixels[0] = 0;
     bitmap.setPixelRef(owner, 1, 0);
     bitmap.eraseColor(SK_ColorWHITE);

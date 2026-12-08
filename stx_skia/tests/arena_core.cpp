@@ -406,7 +406,6 @@ void arena_cases(Output& output) {
     record_destroyed(output);
 }
 
-#ifndef STX_SKIA_REFERENCE
 int gAlignedEnded = 0;
 
 struct alignas(256) WideAligned {
@@ -448,18 +447,15 @@ bool wide_alignments() {
     }
     return gAlignedEnded == made;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 3) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!wide_alignments()) {
         std::puts("arena core: a widely aligned allocation was misplaced or not ended");
         return 1;
     }
-#endif
     Output output{};
     gNontrivialArrays = true;
     arena_cases(output);

@@ -10,10 +10,6 @@ if(NOT stx_skia_top_level)
     message(FATAL_ERROR "STX_SKIA_ISA=${STX_SKIA_ISA} is for standalone stx_skia builds; "
         "GUI.Forms builds the baseline profile")
 endif()
-if(STX_SKIA_BASELINE)
-    message(FATAL_ERROR "STX_SKIA_ISA=${STX_SKIA_ISA} applies to the candidate, not the "
-        "reference profile")
-endif()
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
     message(FATAL_ERROR "STX_SKIA_ISA=${STX_SKIA_ISA} needs Clang")
 endif()

@@ -1,10 +1,9 @@
 name: stx_skia profiles
-# stx_skia/ builds and tests on its own in two profiles: the candidate (this
-# tree) and the reference (the library of malkuth-software/stx_skia at the
-# pin in PROVENANCE.md, with this tree's tests). Every corpus file must match
-# between them except the intentional differences that
-# stx_skia/tests/intentional_differences.txt lists, which must differ. The
-# candidate then installs and is consumed from a relocated prefix, and on
+# stx_skia/ builds and tests on its own, and every corpus file must match
+# stx_skia's own record for the runner's host
+# (stx_skia/recorded/<host>/corpora.json, tools/check_corpora.py); stx_skia
+# is checked against what it produced before, never against another library.
+# It then installs and is consumed from a relocated prefix, and on
 # Linux x86-64 its suite runs under ASan and UBSan when a dispatch requests
 # it (run_sanitizers). The shipped SIMD path (and,
 # on x86-64, the AVX2 path) is compared with a scalar build, and the recorded
@@ -30,9 +29,6 @@ permissions:
 concurrency:
   group: stx-skia-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-env:
-  # The reference pin: stx_skia/PROVENANCE.md records it and what it is.
-  STX_SKIA_REFERENCE_COMMIT: c20afa3c619d736e1588a33d952a26aaa53caced
 jobs:
   # The push to main repeats nothing the merged pull request's run did (owner,
   # 2026-11-30: "it runs once on the actual merge and once on the pr. so it is
@@ -104,18 +100,6 @@ jobs:
       - uses: ./.github/actions/harness-checkout
         with:
           product-path: .
-      # The reference library: only the directories its build reads.
-      - uses: actions/checkout@v4
-        with:
-          repository: malkuth-software/stx_skia
-          ref: ${{ env.STX_SKIA_REFERENCE_COMMIT }}
-          path: .build/stx-skia-reference
-          sparse-checkout: |
-            baseline
-            include
-            skia
-            src
-          persist-credentials: false
       - name: Install Linux tools
         if: runner.os == 'Linux'
         run: |
@@ -150,15 +134,15 @@ jobs:
           python -B -m unittest discover -s tools -p test_check_stx_skia_style.py
           python -B tools/check_stx_skia_style.py
           python -B template_harness/harness/check_lifetime_rules.py stx_skia
-      - name: Build and test both profiles and compare their corpora
+      # A host with no record fails here; build/candidate/corpora-record.json,
+      # uploaded below, is then the record to commit once the corpora are right.
+      - name: Build and test, and check the corpora against the record
         working-directory: stx_skia
         run: |
           set -eu
           clang++ --version
-          reference="$(cd ../.build/stx-skia-reference && { pwd -W 2>/dev/null || pwd; })"
           sh tools/build_native.sh candidate
-          STX_SKIA_REFERENCE_ROOT="$reference" sh tools/build_native.sh baseline
-          python -B tools/compare_profiles.py build/baseline build/candidate
+          python -B tools/check_corpora.py build/candidate
       - name: Compare the instruction-set profiles with the scalar reference
         working-directory: stx_skia
         run: |
@@ -196,6 +180,7 @@ jobs:
           path: |
             stx_skia/build/recorded-workloads
             stx_skia/build/isa-*.json
+            stx_skia/build/candidate/corpora-record.json
           if-no-files-found: ignore
       - name: Consume the relocated installation
         working-directory: stx_skia

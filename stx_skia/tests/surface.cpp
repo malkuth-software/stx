@@ -31,19 +31,11 @@ template <typename T>
 concept HasGpuSurfaceCharacterization = requires(T& surface) { surface.characterize(nullptr); };
 template <typename T>
 concept HasYuvSurfaceRead = requires { &T::asyncRescaleAndReadPixelsYUV420; };
-#ifdef STX_SKIA_REFERENCE
-static_assert(HasGpuSurfaceContext<SkSurface>);
-static_assert(HasGpuSurfaceRecorder<SkSurface>);
-static_assert(HasGpuSurfaceWait<SkSurface>);
-static_assert(HasGpuSurfaceCharacterization<SkSurface>);
-static_assert(HasYuvSurfaceRead<SkSurface>);
-#else
 static_assert(!HasGpuSurfaceContext<SkSurface>);
 static_assert(!HasGpuSurfaceRecorder<SkSurface>);
 static_assert(!HasGpuSurfaceWait<SkSurface>);
 static_assert(!HasGpuSurfaceCharacterization<SkSurface>);
 static_assert(!HasYuvSurfaceRead<SkSurface>);
-#endif
 
 // The library downcasts SkRecorder by type(), skcpu::Recorder to its implementation, and
 // skcpu::Context to its implementation. Classes derived outside the library would make those
@@ -54,17 +46,11 @@ struct ForeignRecorder : SkRecorder {
 };
 struct ForeignCpuRecorder : skcpu::Recorder {};
 struct ForeignContext : skcpu::Context {};
-#ifdef STX_SKIA_REFERENCE
-// The intake SkRecorder has further pure virtual functions, so ForeignRecorder is abstract there.
-static_assert(std::is_default_constructible_v<ForeignCpuRecorder>);
-static_assert(std::is_default_constructible_v<ForeignContext>);
-#else
 // ForeignRecorder is concrete, so only the sealed constructor keeps it from being constructed.
 static_assert(!std::is_abstract_v<ForeignRecorder>);
 static_assert(!std::is_default_constructible_v<ForeignRecorder>);
 static_assert(!std::is_default_constructible_v<ForeignCpuRecorder>);
 static_assert(!std::is_default_constructible_v<ForeignContext>);
-#endif
 
 namespace {
 constexpr int width = 9;
@@ -98,13 +84,8 @@ SkImageInfo image_info() {
 }
 
 bool notify_change(SkSurface& surface, SkSurface::ContentChangeMode mode) {
-#ifdef STX_SKIA_REFERENCE
-    surface.notifyContentWillChange(mode);
-    return true;
-#else
     const bool prepared = surface.notifyContentWillChange(mode);
     return prepared;
-#endif
 }
 
 bool verify_image(const SkImage& image, bool greenCenter) {
@@ -207,12 +188,7 @@ bool old_allocation_release() {
     canvas.drawRect(SkRect::MakeXYWH(2, 1, 4, 4), paint);
     if (release.calls != 0 || !verify_image(*snapshot, false)) return false;
     snapshot.reset();
-#ifdef STX_SKIA_REFERENCE
-    // Original capture bookkeeping retains the initial pixel ref until destruction.
-    if (release.calls != 0) return false;
-#else
     if (release.calls != 1) return false;
-#endif
     sk_sp<SkImage> current = (*surface).makeImageSnapshot();
     if (!current || !verify_image(*current, true)) return false;
     surface.reset();
@@ -273,15 +249,11 @@ bool callback_reads() {
     (*surface).asyncRescaleAndReadPixels(small, SkIRect::MakeWH(width + 1, height),
         SkSurface::RescaleGamma::kSrc, SkSurface::RescaleMode::kNearest, record_read, &state);
     if (state.calls != 2 || state.result) return false;
-#ifndef STX_SKIA_REFERENCE
     // The reference aborts when allocating an unknown-format fallback bitmap.
     sk_sp<SkSurface> empty = SkSurfaces::Null(width, height);
     (*empty).asyncRescaleAndReadPixels(small, bounds, SkSurface::RescaleGamma::kSrc,
         SkSurface::RescaleMode::kNearest, record_read, &state);
     return state.calls == 3 && !state.result;
-#else
-    return true;
-#endif
 }
 
 bool invalid_and_null() {
@@ -290,7 +262,6 @@ bool invalid_and_null() {
     ReleaseState release;
     if (SkSurfaces::WrapPixels(info, nullptr, stride, record_release, &release)) return false;
     if (SkSurfaces::WrapPixels(info, storage.data(), 1, record_release, &release)) return false;
-#ifndef STX_SKIA_REFERENCE
     const std::size_t ignoredStride = std::numeric_limits<std::size_t>::max();
     if (SkSurfaces::WrapPixels(info, storage.data(), ignoredStride,
                               record_release, &release)) return false;
@@ -307,7 +278,6 @@ bool invalid_and_null() {
     if (recorder == nullptr) return false;
     if ((*recorder).makeBitmapSurface(singleRow, unrepresentableStride, nullptr)) return false;
     if ((*recorder).makeBitmapSurface(singleRow, ignoredStride, nullptr)) return false;
-#endif
     if (SkSurfaces::Raster(info, 1, nullptr)) return false;
     if (release.calls != 0) return false;
     if (SkSurfaces::Null(0, height)) return false;

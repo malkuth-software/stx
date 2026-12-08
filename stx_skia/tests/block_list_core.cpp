@@ -500,7 +500,6 @@ void list_cases(Output& output) {
     }
 }
 
-#ifndef STX_SKIA_REFERENCE
 // Allocations aligned beyond the address alignment a block is guaranteed fit the block made for
 // them, wherever the heap places it, through allocate and through reserve. A fresh allocator's
 // only heap block is the one made for the request, so its size is the growth in total size.
@@ -567,13 +566,11 @@ int stop_mode(const char* mode) {
     }
     return 2;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 2) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (argc == 2 && std::strncmp(argv[1], "--", 2) == 0) return stop_mode(argv[1]);
     if (!over_aligned_fit<16>() || !over_aligned_fit<32>() || !over_aligned_fit<64>() ||
         !over_aligned_fit<128>()) {
@@ -584,7 +581,6 @@ int main(int argc, char** argv) {
         std::puts("block list core: concatenating trivially copied items left them unended");
         return 1;
     }
-#endif
     Output output{};
     allocator_cases(output);
     list_cases(output);

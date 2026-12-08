@@ -23,13 +23,8 @@ template <typename T>
 concept HasGeneratorPlanes = requires { &T::getYUVAPlanes; };
 template <typename T>
 concept HasTextureGenerator = requires(T& generator) { generator.isTextureGenerator(); };
-#ifdef STX_SKIA_REFERENCE
-static_assert(HasGeneratorPlanes<SkImageGenerator>);
-static_assert(HasTextureGenerator<SkImageGenerator>);
-#else
 static_assert(!HasGeneratorPlanes<SkImageGenerator>);
 static_assert(!HasTextureGenerator<SkImageGenerator>);
-#endif
 
 namespace {
 constexpr int width = 8;
@@ -211,7 +206,6 @@ bool request_validation() {
     std::array<uint8_t, stride * height> pixels{};
     if (generator.getPixels(info, nullptr, stride)) return false;
     if (generator.getPixels(info, pixels.data(), 1)) return false;
-#ifndef STX_SKIA_REFERENCE
     // These rejected requests must never reach a provider or touch its buffer.
     if (generator.getPixels(info.makeWH(0, height), pixels.data(), stride)) return false;
     if (generator.getPixels(info.makeWH(-1, height), pixels.data(), stride)) return false;
@@ -220,7 +214,6 @@ bool request_validation() {
     if (generator.getPixels(info, pixels.data(), stride + 1)) return false;
     const std::size_t overflowingStride = std::numeric_limits<std::size_t>::max() - 3;
     if (generator.getPixels(info, pixels.data(), overflowingStride)) return false;
-#endif
     if (state.calls != 0) return false;
     if (!generator.getPixels(info, pixels.data(), stride)) return false;
     const bool once = state.calls == 1;

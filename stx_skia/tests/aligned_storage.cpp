@@ -16,14 +16,12 @@ using skia_private::TArray;
 
 static_assert(!std::is_copy_constructible_v<SkAlignedSTStorage<4, int>>);
 static_assert(!std::is_move_constructible_v<SkAlignedSTStorage<4, int>>);
-#ifndef STX_SKIA_REFERENCE
 template <typename T> concept TemporaryRawBorrow = requires(T&& owner) { std::move(owner).get(); };
 template <typename T> concept TemporaryByteBorrow = requires(T&& owner) { std::move(owner).data(); };
 static_assert(!TemporaryRawBorrow<SkAlignedSTStorage<4, int>>);
 static_assert(!TemporaryByteBorrow<SkAlignedSTStorage<4, int>>);
 static_assert(!TemporaryRawBorrow<const SkAlignedSTStorage<4, int>>);
 static_assert(!TemporaryByteBorrow<const SkAlignedSTStorage<4, int>>);
-#endif
 
 namespace {
 struct alignas(64) Wide {

@@ -21,7 +21,6 @@
 #include <cstring>
 #include <vector>
 
-#ifndef STX_SKIA_REFERENCE
 template <typename T> concept HasFactoryRecorder = requires { &T::setFactoryRecorder; };
 static_assert(!HasFactoryRecorder<SkBinaryWriteBuffer>);
 template <typename T> concept HasFactoryRegistry = requires { &T::Register; };
@@ -34,7 +33,6 @@ static_assert(!HasFactoryPlayback<SkReadBuffer>);
 static_assert(!HasRecursionLimit<SkReadBuffer>);
 template <typename T> concept HasStreamInput = requires { &T::writeStream; };
 static_assert(!HasStreamInput<SkBinaryWriteBuffer>);
-#endif
 
 namespace {
 bool reader_contract() {
@@ -44,7 +42,6 @@ bool reader_contract() {
     if (reader.readRawFlattenable() != nullptr || !reader.isValid()) return false;
     if (reader.offset() != sizeof(uint32_t) || reader.readUInt() != sentinel[1]) return false;
     if (!reader.isValid() || !reader.eof()) return false;
-#ifndef STX_SKIA_REFERENCE
     const std::array<uint32_t, 5> tokens{1, 0x100U, 0x10000U, 0x80000000U, 0xffffffffU};
     for (const uint32_t token : tokens) {
         const std::array<uint32_t, 2> input{token, sentinel[1]};
@@ -55,12 +52,10 @@ bool reader_contract() {
     // A valid, non-null empty extent cannot supply even the null marker.
     SkReadBuffer empty(sentinel.data(), 0);
     if (empty.readRawFlattenable() != nullptr || empty.isValid()) return false;
-#endif
     return true;
 }
 
 bool writer_reuse() {
-#ifndef STX_SKIA_REFERENCE
     const SkSerialProcs procs{};
     SkBinaryWriteBuffer reused(procs);
     reused.write(nullptr, 0);
@@ -98,7 +93,6 @@ bool writer_reuse() {
         sk_sp<SkData> resetEmpty = reused.snapshotAsData();
         if (!resetEmpty || (*resetEmpty).size() != 0 || *snapshot != *expected) return false;
     }
-#endif
     return true;
 }
 
@@ -119,9 +113,6 @@ bool append_record(const SkFlattenable& effect, std::vector<uint8_t>& output) {
     if (storage != direct) return false;
     sk_sp<SkFlattenable> decoded = SkFlattenable::Deserialize(
         effect.getFlattenableType(), (*serialized).data(), bytes);
-#ifdef STX_SKIA_REFERENCE
-    if (!decoded || (*decoded).getFlattenableType() != effect.getFlattenableType()) return false;
-#else
     if (decoded) return false;
     if (SkFlattenable::Deserialize(effect.getFlattenableType(), nullptr, bytes)) return false;
     if (SkFlattenable::Deserialize(effect.getFlattenableType(), nullptr, 0)) return false;
@@ -134,7 +125,6 @@ bool append_record(const SkFlattenable& effect, std::vector<uint8_t>& output) {
     if (effect.serialize(guard.data(), 0) != 0 || guard != unchanged) return false;
     if (effect.serialize(guard.data() + 1, sizeof(uint32_t)) != 0) return false;
     if (guard.front() != unchanged.front() || guard.back() != unchanged.back()) return false;
-#endif
     const uint8_t* data = static_cast<const uint8_t*>((*serialized).data());
     output.insert(output.end(), data, data + bytes);
     return true;

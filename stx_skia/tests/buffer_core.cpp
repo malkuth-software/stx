@@ -262,7 +262,6 @@ void table_cases(Output& output) {
     ++output.cases;
 }
 
-#ifndef STX_SKIA_REFERENCE
 // A read with a null destination skips the bytes, as documented, instead of copying to null.
 bool null_read_skips() {
     alignas(16) std::array<uint8_t, 8> data{1, 2, 3, 4, 5, 6, 7, 8};
@@ -311,19 +310,16 @@ int stop_mode(const char* mode) {
     }
     return 0;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 2) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (argc == 2 && std::strncmp(argv[1], "--", 2) == 0) return stop_mode(argv[1]);
     if (!null_read_skips()) {
         std::puts("buffer core: a read into a null destination did not skip");
         return 1;
     }
-#endif
     Output output{};
     writer_cases(output);
     reader_cases(output);

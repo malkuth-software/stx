@@ -34,11 +34,7 @@ using Matrix = std::array<float, 16>;
 // The reference returns the determinant narrowed to float, zero meaning not invertible; the
 // candidate returns whether the matrix is invertible and takes arrays by reference.
 bool invert_arrays(const SkScalar (&in)[16], SkScalar (&out)[16]) {
-#ifdef STX_SKIA_REFERENCE
-    const bool invertible = SkInvert4x4Matrix(in, out) != 0.0f;
-#else
     const bool invertible = SkInvert4x4Matrix(in, out);
-#endif
     return invertible;
 }
 
@@ -224,7 +220,6 @@ void small_corpus(Output& small) {
     }
 }
 
-#ifndef STX_SKIA_REFERENCE
 // The interface takes arrays of 16 by reference, so a null or shorter output cannot be passed.
 template <typename P>
 concept InvertsThroughPointers = requires(const P* in, P* out) { SkInvert4x4Matrix(in, out); };
@@ -264,15 +259,12 @@ bool tiny_determinants_invert() {
     return scaleInverts && inverse.rc(0, 0) == static_cast<float>(1.0 / 1e-20f) &&
            inverse.rc(2, 2) == 1;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 3) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!tiny_determinants_invert()) { std::puts("matrix invert: tiny determinants failed"); return 1; }
-#endif
     Output output{};
     Output small{};
     shared_corpus(output, small);

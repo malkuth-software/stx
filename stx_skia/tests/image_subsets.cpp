@@ -30,14 +30,12 @@ template <typename T>
 concept TemporaryColorBorrow = requires(T& value) { std::move(value).colorInfo(); };
 template <typename T>
 concept TemporarySpaceBorrow = requires(T& value) { std::move(value).getColorSpace(); };
-#ifndef STX_SKIA_REFERENCE
 static_assert(!TemporarySubsetBorrow<SkSpecialImage>);
 static_assert(!TemporaryPropsBorrow<SkSpecialImage>);
 static_assert(!TemporaryColorBorrow<SkSpecialImage>);
 static_assert(!TemporarySpaceBorrow<SkSpecialImage>);
 static_assert(!HasCoverageMaskDispatch<SkDevice>);
 static_assert(!HasShaderSubsetFactory<SkImageShader>);
-#endif
 
 namespace {
 constexpr int sourceWidth = 12;

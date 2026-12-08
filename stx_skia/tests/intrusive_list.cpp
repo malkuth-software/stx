@@ -158,11 +158,9 @@ bool concatenation_and_lifetime() {
         }
         if (destructions != before + 8) return false;
     }
-#ifndef STX_SKIA_REFERENCE
     List empty{};
     List::Iter invalid{};
     if (invalid.init(empty, static_cast<List::Iter::IterStart>(2)) != nullptr) return false;
-#endif
     return true;
 }
 
@@ -206,14 +204,12 @@ bool discardable_pool() {
     return true;
 }
 
-#ifndef STX_SKIA_REFERENCE
 template <typename T> concept TemporaryBegin = requires { T{}.begin(); };
 template <typename T> concept TemporaryInit = requires(typename T::Iter& iterator) {
     iterator.init(T{}, T::Iter::kHead_IterStart);
 };
 static_assert(!TemporaryBegin<List>);
 static_assert(!TemporaryInit<List>);
-#endif
 static_assert(sizeof(List) == 2 * sizeof(Node*));
 static_assert(sizeof(List::Iter) == sizeof(Node*));
 }
