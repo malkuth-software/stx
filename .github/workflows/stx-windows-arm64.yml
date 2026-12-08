@@ -23,8 +23,6 @@ name: stx windows-arm64
 # the x64 CLANG64 tree).
 on:
   pull_request:
-  schedule:
-    - cron: '23 5 * * *'
   workflow_dispatch:
 permissions:
   contents: read
