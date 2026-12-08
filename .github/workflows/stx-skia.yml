@@ -137,6 +137,7 @@ jobs:
       # A host with no record fails here; build/candidate/corpora-record.json,
       # uploaded below, is then the record to commit once the corpora are right.
       - name: Build and test, and check the corpora against the record
+        id: corpora
         working-directory: stx_skia
         run: |
           set -eu
@@ -149,24 +150,31 @@ jobs:
         run: |
           set -eu
           sh tools/build_native.sh candidate-scalar
+          # Every comparison runs and the trees the timings need are built even when one fails;
+          # the step fails at the end.
+          failed=0
           # --tiers: the baseline tree's corpus programs at every SIMD tier this CPU runs, each
           # against the scalar profile and all byte-identical to each other.
           python -B tools/compare_isa.py build/candidate-scalar build/candidate --tiers \
-            --json build/isa-candidate.json
+            --json build/isa-candidate.json || failed=1
           case "$(uname -m)" in
             x86_64|AMD64|amd64)
               sh tools/build_native.sh candidate-x86-64-v3
               python -B tools/compare_isa.py build/candidate-scalar build/candidate-x86-64-v3 \
-                --json build/isa-candidate-x86-64-v3.json
+                --json build/isa-candidate-x86-64-v3.json || failed=1
               ;;
           esac
+          exit "$failed"
       # Timing values are evidence, never a gate: a shared runner's noise is several
       # percent. A timing tool that cannot run fails the job, because a broken
-      # measurement is a defect.
+      # measurement is a defect. They run whatever the comparisons found (reporting, not a
+      # gate), once the candidate tree is built.
       - name: Run the recorded timing workloads
+        if: ${{ !cancelled() && steps.corpora.outcome == 'success' }}
         working-directory: stx_skia
         run: |
           set -eu
+          if [ ! -d build/candidate-scalar ]; then sh tools/build_native.sh candidate-scalar; fi
           isa="--isa build/candidate-scalar"
           if [ -d build/candidate-x86-64-v3 ]; then isa="$isa --isa build/candidate-x86-64-v3"; fi
           python -B tools/run_recorded_workloads.py --output build/recorded-workloads $isa
