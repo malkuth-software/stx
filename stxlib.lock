@@ -104,6 +104,9 @@
 # the thread_local and MCP test fixes).
 # 808ef01 is STXlib main after stxlib#26: 078f734 with 7a45dfc (exception types
 # recorded on the own MSVC runtime; _fltused and __chkstk known ABI symbols in the scans).
+# 5f538a1 is STXlib main after stxlib#27 (the CRT headers follow MSVC's include graph)
+# and stxlib#29 (the MAKELANGID family and COM_DECLSPEC_NOTHROW, on cd6f71a: synchronous
+# frames pass over structured exceptions).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "641b4a3993d7043b9eca89cc44b40b511890842b"
+commit = "5f538a17a5519f588ef6762abe171a670ccd9ea5"
