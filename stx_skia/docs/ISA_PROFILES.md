@@ -102,6 +102,14 @@ the scalar profile's. Workload cases are compared pixel by pixel; the report giv
 that differ, the largest difference in each channel and a histogram. Every other corpus file is
 compared byte for byte.
 
+With `--tiers` it first prints the CPU (vendor, model and the flags the dispatch reads), then runs
+every corpus program of the SIMD tree again at each tier the machine can run (`STX_SIMD_LEVEL`,
+which `tests/corpus_tier.cpp`, linked into every corpus program, honours by calling
+`SkGraphics::Init()`): vector128, and avx2_fma on x86-64. Each tier's files are compared with
+the scalar profile as above, and every tier must write the same bytes as every other. Output
+that depends on the tier, or on the CPU that runs it, is a defect to fix in the kernel, never a
+second record or a pinned tier. `--cpu` prints only the CPU; CI prints it before the corpora.
+
 `tests/isa_bounds.txt` holds what may differ, and why. Anything it does not name must match the
 scalar profile exactly. A SIMD profile can differ from the scalar one for these known reasons:
 - **Low precision.** The SIMD pipelines run 8- and 16-bit fixed-point stages wherever every
@@ -111,7 +119,10 @@ scalar profile exactly. A SIMD profile can differ from the scalar one for these 
   first. Where a sample coordinate lands exactly on a texel boundary, nearest sampling then
   picks the neighbouring texel, so whole pixels differ.
 - **Vector approximations.** SIMD stages round halves to even, where scalar rounds them up.
-  Their reciprocal is an estimate refined by one Newton step, where scalar divides. NEON and AVX2
+  On NEON their reciprocal is an estimate refined by Newton steps, where scalar divides. On
+  x86 every reciprocal and reciprocal square root divides (and takes a square root), as scalar
+  does: rcpps, rsqrtps and AVX-512's rcp14 and rsqrt14 are not defined bit for bit, Intel and
+  AMD return different estimates, so pixels would depend on the CPU that drew them. NEON and AVX2
   convert to half floats in hardware, rounding where scalar truncates. Each changes a pixel by
   at most one, but one level in a packed 10-bit format moves a byte by 4 or 16.
 - **NaN signs and hand-written code.** A NaN that propagates through vector code can keep a

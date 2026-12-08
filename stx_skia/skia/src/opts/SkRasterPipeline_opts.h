@@ -145,6 +145,13 @@ struct StageContext {
 //   Intel this requires one additional step because its estimate has 12 bit precision.
 //
 // * Don't call rcp_approx or rsqrt_approx directly; only use rcp_fast and rsqrt.
+//
+// * stx_skia: on x86 every reciprocal is IEEE division (and every reciprocal square root a square
+//   root and a division). rcpps, rsqrtps and the AVX-512 rcp14/rsqrt14 estimates are not
+//   architecturally defined: Intel and AMD return different bits for the same input, so pixels
+//   would depend on the CPU that drew them. Division is correctly
+//   rounded everywhere, and equals the scalar reference's 1.0f / v. NEON's estimates
+//   (vrecpe, vrsqrte) are defined by the architecture and stay.
 
 namespace SK_OPTS_NS {
 #if defined(SKRP_CPU_SCALAR)
@@ -378,13 +385,11 @@ namespace SK_OPTS_NS {
     SI I32 abs_  (I32 v) { return bit_cast_lanes<I32>(_mm512_abs_epi32(bit_cast_lanes<__m512i>(v)));   }
     SI F   floor_(F v)   { return _mm512_floor_ps(v);    }
     SI F   ceil_(F v)    { return _mm512_ceil_ps(v);     }
-    SI F   rcp_approx(F v) { return _mm512_rcp14_ps  (v);  }
-    SI F   rsqrt_approx (F v)   { return _mm512_rsqrt14_ps(v);  }
+    // IEEE division, not rcp14/rsqrt14 (the notes above).
+    SI F   rcp_approx(F v) { return _mm512_div_ps(_mm512_set1_ps(1.0f), v); }
+    SI F   rsqrt_approx (F v)   { return _mm512_div_ps(_mm512_set1_ps(1.0f), _mm512_sqrt_ps(v)); }
     SI F   sqrt_ (F v)   { return _mm512_sqrt_ps (v);    }
-    SI F rcp_precise (F v) {
-        F e = rcp_approx(v);
-        return _mm512_fnmadd_ps(v, e, _mm512_set1_ps(2.0f)) * e;
-    }
+    SI F rcp_precise (F v) { return rcp_approx(v); }
     SI I32 iround(F v)         { return bit_cast_lanes<I32>(_mm512_cvtps_epi32(v)); }
     SI U32 round(F v)          { return bit_cast_lanes<U32>(_mm512_cvtps_epi32(v)); }
     SI U16 pack(U32 v) {
@@ -744,17 +749,11 @@ namespace SK_OPTS_NS {
     SI I32 abs_  (I32 v)     { return bit_cast_lanes<I32>(_mm256_abs_epi32(bit_cast_lanes<__m256i>(v))); }
     SI F   floor_(F v)       { return _mm256_floor_ps(v);    }
     SI F   ceil_(F v)        { return _mm256_ceil_ps(v);     }
-    SI F   rcp_approx(F v)   { return _mm256_rcp_ps  (v);    }  // use rcp_fast instead
-    SI F   rsqrt_approx(F v) { return _mm256_rsqrt_ps(v);    }
+    // IEEE division, not rcpps/rsqrtps (the notes above); use rcp_fast instead.
+    SI F   rcp_approx(F v)   { return _mm256_div_ps(_mm256_set1_ps(1.0f), v); }
+    SI F   rsqrt_approx(F v) { return _mm256_div_ps(_mm256_set1_ps(1.0f), _mm256_sqrt_ps(v)); }
     SI F   sqrt_ (F v)       { return _mm256_sqrt_ps (v);    }
-    SI F   rcp_precise (F v) {
-        F e = rcp_approx(v);
-#if defined(STX_SKIA_ML3_VECTOR128_ROUNDING)
-        return e * (2.0f - v * e);
-#else
-        return _mm256_fnmadd_ps(v, e, _mm256_set1_ps(2.0f)) * e;
-#endif
-    }
+    SI F   rcp_precise (F v) { return rcp_approx(v); }
 
     SI I32 iround(F v)         { return bit_cast_lanes<I32>(_mm256_cvtps_epi32(v)); }
     SI U32 round(F v)          { return bit_cast_lanes<U32>(_mm256_cvtps_epi32(v)); }
@@ -1012,9 +1011,10 @@ namespace SK_OPTS_NS {
 #else
     SI I32 abs_(I32 v)         { return max(v, -v); }
 #endif
-    SI F   rcp_approx(F v)     { return _mm_rcp_ps  (v);    }  // use rcp_fast instead
-    SI F   rcp_precise (F v)   { F e = rcp_approx(v); return e * (2.0f - v * e); }
-    SI F   rsqrt_approx(F v)   { return _mm_rsqrt_ps(v);    }
+    // IEEE division, not rcpps/rsqrtps (the notes above); use rcp_fast instead.
+    SI F   rcp_approx(F v)     { return _mm_div_ps(_mm_set1_ps(1.0f), v); }
+    SI F   rcp_precise (F v)   { return rcp_approx(v); }
+    SI F   rsqrt_approx(F v)   { return _mm_div_ps(_mm_set1_ps(1.0f), _mm_sqrt_ps(v)); }
     SI F    sqrt_(F v)         { return _mm_sqrt_ps (v);    }
 
     // The compiler often scalarizes integer division into scalar idiv loops because
@@ -5012,11 +5012,10 @@ SI F nmad(float f, float m, F     a) { return nmad(F_(f), F_(m),    a ); }
 
 SI U32 trunc_(F x) { return bit_cast_lanes<U32>(cast<I32>(x)); }
 
-// Use approximate instructions and one Newton-Raphson step to calculate 1/x.
+// 1/x: IEEE division on x86 (the notes at the top), an estimate and Newton-Raphson steps elsewhere.
 SI F rcp_precise(F x) {
 #if defined(SKRP_CPU_ML4)
-    F e = _mm512_rcp14_ps(x);
-    return _mm512_fnmadd_ps(x, e, _mm512_set1_ps(2.0f)) * e;
+    return _mm512_div_ps(_mm512_set1_ps(1.0f), x);  // not rcp14 (the notes at the top)
 #elif defined(SKRP_CPU_AVX2)
     __m256 lo;
     __m256 hi;

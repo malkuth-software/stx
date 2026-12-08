@@ -141,6 +141,7 @@ jobs:
         run: |
           set -eu
           clang++ --version
+          python -B tools/compare_isa.py --cpu
           sh tools/build_native.sh candidate
           python -B tools/check_corpora.py build/candidate
       - name: Compare the instruction-set profiles with the scalar reference
@@ -148,7 +149,10 @@ jobs:
         run: |
           set -eu
           sh tools/build_native.sh candidate-scalar
-          python -B tools/compare_isa.py build/candidate-scalar build/candidate --json build/isa-candidate.json
+          # --tiers: the baseline tree's corpus programs at every SIMD tier this CPU runs, each
+          # against the scalar profile and all byte-identical to each other.
+          python -B tools/compare_isa.py build/candidate-scalar build/candidate --tiers \
+            --json build/isa-candidate.json
           case "$(uname -m)" in
             x86_64|AMD64|amd64)
               sh tools/build_native.sh candidate-x86-64-v3

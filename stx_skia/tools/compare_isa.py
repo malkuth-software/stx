@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Compares a SIMD profile's corpora with the scalar profile's (docs/ISA_PROFILES.md).
 
-Usage: compare_isa.py <scalar tree> <simd tree> [--json <file>]
+Usage: compare_isa.py <scalar tree> <simd tree> [--tiers] [--json <file>]
+       compare_isa.py --cpu
 
 Every file named in tests/corpora.txt must exist in both trees. The instruction-set workload's
 files (isa-workload*.raw) are read case by case as BGRA pixels; for each case the report gives
@@ -18,11 +19,19 @@ profile's bytes and the aligned 32-bit word around them (as hex and float). A co
 that writes one file and honours STX_SKIA_CORPUS_TRACE (comma-separated offsets) is then run
 again in both trees with those offsets, and prints the source line, case and value that wrote
 each one.
+
+--tiers runs every corpus program of the SIMD tree again at each SIMD tier this machine can
+run (STX_SIMD_LEVEL, which tests/corpus_tier.cpp honours: vector128, and avx2_fma on x86-64),
+compares each tier's files with the scalar profile as above, and requires every tier to write
+the same bytes as every other: stx_skia's output must not depend on the tier the CPU selects.
+It prints the CPU and the tier each run selected first. --cpu prints only the CPU: its vendor,
+model and the instruction-set flags stx_skia's dispatch reads.
 """
 
 import json
 import os
 import pathlib
+import platform
 import struct
 import subprocess
 import sys
@@ -33,6 +42,12 @@ NAME_BYTES = 32
 WORKLOAD_PREFIX = "isa-workload"
 # How many differing offsets of one byte-compared file are printed and traced.
 SHOWN_OFFSETS = 8
+# The SIMD tiers --tiers runs (include/stx_skia/simd.hpp).
+X86_TIERS = ("vector128", "avx2_fma")
+OTHER_TIERS = ("vector128",)
+# The /proc/cpuinfo flags stx_skia's dispatch (SkCpu) and the CPU's arithmetic depend on.
+SHOWN_CPU_FLAGS = ("sse2", "ssse3", "sse4_1", "sse4_2", "avx", "avx2", "fma", "f16c", "bmi1", "bmi2",
+                   "erms", "avx512f", "avx512dq", "avx512cd", "avx512bw", "avx512vl", "avx512_vbmi2")
 
 
 def read_listed_names(path: pathlib.Path) -> list[str]:
@@ -66,11 +81,139 @@ def describe_offset(data: bytes, offset: int) -> str:
     return f"{data[offset]:02x} (word {word:08x}, float {value!r})"
 
 
-def trace(tree: pathlib.Path, program: str, offsets: list[int]) -> list[str]:
-    """Runs a corpus program with STX_SKIA_CORPUS_TRACE and returns its trace lines."""
+def cpu_description() -> list[str]:
+    """The CPU's vendor and model and the instruction-set flags SHOWN_CPU_FLAGS names."""
+    lines = [f"cpu: {platform.system()} {platform.machine()}"]
+    cpuinfo = pathlib.Path("/proc/cpuinfo")
+    if cpuinfo.is_file():
+        fields: dict[str, str] = {}
+        for line in cpuinfo.read_text(encoding="utf-8", errors="replace").splitlines():
+            key, _, value = line.partition(":")
+            key = key.strip()
+            if not key:
+                break
+            fields.setdefault(key, value.strip())
+        for key in ("vendor_id", "model name", "cpu family", "model", "stepping", "CPU implementer",
+                    "CPU part"):
+            if key in fields:
+                lines.append(f"cpu: {key}: {fields[key]}")
+        flags = set(fields.get("flags", fields.get("Features", "")).split())
+        shown = [flag for flag in SHOWN_CPU_FLAGS if flag in flags]
+        lines.append("cpu: flags: " + (" ".join(shown) if shown else "(none of " + " ".join(SHOWN_CPU_FLAGS) + ")"))
+    else:
+        identifier = os.environ.get("PROCESSOR_IDENTIFIER") or platform.processor()
+        if identifier:
+            lines.append(f"cpu: {identifier}")
+        if platform.system() == "Darwin":
+            try:
+                brand = subprocess.run(["sysctl", "-n", "machdep.cpu.brand_string"], capture_output=True,
+                                       text=True, timeout=10).stdout.strip()
+            except (OSError, subprocess.TimeoutExpired):
+                brand = ""
+            if brand:
+                lines.append(f"cpu: {brand}")
+    return lines
+
+
+def program_path(tree: pathlib.Path, program: str) -> pathlib.Path:
     executable = tree / program
     if not executable.is_file() and (tree / (program + ".exe")).is_file():
         executable = tree / (program + ".exe")
+    return executable
+
+
+def corpus_programs(path: pathlib.Path) -> list[tuple[str, list[str]]]:
+    """Each corpus program of tests/corpora.txt with the files it writes."""
+    programs: list[tuple[str, list[str]]] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if fields and not fields[0].startswith("#"):
+            programs.append((fields[0], fields[1:]))
+    return programs
+
+
+def run_tier(tree: pathlib.Path, level: str, output: pathlib.Path, root: pathlib.Path) -> tuple[int, set[str]]:
+    """Runs every corpus program of tree with STX_SIMD_LEVEL=level, writing into output.
+    Returns the number of programs that failed and the tiers the runs reported selecting."""
+    environment = dict(os.environ, STX_SIMD_LEVEL=level)
+    environment.pop("STX_SKIA_CORPUS_TRACE", None)
+    failures = 0
+    selected: set[str] = set()
+    for program, outputs in corpus_programs(root / "tests" / "corpora.txt"):
+        command = [str(program_path(tree, program))] + [str(output / name) for name in outputs]
+        try:
+            completed = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=600)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            print(f"FAIL {program} at {level}: {error}")
+            failures += 1
+            continue
+        if completed.returncode != 0:
+            print(f"FAIL {program} at {level}: exit {completed.returncode}: {completed.stderr.strip()[-400:]}")
+            failures += 1
+        reported = [line.split(":", 1)[1].strip() for line in completed.stderr.splitlines()
+                    if line.startswith("stx_skia corpus tier:")]
+        if not reported:
+            print(f"FAIL {program} at {level}: reported no tier (is tests/corpus_tier.cpp linked in?)")
+            failures += 1
+        selected.update(reported)
+    return failures, selected
+
+
+def compare_tiers(scalar_tree: pathlib.Path, simd_tree: pathlib.Path, root: pathlib.Path) -> tuple[int, dict]:
+    """--tiers: every tier against the scalar profile, and every tier against the first."""
+    for line in cpu_description():
+        print(line)
+    machine = platform.machine().lower()
+    tiers = X86_TIERS if machine in ("x86_64", "amd64", "x64") else OTHER_TIERS
+    corpus_names = read_listed_names(root / "tests" / "corpora.txt")
+    failures = 0
+    report: dict[str, object] = {"cpu": cpu_description(), "tiers": {}}
+    with tempfile.TemporaryDirectory() as directory:
+        outputs: dict[str, pathlib.Path] = {}
+        for level in tiers:
+            output = pathlib.Path(directory) / level
+            output.mkdir()
+            run_failures, selected = run_tier(simd_tree, level, output, root)
+            failures += run_failures
+            print(f"tier {level}: selected {', '.join(sorted(selected)) or '(none reported)'}")
+            print(f"== tier {level} against the scalar profile")
+            tier_failures, tier_report = compare(scalar_tree, output, root, program_tree=simd_tree)
+            failures += tier_failures
+            tier_report["selected"] = sorted(selected)
+            report["tiers"][level] = tier_report
+            outputs[level] = output
+        first = tiers[0]
+        for level in tiers[1:]:
+            print(f"== tier {level} against tier {first} (must be identical)")
+            same = 0
+            for name in corpus_names:
+                a = outputs[first] / name
+                b = outputs[level] / name
+                if not a.is_file() or not b.is_file():
+                    print(f"FAIL {name}: missing from a tier")
+                    failures += 1
+                    continue
+                a_bytes = a.read_bytes()
+                b_bytes = b.read_bytes()
+                if a_bytes == b_bytes:
+                    same += 1
+                    continue
+                offsets = [offset for offset, (x, y) in enumerate(zip(a_bytes, b_bytes)) if x != y]
+                count = len(offsets) + abs(len(a_bytes) - len(b_bytes))
+                print(f"FAIL {name}: {count}/{len(a_bytes)} bytes differ between {first} and {level}")
+                failures += 1
+                for offset in offsets[:SHOWN_OFFSETS]:
+                    print(f"  offset {offset}: {first} {describe_offset(a_bytes, offset)}, "
+                          f"{level} {describe_offset(b_bytes, offset)}")
+            print(f"{same}/{len(corpus_names)} files identical between {first} and {level}")
+    print(f"tiers {', '.join(tiers)}: {failures} failures")
+    report["failures"] = failures
+    return failures, report
+
+
+def trace(tree: pathlib.Path, program: str, offsets: list[int]) -> list[str]:
+    """Runs a corpus program with STX_SKIA_CORPUS_TRACE and returns its trace lines."""
+    executable = program_path(tree, program)
     environment = dict(os.environ, STX_SKIA_CORPUS_TRACE=",".join(str(o) for o in offsets))
     with tempfile.TemporaryDirectory() as directory:
         try:
@@ -151,7 +294,10 @@ def compare_pixels(scalar: bytes, simd: bytes) -> dict[str, object]:
             "largest_bgra": largest, "largest": max(largest), "histogram": histogram}
 
 
-def compare(scalar_tree: pathlib.Path, simd_tree: pathlib.Path, root: pathlib.Path) -> tuple[int, dict]:
+def compare(scalar_tree: pathlib.Path, simd_tree: pathlib.Path, root: pathlib.Path,
+            program_tree: pathlib.Path | None = None) -> tuple[int, dict]:
+    """Compares the corpus files of simd_tree with scalar_tree's. program_tree holds the SIMD
+    profile's programs for the trace (default simd_tree)."""
     corpus_names = read_listed_names(root / "tests" / "corpora.txt")
     bounds, differing = read_bounds(root / "tests" / "isa_bounds.txt")
     programs = single_output_programs(root / "tests" / "corpora.txt")
@@ -216,7 +362,7 @@ def compare(scalar_tree: pathlib.Path, simd_tree: pathlib.Path, root: pathlib.Pa
                 print(f"  offset {offset}: scalar {describe_offset(scalar_bytes, offset)}, "
                       f"simd {describe_offset(simd_bytes, offset)}")
             if offsets and name in programs:
-                for label, tree in (("scalar", scalar_tree), ("simd", simd_tree)):
+                for label, tree in (("scalar", scalar_tree), ("simd", program_tree or simd_tree)):
                     for line in trace(tree, programs[name], offsets):
                         print(f"  {label} {line}")
     print(f"{len(corpus_names)} corpus files, {failures} failures")
@@ -225,14 +371,25 @@ def compare(scalar_tree: pathlib.Path, simd_tree: pathlib.Path, root: pathlib.Pa
 
 
 def main(arguments: list[str]) -> int:
+    if arguments == ["--cpu"]:
+        for line in cpu_description():
+            print(line)
+        return 0
     json_path = None
-    if len(arguments) == 4 and arguments[2] == "--json":
-        json_path = pathlib.Path(arguments[3])
-        arguments = arguments[:2]
+    if len(arguments) >= 2 and arguments[-2] == "--json":
+        json_path = pathlib.Path(arguments[-1])
+        arguments = arguments[:-2]
+    tiers = False
+    if arguments and arguments[-1] == "--tiers":
+        tiers = True
+        arguments = arguments[:-1]
     if len(arguments) != 2:
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    failures, report = compare(pathlib.Path(arguments[0]), pathlib.Path(arguments[1]), STX_SKIA_ROOT)
+    if tiers:
+        failures, report = compare_tiers(pathlib.Path(arguments[0]), pathlib.Path(arguments[1]), STX_SKIA_ROOT)
+    else:
+        failures, report = compare(pathlib.Path(arguments[0]), pathlib.Path(arguments[1]), STX_SKIA_ROOT)
     if json_path is not None:
         json_path.write_text(json.dumps(report, indent=1, sort_keys=True) + "\n", encoding="utf-8")
     if failures != 0:
