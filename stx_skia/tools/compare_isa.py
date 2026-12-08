@@ -12,16 +12,27 @@ tests/isa_bounds.txt states, per workload file and case, the largest channel dif
 allowed against the scalar profile (and optionally how many pixels may differ), and which corpus
 files other than the workload may differ at all. A file or case it does not name must match exactly. Prints one line per file or case
 and exits 1 if a bound is exceeded or a file is missing, 2 on a usage error.
+
+For a byte-compared file that differs, the first differing offsets are printed with each
+profile's bytes and the aligned 32-bit word around them (as hex and float). A corpus program
+that writes one file and honours STX_SKIA_CORPUS_TRACE (comma-separated offsets) is then run
+again in both trees with those offsets, and prints the source line, case and value that wrote
+each one.
 """
 
 import json
+import os
 import pathlib
 import struct
+import subprocess
 import sys
+import tempfile
 
 STX_SKIA_ROOT = pathlib.Path(__file__).resolve().parent.parent
 NAME_BYTES = 32
 WORKLOAD_PREFIX = "isa-workload"
+# How many differing offsets of one byte-compared file are printed and traced.
+SHOWN_OFFSETS = 8
 
 
 def read_listed_names(path: pathlib.Path) -> list[str]:
@@ -33,6 +44,42 @@ def read_listed_names(path: pathlib.Path) -> list[str]:
             continue
         names.extend(stripped.split()[1:])
     return names
+
+
+def single_output_programs(path: pathlib.Path) -> dict[str, str]:
+    """Maps each output name of a program that writes exactly one file to the program."""
+    programs: dict[str, str] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        fields = line.split()
+        if len(fields) == 2 and not fields[0].startswith("#"):
+            programs[fields[1]] = fields[0]
+    return programs
+
+
+def describe_offset(data: bytes, offset: int) -> str:
+    """The byte at offset and the aligned 32-bit little-endian word around it."""
+    word_start = offset - offset % 4
+    if word_start + 4 > len(data):
+        return f"{data[offset]:02x}"
+    (word,) = struct.unpack_from("<I", data, word_start)
+    (value,) = struct.unpack_from("<f", data, word_start)
+    return f"{data[offset]:02x} (word {word:08x}, float {value!r})"
+
+
+def trace(tree: pathlib.Path, program: str, offsets: list[int]) -> list[str]:
+    """Runs a corpus program with STX_SKIA_CORPUS_TRACE and returns its trace lines."""
+    executable = tree / program
+    if not executable.is_file() and (tree / (program + ".exe")).is_file():
+        executable = tree / (program + ".exe")
+    environment = dict(os.environ, STX_SKIA_CORPUS_TRACE=",".join(str(o) for o in offsets))
+    with tempfile.TemporaryDirectory() as directory:
+        try:
+            output = str(pathlib.Path(directory) / "out.raw")
+            completed = subprocess.run([str(executable), output], env=environment,
+                                       capture_output=True, text=True, timeout=120)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            return [f"(trace failed: {error})"]
+    return [line for line in completed.stdout.splitlines() if line.startswith("trace:")]
 
 
 def read_bounds(path: pathlib.Path) -> tuple[dict[tuple[str, str], tuple[int, int | None]], set[str]]:
@@ -107,6 +154,7 @@ def compare_pixels(scalar: bytes, simd: bytes) -> dict[str, object]:
 def compare(scalar_tree: pathlib.Path, simd_tree: pathlib.Path, root: pathlib.Path) -> tuple[int, dict]:
     corpus_names = read_listed_names(root / "tests" / "corpora.txt")
     bounds, differing = read_bounds(root / "tests" / "isa_bounds.txt")
+    programs = single_output_programs(root / "tests" / "corpora.txt")
     failures = 0
     report: dict[str, object] = {"files": {}, "cases": {}}
     for name in corpus_names:
@@ -143,10 +191,13 @@ def compare(scalar_tree: pathlib.Path, simd_tree: pathlib.Path, root: pathlib.Pa
             continue
         differing_bytes = 0
         largest_byte = 0
-        for scalar_byte, simd_byte in zip(scalar_bytes, simd_bytes):
+        offsets: list[int] = []
+        for offset, (scalar_byte, simd_byte) in enumerate(zip(scalar_bytes, simd_bytes)):
             if scalar_byte != simd_byte:
                 differing_bytes += 1
                 largest_byte = max(largest_byte, abs(scalar_byte - simd_byte))
+                if len(offsets) < SHOWN_OFFSETS:
+                    offsets.append(offset)
         differing_bytes += abs(len(scalar_bytes) - len(simd_bytes))
         report["files"][name] = {"differing_bytes": differing_bytes, "bytes": len(scalar_bytes),
                                  "largest_byte_difference": largest_byte, "allowed": name in differing}
@@ -160,6 +211,14 @@ def compare(scalar_tree: pathlib.Path, simd_tree: pathlib.Path, root: pathlib.Pa
         else:
             print(f"FAIL {name}: {detail} from the scalar profile")
             failures += 1
+        if differing_bytes != 0 and name not in differing:
+            for offset in offsets:
+                print(f"  offset {offset}: scalar {describe_offset(scalar_bytes, offset)}, "
+                      f"simd {describe_offset(simd_bytes, offset)}")
+            if offsets and name in programs:
+                for label, tree in (("scalar", scalar_tree), ("simd", simd_tree)):
+                    for line in trace(tree, programs[name], offsets):
+                        print(f"  {label} {line}")
     print(f"{len(corpus_names)} corpus files, {failures} failures")
     report["failures"] = failures
     return failures, report

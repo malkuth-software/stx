@@ -16,28 +16,55 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <source_location>
 #include <utility>
 #include <vector>
 
 namespace {
 
+using Where = std::source_location;
+
 struct Output {
     std::vector<uint8_t> bytes{};
     size_t cases = 0;
+    // Offsets STX_SKIA_CORPUS_TRACE names (comma-separated): each write that covers one prints
+    // its source line, case number and value, so a byte that differs between two builds
+    // (tools/compare_isa.py) names the primitive that wrote it.
+    std::vector<size_t> trace{};
 };
 
+void trace_write(const Output& output, const uint8_t* raw, size_t size, const Where& where) {
+    const size_t begin = output.bytes.size();
+    for (const size_t offset : output.trace) {
+        if (offset < begin || offset >= begin + size) continue;
+        std::printf("trace: offset %zu: byte %zu of %zu written at line %u, case %zu, bytes",
+                    offset, offset - begin, size, static_cast<unsigned>(where.line()),
+                    output.cases);
+        for (size_t i = 0; i < size; ++i) std::printf(" %02x", raw[i]);
+        if (size == sizeof(float)) {
+            float value = 0;
+            std::memcpy(&value, raw, sizeof(float));
+            std::printf(" (float %.9g)", static_cast<double>(value));
+        }
+        std::printf("\n");
+    }
+}
+
 template <typename T>
-void append(Output& output, const T& value) {
+void append(Output& output, const T& value, const Where where = Where::current()) {
     uint8_t raw[sizeof(T)] = {};
     std::memcpy(raw, &value, sizeof(T));
+    trace_write(output, raw, sizeof(T), where);
     output.bytes.insert(output.bytes.end(), raw, raw + sizeof(T));
 }
 
-void append_bool(Output& output, bool value) {
+void append_bool(Output& output, bool value, const Where where = Where::current()) {
     const uint8_t byte = value ? 1 : 0;
+    trace_write(output, &byte, 1, where);
     output.bytes.push_back(byte);
 }
 
@@ -125,32 +152,32 @@ SkIRect pick_irect(Sequence& sequence, bool safe) {
     return rect;
 }
 
-void append_irect(Output& output, const SkIRect& rect) {
-    append(output, rect.fLeft);
-    append(output, rect.fTop);
-    append(output, rect.fRight);
-    append(output, rect.fBottom);
+void append_irect(Output& output, const SkIRect& rect, const Where where = Where::current()) {
+    append(output, rect.fLeft, where);
+    append(output, rect.fTop, where);
+    append(output, rect.fRight, where);
+    append(output, rect.fBottom, where);
 }
 
-void append_rect(Output& output, const SkRect& rect) {
-    append(output, rect.fLeft);
-    append(output, rect.fTop);
-    append(output, rect.fRight);
-    append(output, rect.fBottom);
+void append_rect(Output& output, const SkRect& rect, const Where where = Where::current()) {
+    append(output, rect.fLeft, where);
+    append(output, rect.fTop, where);
+    append(output, rect.fRight, where);
+    append(output, rect.fBottom, where);
 }
 
-void append_point(Output& output, const SkPoint& point) {
-    append(output, point.fX);
-    append(output, point.fY);
+void append_point(Output& output, const SkPoint& point, const Where where = Where::current()) {
+    append(output, point.fX, where);
+    append(output, point.fY, where);
 }
 
-void append_rrect(Output& output, const SkRRect& rrect) {
-    append_rect(output, rrect.rect());
+void append_rrect(Output& output, const SkRRect& rrect, const Where where = Where::current()) {
+    append_rect(output, rrect.rect(), where);
     for (const SkVector& radius : rrect.radii()) {
-        append_point(output, radius);
+        append_point(output, radius, where);
     }
-    append(output, static_cast<int32_t>(rrect.getType()));
-    append_bool(output, rrect.isValid());
+    append(output, static_cast<int32_t>(rrect.getType()), where);
+    append_bool(output, rrect.isValid(), where);
 }
 
 void irect_corpus(Output& output) {
@@ -654,6 +681,14 @@ int main(int argc, char** argv) {
         return 1;
     }
     Output output{};
+    if (const char* trace = std::getenv("STX_SKIA_CORPUS_TRACE"); trace != nullptr) {
+        char* end = nullptr;
+        for (const char* cursor = trace; *cursor != '\0'; cursor = (*end == ',') ? end + 1 : end) {
+            const unsigned long long offset = std::strtoull(cursor, &end, 10);
+            if (end == cursor) return 2;
+            output.trace.push_back(static_cast<size_t>(offset));
+        }
+    }
     irect_corpus(output);
     rect_corpus(output);
     point_corpus(output);
