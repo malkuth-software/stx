@@ -556,11 +556,12 @@ struct SK_API SkPoint {
 
         @param a  left side of dot product
         @param b  right side of dot product
-        @return   product of input magnitudes and cosine of the angle between them
+        @return   product of input magnitudes and cosine of the angle between them;
+                  SK_FloatNaN whenever the result is not a number
     */
     static float DotProduct(const SkVector& a, const SkVector& b) {
         const float dot = a.fX * b.fX + a.fY * b.fY;
-        return dot;
+        return CanonicalNaN(dot);
     }
 
     /** Returns the cross product of vector a and vector b.
@@ -571,11 +572,12 @@ struct SK_API SkPoint {
 
         @param a  left side of cross product
         @param b  right side of cross product
-        @return   area spanned by vectors signed by angle direction
+        @return   area spanned by vectors signed by angle direction; SK_FloatNaN
+                  whenever the result is not a number
     */
     static float CrossProduct(const SkVector& a, const SkVector& b) {
         const float cross = a.fX * b.fY - a.fY * b.fX;
-        return cross;
+        return CanonicalNaN(cross);
     }
 
     /** Returns the cross product of vector and vec.
@@ -600,6 +602,17 @@ struct SK_API SkPoint {
     float dot(const SkVector& vec) const {
         const float product = DotProduct(*this, vec);
         return product;
+    }
+
+private:
+    // Which NaN an operation on two NaNs returns is the compiler's choice: x86 returns its
+    // first operand's, and a commutative add or multiply may be emitted either way round, so
+    // +qNaN (an input) against x86's default NaN (from inf * 0) depends on register
+    // allocation and differed between the scalar and SIMD profiles on Windows x64. Results
+    // that can combine two NaNs return the one quiet NaN, so every build writes the same bits.
+    static float CanonicalNaN(float value) {
+        const float result = (value != value) ? SK_FloatNaN : value;
+        return result;
     }
 
 };
