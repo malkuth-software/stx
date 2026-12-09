@@ -85,6 +85,8 @@
 # stx_svg (2026-12-05): stxlib::path_data, the one SVG path data reader (b63b6bd).
 # 3dffef6 is e654467 with the batch queue (claude/batch-queue round 3, 5426cd5) and
 # b63b6bd.
+# stx_json (2026-12-05): stxlib::json, the one JSON reader core, which stx_json
+# wraps and stx_mcp and the web interface read through (db21cfa, on 3dffef6: one pass).
 
 # e5c7c56 is 3dffef6 with batch_queue's GenMC runs under --disable-estimation (cf97f40,
 # recorded: 16 runs as expected) and the windows-arm64 frame records (1986cd0).
@@ -107,6 +109,11 @@
 # 5f538a1 is STXlib main after stxlib#27 (the CRT headers follow MSVC's include graph)
 # and stxlib#29 (the MAKELANGID family and COM_DECLSPEC_NOTHROW, on cd6f71a: synchronous
 # frames pass over structured exceptions).
+# 5dfda25 is STXlib main after the merge of every outstanding local item
+# (2026-12-08): 5f538a1 with the settings store (7c45c54), stxlib::json (db21cfa),
+# the vecscan fixes (983904a, af34da9), path_data's first-move offset (a619cee),
+# the pool's counted wake (f03b15e), the pinned LLVM 23.1.7 (185c708) and the
+# Emscripten notes (de717ec).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "5f538a17a5519f588ef6762abe171a670ccd9ea5"
+commit = "5dfda2518b91ffcf7d77f193b6c0110e85f101b7"

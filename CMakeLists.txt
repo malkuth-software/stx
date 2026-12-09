@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.24)
 # The stx libraries in one build: stx_zlib, stx_png, stx_raster3d, stx_map,
-# stx_rtf2md, stx_vorbis and stx_skia. Each directory is also a complete CMake package on its own
+# stx_rtf2md, stx_svg, stx_json, stx_vorbis and stx_skia. Each directory is also a complete CMake package on its own
 # (configure it alone, or consume its installed config with find_package);
 # this root only adds them together so one configure builds, tests and
 # installs all of them into one prefix.
@@ -25,6 +25,7 @@ set(STX_RASTER3D_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build the renderer's deter
 set(STX_MAP_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build the map decoder's tests")
 set(STX_FONTPACK_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build the font pack tests")
 set(STX_RTF2MD_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build standalone rich-text tests")
+set(STX_JSON_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build the JSON reader and writer tests")
 set(STX_VORBIS_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build standalone codec tests")
 set(STX_SKIA_TESTS ${STX_BUILD_TESTS} CACHE BOOL "Build the stx_skia contract and corpus tests")
 # Under this root stx_skia is not top level, so its install is asked for here.
@@ -62,6 +63,11 @@ add_subdirectory(stx_rtf2md)
 # stx_svg reads its XML and path data with STXlib (stxlib::algorithms).
 if(STX_WITH_STXLIB)
     add_subdirectory(stx_svg)
+endif()
+# stx_json, JSON in standard types, wraps STXlib's JSON reader core
+# (stxlib::algorithms).
+if(STX_WITH_STXLIB)
+    add_subdirectory(stx_json)
 endif()
 # stx_vorbis's inverse MDCT runs on STXlib's shifted FFT (stxlib::algorithms).
 if(STX_WITH_VORBIS AND STX_WITH_STXLIB)
