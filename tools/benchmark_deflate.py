@@ -76,8 +76,8 @@ def main():
         if digest(oracle / name) != expected:
             raise RuntimeError('oracle digest mismatch: ' + name)
     compiler = subprocess.check_output(['clang++', '--version'], text=True)
-    if 'clang version 22.1.8' not in compiler:
-        raise RuntimeError('LLVM 22.1.8 required')
+    if 'clang version 23.1.7' not in compiler:
+        raise RuntimeError('LLVM 23.1.7 required')
     flags = ['-O3', '-DNDEBUG']
     cxx_flags = ['-std=c++20']
     link_flags = []

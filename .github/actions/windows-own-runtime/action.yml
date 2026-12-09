@@ -10,7 +10,7 @@ description: >-
   CMAKE_TOOLCHAIN_FILE (which CMake reads for every new build tree) at
   STXlib's cmake/windows-msvc-own.cmake for the job's later steps. Use it
   after template_harness's windows-tools action, which puts the pinned LLVM
-  22.1.8, CMake and Ninja on PATH.
+  23.1.7, CMake and Ninja on PATH.
 inputs:
   arch:
     description: The Windows target, x64 or arm64.

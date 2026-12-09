@@ -30,8 +30,8 @@ def main() -> None:
     png_pin = verify(png, ROOT / 'stx_png/tests/libpng_oracle_sha256.json')
     zlib_pin = verify(zlib, ROOT / 'stx_zlib/tests/oracle_sha256.json')
     version = subprocess.check_output(['clang++', '--version'], text=True)
-    if 'clang version 22.1.8' not in version:
-        raise RuntimeError('LLVM 22.1.8 required')
+    if 'clang version 23.1.7' not in version:
+        raise RuntimeError('LLVM 23.1.7 required')
     record = {'libpng_revision': png_pin['revision'], 'zlib_revision': zlib_pin['revision'],
               'machine': platform.platform(), 'compiler': version, 'commands': [],
               'baseline_sha256': hashlib.sha256(baseline.read_bytes()).hexdigest(),

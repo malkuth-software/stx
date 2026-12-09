@@ -8,7 +8,7 @@ name: stx windows-arm64
 # On GitHub's windows-11-arm runner (the test gate, D7), built natively for
 # aarch64-pc-windows-msvc on STXlib's own runtime (owner ruling, 2026-12-07:
 # no Visual C++ tools, no Windows SDK, no MinGW or MSYS2), with the pinned
-# LLVM 22.1.8 windows-msvc arm64 archive, CMake and Ninja of template_harness's
+# LLVM 23.1.7 windows-msvc arm64 archive, CMake and Ninja of template_harness's
 # windows-tools action (a native cmake, so CMAKE_SYSTEM_PROCESSOR is ARM64);
 # every step runs on the runner's Git Bash:
 # - the packages, as stx-packages.yml builds them: stx_zlib, stx_png and
@@ -55,7 +55,7 @@ jobs:
       - name: Compiler
         run: |
           clang++ --version | head -2
-          clang++ --version | head -1 | grep -q ' 22\.1\.8' || { echo "::error::not the pinned LLVM 22.1.8: $(clang++ --version | head -1)"; exit 1; }
+          clang++ --version | head -1 | grep -q ' 23\.1\.7' || { echo "::error::not the pinned LLVM 23.1.7: $(clang++ --version | head -1)"; exit 1; }
           clang++ -dumpmachine | grep -q '^aarch64-' || { echo "::error::not an aarch64 compiler: $(clang++ -dumpmachine)"; exit 1; }
       - name: Build STXlib's own Windows runtime
         uses: ./.github/actions/windows-own-runtime

@@ -22,7 +22,7 @@ the rule can be applied mechanically, a fixer. Three kinds:
 - tidy: clang-tidy checks, and compiler warnings reported through
   clang-tidy (clang-diagnostic-*), over the build's compile_commands.json;
   a tidy pass with fix = true applies the checks' own fix-its;
-- tool: the rules of tools/stxc_passes/rewrite (stxc_rewrite, a Clang 22
+- tool: the rules of tools/stxc_passes/rewrite (stxc_rewrite, a Clang 23
   LibTooling program: `build-tool` builds it): the comma operator, public
   data in a class, and the basic integer types; its fixes are the class to
   struct rewrite and the integer rewrite.
@@ -1869,10 +1869,10 @@ def command_build_tool(config: Config, arguments: argparse.Namespace) -> int:
     build: Path = config.root / config.tool_build
     llvm_dir: str = arguments.llvm_dir or os.environ.get('STXC_LLVM_DIR', '')
     if not llvm_dir:
-        candidates: list[str] = ['/opt/homebrew/opt/llvm@22/lib/cmake/llvm', '/usr/lib/llvm-22/lib/cmake/llvm']
+        candidates: list[str] = ['/opt/homebrew/opt/llvm@23/lib/cmake/llvm', '/usr/lib/llvm-23/lib/cmake/llvm']
         llvm_dir = next((candidate for candidate in candidates if Path(candidate).is_dir()), '')
     if not llvm_dir:
-        raise PassError('no LLVM 22 CMake package: pass --llvm-dir DIR/lib/cmake/llvm')
+        raise PassError('no LLVM 23 CMake package: pass --llvm-dir DIR/lib/cmake/llvm')
     clang_dir: str = str(Path(llvm_dir).parent / 'clang')
     configure: list[str] = ['cmake', '-S', str(HERE / 'rewrite'), '-B', str(build), '-G', 'Ninja',
                             '-DCMAKE_BUILD_TYPE=Release', f'-DLLVM_DIR={llvm_dir}', f'-DClang_DIR={clang_dir}']

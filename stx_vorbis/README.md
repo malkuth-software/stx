@@ -41,7 +41,7 @@ through `stx_vorbis::stx_vorbis`; install STXlib into the same prefix or name it
 prefix in `CMAKE_PREFIX_PATH`. There is no requirement to compile the
 consumer with `-mavx2`. See [production wiring and PlaySuite adoption](docs/PRODUCTION.md).
 No compiler caches, GUI.Forms pins, backend pins, or audio/threading targets are
-changed by this directory. The standalone workflow tests LLVM 22 on the provider's
+changed by this directory. The standalone workflow tests LLVM 23 on the provider's
 four runner images. macOS defaults to deployment target 14.0; Windows code names
 Windows 10 explicitly. Test-only Homebrew reference libraries can require a newer
 macOS version; they are never linked into the decoder.

@@ -40,8 +40,8 @@ def main():
     versions = {}
     for compiler in ('clang', 'clang++'):
         versions[compiler] = subprocess.check_output([compiler, '--version'], stderr=subprocess.PIPE, text=True)
-        if 'clang version 22.1.8' not in versions[compiler]:
-            raise RuntimeError('LLVM 22.1.8 required')
+        if 'clang version 23.1.7' not in versions[compiler]:
+            raise RuntimeError('LLVM 23.1.7 required')
     environment = dict(os.environ)
     environment['ASAN_OPTIONS'] = 'detect_leaks=1:halt_on_error=1'
     environment['UBSAN_OPTIONS'] = 'halt_on_error=1:print_stacktrace=1'

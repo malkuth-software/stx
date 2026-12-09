@@ -51,7 +51,7 @@ STXlib checkout instead.
 
 ## Toolchain and checkers
 
-The toolchains (LLVM 22.1.8; on Windows the pinned windows-msvc archive of
+The toolchains (LLVM 23.1.7; on Windows the pinned windows-msvc archive of
 template_harness's `windows-tools` action) and the house-style and lifetime
 checkers come from template_harness at the commit `harness.lock` pins. Windows
 builds target windows-msvc on STXlib's own runtime, not MinGW and not the

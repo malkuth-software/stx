@@ -9,8 +9,8 @@ the parsing of clang-tidy's and stxc_rewrite's findings, the fix files'
 paths, the include steps of the integer rewrite, the class residue, and
 that the repository's own configuration loads and its text passes are
 clean. FixtureTests run the fixers on a small tree holding each shape the
-first sweep broke (rollup 2) and compile the result; they need LLVM 22
-(STXC_LLVM_BIN, or Homebrew's or Debian's llvm-22) and, for the integer
+first sweep broke (rollup 2) and compile the result; they need LLVM 23
+(STXC_LLVM_BIN, or Homebrew's or Debian's llvm-23) and, for the integer
 rewrite, a built stxc_rewrite (STXC_REWRITE, or `build-tool`'s), and are
 skipped without them or under STXC_FIXTURES=0.
 """
@@ -743,12 +743,12 @@ class RepositoryTests(unittest.TestCase):
 
 
 def llvm_bin() -> Path | None:
-    """The directory of LLVM 22's clang++, clang-tidy and clang-apply-replacements, or None
+    """The directory of LLVM 23's clang++, clang-tidy and clang-apply-replacements, or None
     (always None under STXC_FIXTURES=0, on a machine that must not run a compiler)."""
     if os.environ.get('STXC_FIXTURES', '') == '0':
         return None
-    candidates: list[str] = [os.environ.get('STXC_LLVM_BIN', ''), '/opt/homebrew/opt/llvm@22/bin',
-                             '/usr/lib/llvm-22/bin']
+    candidates: list[str] = [os.environ.get('STXC_LLVM_BIN', ''), '/opt/homebrew/opt/llvm@23/bin',
+                             '/usr/lib/llvm-23/bin']
     candidate: str
     for candidate in candidates:
         if candidate and all((Path(candidate) / name).is_file()
@@ -999,7 +999,7 @@ class ShardTests(unittest.TestCase):
                 self.assertEqual(passes.main(['check-shards', str(path)]), 2)
 
 
-@unittest.skipUnless(llvm_bin() is not None, 'needs LLVM 22 (STXC_LLVM_BIN)')
+@unittest.skipUnless(llvm_bin() is not None, 'needs LLVM 23 (STXC_LLVM_BIN)')
 class FixtureTests(unittest.TestCase):
     """The fixers on the shapes the first sweep broke: compiling and idempotent."""
 

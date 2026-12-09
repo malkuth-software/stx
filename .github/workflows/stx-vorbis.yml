@@ -95,24 +95,64 @@ jobs:
       - uses: ./.github/actions/harness-checkout
         with:
           product-path: .
+      # Our own LLVM package (template_harness harness/pinned_toolchain.py:
+      # llvm-23.1.7-gf1-macos-arm64 from malkuth-software/toolchain-cache, pinned
+      # by SHA-256), from actions/cache keyed on its SHA-256.
+      - name: Key the pinned toolchain cache
+        id: pinned-toolchain-key
+        if: runner.os == 'macOS'
+        run: python3 template_harness/harness/pinned_toolchain.py cache-key --host macos-arm64 --cache "$RUNNER_TEMP/pinned-toolchain" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: pinned-toolchain
+        if: steps.pinned-toolchain-key.outputs.key != ''
+        with:
+          path: ${{ steps.pinned-toolchain-key.outputs.path }}
+          key: ${{ steps.pinned-toolchain-key.outputs.key }}
       - name: Install macOS tools
         if: runner.os == 'macOS'
         run: |
-          brew install llvm@22 cmake ninja pkg-config libvorbis
-          echo "$(brew --prefix llvm@22)/bin" >> "$GITHUB_PATH"
+          brew install cmake ninja pkg-config libvorbis zstd
+          prefix=$(python3 template_harness/harness/pinned_toolchain.py path --host macos-arm64 --cache "$RUNNER_TEMP/pinned-toolchain")
+          echo "$prefix/bin" >> "$GITHUB_PATH"
+          # Upstream clang finds no SDK by itself (Homebrew's had a config file for it);
+          # CMake builds that name one (llvm.cmake: the newest 15.x) override this.
+          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
           # STXlib's macOS minimum (docs/building.md): build for it, not
           # for the runner's newer macOS.
           echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
+      - uses: actions/cache/save@v4
+        if: steps.pinned-toolchain-key.outputs.key != '' && steps.pinned-toolchain.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: ${{ steps.pinned-toolchain-key.outputs.path }}
+          key: ${{ steps.pinned-toolchain-key.outputs.key }}
+      # The pinned LLVM (template_harness harness/linux_llvm.py): our llvm-23.1.7-gf1
+      # package for this host once published (pinned_toolchain.py), until then LLVM's own
+      # sha256-pinned release archive, trimmed; from actions/cache keyed on its sha256.
+      - name: Key the pinned LLVM cache
+        id: linux-llvm-key
+        if: runner.os == 'Linux'
+        run: |
+          echo "HARNESS_TOOLCHAIN_CACHE=$RUNNER_TEMP/linux-llvm" >> "$GITHUB_ENV"
+          python3 template_harness/harness/linux_llvm.py cache-key --cache "$RUNNER_TEMP/linux-llvm" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: linux-llvm
+        if: steps.linux-llvm-key.outputs.key != ''
+        with:
+          path: ${{ steps.linux-llvm-key.outputs.path }}
+          key: ${{ steps.linux-llvm-key.outputs.key }}
       - name: Install Linux tools
         if: runner.os == 'Linux'
         run: |
-          curl -fsSL https://apt.llvm.org/llvm-snapshot.gpg.key -o "$RUNNER_TEMP/llvm-key.asc"
-          sudo install -m 0644 "$RUNNER_TEMP/llvm-key.asc" /usr/share/keyrings/apt-llvm.asc
-          echo 'deb [signed-by=/usr/share/keyrings/apt-llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main' | sudo tee /etc/apt/sources.list.d/llvm-22.list
           sudo apt-get update
-          sudo apt-get install -y clang-22 libclang-rt-22-dev cmake ninja-build pkg-config libvorbis-dev libogg-dev
-          echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
-      # The pinned LLVM 22.1.8 windows-msvc archive, CMake, Ninja and ccache of
+          sudo apt-get install -y cmake ninja-build pkg-config libvorbis-dev libogg-dev
+          python3 template_harness/harness/linux_llvm.py install
+          echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
+      - uses: actions/cache/save@v4
+        if: steps.linux-llvm-key.outputs.key != '' && steps.linux-llvm.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: ${{ steps.linux-llvm-key.outputs.path }}
+          key: ${{ steps.linux-llvm-key.outputs.key }}
+      # The pinned LLVM 23.1.7 windows-msvc archive, CMake, Ninja and ccache of
       # template_harness's windows_toolchain.json (its windows-tools action),
       # then STXlib's own runtime at stxlib.lock's commit: the Windows build
       # targets windows-msvc with STXlib's CRT and Windows API headers and a
