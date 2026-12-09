@@ -55,10 +55,8 @@ private:
 
 bool policy() {
     sk_sp<SkDiscardableMemoryPool> pool = SkDiscardableMemoryPool::Make(24);
-#ifndef STX_SKIA_REFERENCE
     Block zero(*pool, 0);
     if (zero.exists() || (*pool).getRAMUsed() != 0) return false;
-#endif
     {
         Block first(*pool, 8);
         Block second(*pool, 8);
@@ -146,14 +144,12 @@ void observe(Observer& observer) {
         const size_t budget = index % 2 == 0 ? 0 : 512;
         pool.setRAMBudget(budget);
         if (index % 7 == 0) pool.dumpPool();
-#ifndef STX_SKIA_REFERENCE
         // Original getters do not synchronize. Exercise concurrent snapshots only
         // in the candidate, without using the original data race as a test oracle.
         const size_t used = pool.getRAMUsed();
         if (used > 4 * 56 || pool.getRAMBudget() != budget) return;
 #if SK_LAZY_CACHE_STATS
         if (pool.getCacheHits() < 0 || pool.getCacheMisses() < 0) return;
-#endif
 #endif
     }
     observer.passed = true;

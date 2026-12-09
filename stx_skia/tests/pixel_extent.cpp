@@ -127,12 +127,10 @@ bool image_extents() {
     if (one.computeMinByteSize() != static_cast<size_t>(std::numeric_limits<int>::max())) return false;
     const SkImageInfo two_rows = one.makeWH(one.width(), 2);
     if (!SkImageInfo::ByteSizeOverflowed(two_rows.computeMinByteSize())) return false;
-#ifndef STX_SKIA_REFERENCE
     SkAlphaType unchanged = kUnpremul_SkAlphaType;
     if (SkColorTypeValidateAlphaType(static_cast<SkColorType>(kLastEnum_SkColorType + 1),
                                      kPremul_SkAlphaType, &unchanged)) return false;
     if (unchanged != kUnpremul_SkAlphaType) return false;
-#endif
     return true;
 }
 
@@ -190,7 +188,6 @@ bool owned_storage() {
     const bool detached_ok = detached != nullptr && storage.addr() == nullptr && storage.isEmpty();
     sk_free(detached);
     if (!detached_ok) return false;
-#ifndef STX_SKIA_REFERENCE
     if (!storage.tryAlloc(info) || !moved.tryAlloc(info)) return false;
     pixels = storage.addr();
     moved = std::move(storage);
@@ -214,11 +211,9 @@ bool owned_storage() {
     if (moved.addr() != borrowed.data() || storage.addr() != nullptr || !storage.isEmpty()) return false;
     if (moved.detachPixelsAsData() || moved.addr() != borrowed.data()) return false;
     moved.reset();
-#endif
     return true;
 }
 
-#ifndef STX_SKIA_REFERENCE
 // One checked byte-size case: the extent, or no value where the sentinel API gives SIZE_MAX.
 struct CheckedExtentCase {
     int width;
@@ -272,14 +267,11 @@ bool checked_extents() {
     if (!detached || (*detached).size() != 140) return false;
     return true;
 }
-#endif
 }
 
 int main() {
     if (!arithmetic() || !image_extents() || !clipped_records() || !owned_storage()) return 1;
-#ifndef STX_SKIA_REFERENCE
     if (!checked_extents()) return 2;
-#endif
     std::puts("checked extents, clipped transfers and owned pixmap storage: PASS");
     return 0;
 }

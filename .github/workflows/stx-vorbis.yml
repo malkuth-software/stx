@@ -78,7 +78,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             shell: bash
           - runner: windows-2022
-            shell: 'msys2 {0}'
+            shell: bash
     runs-on: ${{ matrix.runner }}
     env:
       # macOS builds use the macOS 15 SDK (owner ruling, 2026-12-04); the image's
@@ -112,32 +112,35 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang-22 libclang-rt-22-dev cmake ninja-build pkg-config libvorbis-dev libogg-dev
           echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
-      # The pinned LLVM 22.1.8 CLANG64 toolchain of the harness's windows_toolchain.json
-      # (clang, lld, cmake, ninja, python), never the current MSYS2 packages:
-      # without a published archive the job stops with ToolchainUnavailable.
-      # That toolchain has no libvorbis or pkgconf, so Windows builds without
-      # the libvorbis oracle (STX_VORBIS_REFERENCE) and skips the two oracle
-      # comparisons; macOS and both Linux runners still run them.
+      # The pinned LLVM 22.1.8 windows-msvc archive, CMake, Ninja and ccache of
+      # template_harness's windows_toolchain.json (its windows-tools action),
+      # then STXlib's own runtime at stxlib.lock's commit: the Windows build
+      # targets windows-msvc with STXlib's CRT and Windows API headers and a
+      # static libc++, with no Visual C++ tools, no Windows SDK and no MinGW
+      # (owner ruling, 2026-12-07). CMAKE_TOOLCHAIN_FILE then names STXlib's
+      # cmake/windows-msvc-own.cmake for every build tree below. Windows has no
+      # libvorbis or pkgconf here, so it builds without the libvorbis oracle
+      # (STX_VORBIS_REFERENCE) and skips the two oracle comparisons; macOS and
+      # both Linux runners still run them.
       - uses: actions/setup-python@v5
-        id: toolchain-python
         if: runner.os == 'Windows'
         with:
-          python-version: '3.14'
-          update-environment: false
-      - name: Restore the pinned Windows toolchain
+          python-version: '3.12'
+      - name: Restore the pinned Windows tools
         if: runner.os == 'Windows'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TOOLCHAIN_PYTHON: ${{ steps.toolchain-python.outputs.python-path }}
-        run: '"$TOOLCHAIN_PYTHON" template_harness/harness/windows_toolchain.py restore'
+        uses: ./template_harness/.github/actions/windows-tools
+      - name: Build STXlib's own Windows runtime
+        if: runner.os == 'Windows'
+        uses: ./.github/actions/windows-own-runtime
+        with:
+          arch: x64
       # stx_vorbis's one dependency, STXlib's stxlib::algorithms (the shifted
       # FFT of its inverse MDCT), at stxlib.lock's commit, installed as the
       # stx root installs it (cmake/stxlib-package). The state library is
       # static: every program here is one module.
       - name: Build and install STXlib
         run: |
-          cmake -S cmake/stxlib-package -B .build/stxlib -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DSTXLIB_STATE_SHARED=OFF
+          cmake -S cmake/stxlib-package -B .build/stxlib -G Ninja -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" -DCMAKE_BUILD_TYPE=Release -DSTXLIB_STATE_SHARED=OFF
           cmake --build .build/stxlib --parallel 4
           cmake --install .build/stxlib --prefix "$GITHUB_WORKSPACE/.build/stxlib-sdk"
       - name: Compile and test the independent library
@@ -146,7 +149,7 @@ jobs:
           python template_harness/harness/check_house_style.py stx_vorbis
           reference=ON
           if [ "$RUNNER_OS" = Windows ]; then reference=OFF; fi
-          cmake -S stx_vorbis -B .build/stx-vorbis -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DSTX_VORBIS_REFERENCE=$reference -DSTX_VORBIS_BENCHMARKS=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
+          cmake -S stx_vorbis -B .build/stx-vorbis -G Ninja -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" -DCMAKE_BUILD_TYPE=Release -DSTX_VORBIS_REFERENCE=$reference -DSTX_VORBIS_BENCHMARKS=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
           cmake --build .build/stx-vorbis --parallel 4
           ctest --test-dir .build/stx-vorbis --output-on-failure
           if [ "$reference" = ON ]; then
@@ -165,7 +168,7 @@ jobs:
           mv .build/stx-sdk-original .build/stx-sdk-relocated
           test -f .build/stx-sdk-relocated/share/licenses/stx_vorbis/LICENSE
           test ! -e .build/stx-sdk-relocated/share/licenses/stx_vorbis/BFFT-LICENSE.txt
-          cmake -S stx_vorbis/tests/installed -B .build/stx-installed-test -G Ninja -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stx-sdk-relocated"
+          cmake -S stx_vorbis/tests/installed -B .build/stx-installed-test -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-clang++}" -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stx-sdk-relocated"
           cmake --build .build/stx-installed-test --parallel 4
           ctest --test-dir .build/stx-installed-test --output-on-failure
       - name: Sanitizers and independent fuzz stages
@@ -174,7 +177,7 @@ jobs:
         # sanitized run at checkpoint fold time is the gate.
         if: runner.os == 'Linux' && github.event_name == 'workflow_dispatch' && inputs.run_sanitizers
         run: |
-          cmake -S stx_vorbis -B .build/stx-sanitize -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTX_VORBIS_SANITIZERS=ON -DSTX_VORBIS_FUZZ=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
+          cmake -S stx_vorbis -B .build/stx-sanitize -G Ninja -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTX_VORBIS_SANITIZERS=ON -DSTX_VORBIS_FUZZ=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
           cmake --build .build/stx-sanitize --parallel 4
           ctest --test-dir .build/stx-sanitize --output-on-failure
           python stx_vorbis/tools/seed_fuzz.py .build/stx-seeds stx_vorbis/tests/corpus/*.ogg .build/stx-differential/*.ogg

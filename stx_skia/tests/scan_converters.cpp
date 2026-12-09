@@ -307,7 +307,6 @@ void scan_corpus(Output& output) {
     line_corpus(output, sequence, clips);
 }
 
-#ifndef STX_SKIA_REFERENCE
 bool corrected_behavior() {
     // A capped hairline over storage ending in repeated moves: the iterator trims one trailing
     // move, and the original then dereferenced an empty record for the last remaining one.
@@ -330,18 +329,15 @@ bool corrected_behavior() {
     SkScan::HairRoundPath(raw, clip, &blitter);
     return blitter.calls() == 0;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 2) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!corrected_behavior()) {
         std::printf("scan converters: corrected behavior FAIL\n");
         return 1;
     }
-#endif
     Output output{};
     scan_corpus(output);
     if (argc == 2 && !corpus::write_file(argv[1], output)) return 2;

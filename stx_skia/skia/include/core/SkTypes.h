@@ -69,12 +69,19 @@
          SK_ ## C3 ## 32_SHIFT == 24)
 #endif
 
+// The MSVC debug heap's header belongs to Microsoft's C runtime. On STXlib's
+// own runtime (its C library headers define STXLIB_CRT_COMMON_H, reached here
+// through <cstdlib>) there is no crtdbg.h and nothing here uses it, so a Debug
+// build against the installed package leaves it out.
 #if defined SK_DEBUG && defined SK_BUILD_FOR_WIN
-    #ifdef free
+    #include <cstdlib>
+    #if !defined(STXLIB_CRT_COMMON_H)
+        #ifdef free
+            #undef free
+        #endif
+        #include <crtdbg.h>
         #undef free
     #endif
-    #include <crtdbg.h>
-    #undef free
 #endif
 
 #ifndef SK_ALLOW_STATIC_GLOBAL_INITIALIZERS

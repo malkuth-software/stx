@@ -200,12 +200,7 @@ bool rg16_average() {
                         }
                     }
                     const uint32_t red = redSum / divisor;
-#ifdef STX_SKIA_REFERENCE
-                    // The pinned implementation narrows away the green channel.
-                    const uint32_t green = 0;
-#else
                     const uint32_t green = greenSum / divisor;
-#endif
                     const uint32_t expected = red | (green << 16);
                     if (output[static_cast<size_t>(y) * destinationStride + x] != expected) return false;
                 }
@@ -268,11 +263,6 @@ bool rgba10_average() {
                                     sum += ((input[index] >> shift) & mask) * wx * wy;
                                 }
                             }
-#ifdef STX_SKIA_REFERENCE
-                            // The pinned filter reserves only four bits for the
-                            // weighted alpha sum. Large triangle sums wrap there.
-                            if (channel == 3) sum &= 15U;
-#endif
                             expected |= (sum / divisor) << shift;
                         }
                         if (output[static_cast<size_t>(y) * outputWidth + x] != expected) return false;
@@ -335,9 +325,7 @@ bool builder() {
         }
         attached = levels.attachTo(image);
         if (!attached || !(*attached).hasMipmaps()) return false;
-#ifndef STX_SKIA_REFERENCE
         if (levels.attachTo(nullptr)) return false;
-#endif
     }
     image.reset();
     const SkImage_Base& base = *as_IB(attached);
@@ -483,7 +471,6 @@ bool invalid_inputs() {
     const SkPixmap metadata(info, nullptr, 0);
     sk_sp<SkMipmap> failed(SkMipmap::Build(metadata, allocate, false));
     if (failed || events.calls != 1) return false;
-#ifndef STX_SKIA_REFERENCE
     events.calls = 0;
     alignas(8) std::array<uint8_t, 64> storage{};
     const std::array<SkPixmap, 6> invalid{{
@@ -500,7 +487,6 @@ bool invalid_inputs() {
         if (result) return false;
     }
     if (events.calls != 0) return false;
-#endif
     if (SkMipmap::ComputeLevelCount(-1, 4) != 0) return false;
     if (!SkMipmap::ComputeLevelSize(4, 4, -1).isEmpty()) return false;
     if (!SkMipmap::ComputeLevelSize(4, 4, 2).isEmpty()) return false;

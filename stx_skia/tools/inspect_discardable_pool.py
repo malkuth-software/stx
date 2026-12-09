@@ -1,4 +1,4 @@
-"""Retain native pool assembly and compare actual implementation object layouts."""
+"""Retain native pool assembly and the implementation object layouts."""
 import json
 from pathlib import Path
 import re
@@ -8,7 +8,7 @@ import subprocess
 
 def main():
     layouts = {}
-    for profile in ("candidate", "baseline"):
+    for profile in ("candidate",):
         commands = json.loads(Path(f"build/{profile}/compile_commands.json").read_text())
         entry = next(row for row in commands if row["file"].endswith("/SkDiscardableMemoryPool.cpp"))
         args = shlex.split(entry["command"])

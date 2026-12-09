@@ -9,8 +9,7 @@
 // size of an image against the data length SkMallocPixelRef accepts.
 //
 // Each check returns false on the first case outside its bound and prints the worst error it
-// measured, so a later change can be compared against the recorded margin. The checks run on
-// both profiles.
+// measured, so a later change can be compared against the recorded margin.
 
 #include "include/core/SkBitmap.h"
 #include "include/core/SkCanvas.h"

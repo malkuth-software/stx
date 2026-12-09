@@ -1,13 +1,5 @@
 #include "src/core/SkResourceCache.h"
-#ifdef STX_SKIA_REFERENCE
-#include "src/core/SkMessageBus.h"
-#include "include/private/SkTArray.h"
-struct TestInvalidation { uint64_t sharedID; };
-static bool SkShouldPostMessageToBus(const TestInvalidation&, uint32_t) { return true; }
-DECLARE_SKMESSAGEBUS_MESSAGE(TestInvalidation, uint32_t, true)
-#else
 #include "src/core/SkResourceCacheInvalidation.h"
-#endif
 
 #include <array>
 #include <atomic>
@@ -19,27 +11,9 @@ DECLARE_SKMESSAGEBUS_MESSAGE(TestInvalidation, uint32_t, true)
 #include <vector>
 
 namespace {
-#ifdef STX_SKIA_REFERENCE
-using ReferenceBus = SkMessageBus<TestInvalidation, uint32_t>;
-class Inbox final {
-public:
-    void poll(std::vector<uint64_t>& output) {
-        skia_private::TArray<TestInvalidation> pending{};
-        inbox.poll(&pending);
-        output.clear();
-        for (const TestInvalidation& message : pending) output.push_back(message.sharedID);
-    }
-    static void Post(uint64_t sharedID) {
-        if (sharedID != 0) ReferenceBus::Post(TestInvalidation{sharedID});
-    }
-private:
-    ReferenceBus::Inbox inbox{SK_InvalidUniqueID};
-};
-#else
 using Inbox = SkResourceCacheInvalidationInbox;
 static_assert(!std::is_copy_constructible_v<Inbox>);
 static_assert(!std::is_move_constructible_v<Inbox>);
-#endif
 
 bool delivery() {
     Inbox first{};
@@ -71,7 +45,6 @@ bool delivery() {
 }
 
 bool buffer_reuse() {
-#ifndef STX_SKIA_REFERENCE
     Inbox inbox{};
     std::vector<uint64_t> output{};
     std::array<const uint64_t*, 2> buffers{};
@@ -88,7 +61,6 @@ bool buffer_reuse() {
         output.clear();
     }
     if (buffers[0] == nullptr || buffers[1] == nullptr || buffers[0] == buffers[1]) return false;
-#endif
     return true;
 }
 

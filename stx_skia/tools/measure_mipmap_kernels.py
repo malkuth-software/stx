@@ -1,50 +1,37 @@
-"""Paired steady-state mip-level measurements and compiler assembly evidence."""
+"""Steady-state mip-level costs and compiler assembly evidence.
+
+Usage: measure_mipmap_kernels.py [--no-assembly | --assembly-only] [--record]
+
+Runs build/candidate/stx_skia_mipmap_tests --benchmark seven times and checks each case's
+median and output hash against stx_skia's own record (tools/recorded.py); writes
+build/mipmap-kernels-measurements.json. The assembly step cross-compiles an SSE2 preview
+against the macOS SDK, so it runs only on a Mac; --no-assembly times only.
+"""
 import json
 from pathlib import Path
-import platform
 import shlex
-import statistics
 import sys
 import subprocess
 
+import recorded
 
-def run(profile):
+
+def run():
     result = subprocess.check_output(
-        [f"build/{profile}/stx_skia_mipmap_tests", "--benchmark"], text=True)
+        ["build/candidate/stx_skia_mipmap_tests", "--benchmark"], text=True)
     rows = {}
     for line in result.splitlines():
         color, width, height, iterations, elapsed, digest = line.split(",")
-        rows[(int(color), int(width), int(height))] = {
-            "iterations": int(iterations), "seconds": float(elapsed), "hash": digest}
+        rows[f"format={color}:{width}x{height}"] = {
+            "iterations": int(iterations), "seconds": float(elapsed), "digest": digest}
     return rows
 
 
-def main():
-    measurements = {"baseline": [], "candidate": []}
-    for trial in range(7):
-        order = ("baseline", "candidate") if trial % 2 == 0 else ("candidate", "baseline")
-        for profile in order:
-            measurements[profile].append(run(profile))
-    rows = []
-    for key in measurements["baseline"][0]:
-        baseline = [trial[key]["seconds"] for trial in measurements["baseline"]]
-        candidate = [trial[key]["seconds"] for trial in measurements["candidate"]]
-        hashes = {trial[key]["hash"] for trials in measurements.values() for trial in trials}
-        assert len(hashes) == 1, (key, hashes)
-        ratio = statistics.median(candidate) / statistics.median(baseline)
-        rows.append({"format": key[0], "width": key[1], "height": key[2],
-                     "iterations": measurements["baseline"][0][key]["iterations"],
-                     "baseline_seconds": baseline, "candidate_seconds": candidate,
-                     "candidate_over_reference_median": ratio, "hash": next(iter(hashes))})
-        print(key, "candidate/reference", round(ratio, 3),
-              "baseline range", round(min(baseline), 6), round(max(baseline), 6),
-              "candidate range", round(min(candidate), 6), round(max(candidate), 6))
-    record = {"platform": platform.platform(), "compiler": subprocess.check_output(
-        ["clang++", "--version"], text=True).splitlines()[0], "measurements": rows,
-        "scope": "Seven alternating paired runs; reused padded buffers, one mip level per call, "
-                 "one warm-up per case. Allocations and factory creation excluded. "
-                 "RGBA8 and RGBA F16 only; not complete pyramid or application latency."}
-    Path("build/mipmap-kernels-measurements.json").write_text(json.dumps(record, indent=2) + "\n")
+def measure():
+    return recorded.measure("measure_mipmap_kernels", run, "mipmap-kernels-measurements.json",
+        "Reused padded buffers, one mip level per call, one warm-up per case. Allocations and "
+        "factory creation excluded. RGBA8 and RGBA F16 only; not complete pyramid or "
+        "application latency.", warmup=False)
 
 
 def emit_assembly():
@@ -66,12 +53,11 @@ def emit_assembly():
 
 
 if __name__ == "__main__":
-    # --no-assembly times only; the assembly step cross-compiles an SSE2 preview against the
-    # macOS SDK, so it runs only on a Mac.
-    if sys.argv[1:] == ["--assembly-only"]:
+    _, arguments = recorded.split_record_flag(sys.argv[1:])
+    if arguments == ["--assembly-only"]:
         emit_assembly()
-    elif sys.argv[1:] == ["--no-assembly"]:
-        main()
-    else:
-        main()
+        sys.exit(0)
+    status = measure()
+    if arguments != ["--no-assembly"]:
         emit_assembly()
+    sys.exit(status)

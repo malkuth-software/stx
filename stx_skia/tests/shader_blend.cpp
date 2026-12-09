@@ -20,17 +20,11 @@ template <typename T>
 concept HasShaderCapabilities = requires { &T::capabilities; };
 template <typename T>
 concept HasRuntimeLerp = requires { T::Lerp(0.5f, nullptr, nullptr); };
-#ifdef STX_SKIA_REFERENCE
-static_assert(HasProgrammableMesh<SkCanvas>);
-static_assert(HasShaderCapabilities<SkSurface>);
-static_assert(HasRuntimeLerp<SkColorFilters>);
-#else
 static_assert(!HasProgrammableMesh<SkCanvas>);
 static_assert(!HasShaderCapabilities<SkSurface>);
 static_assert(!HasRuntimeLerp<SkColorFilters>);
 #if __has_include("include/effects/SkRuntimeEffect.h")
 #error Runtime shader compiler headers must not be exposed by the candidate.
-#endif
 #endif
 
 namespace {
@@ -124,10 +118,8 @@ bool opacity() {
 
 int main(int argc, char** argv) {
     if (!opacity()) return 1;
-#ifndef STX_SKIA_REFERENCE
     sk_sp<SkShader> invalid = SkShaders::Blend(static_cast<SkBlendMode>(-1), SkShaders::Color(SK_ColorRED), SkShaders::Color(SK_ColorBLUE));
     if (invalid) return 1;
-#endif
     std::unique_ptr<std::FILE, CloseFile> output;
     if (argc > 1) {
         output.reset(std::fopen(argv[1], "wb"));

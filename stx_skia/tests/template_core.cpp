@@ -335,7 +335,6 @@ void span_cases(Output& output) {
     ++output.cases;
 }
 
-#ifndef STX_SKIA_REFERENCE
 struct Base {
     int32_t value = 0;
 };
@@ -385,19 +384,16 @@ int stop_mode(const char* mode) {
     }
     return 0;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 2) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (argc == 2 && std::strncmp(argv[1], "--", 2) == 0) return stop_mode(argv[1]);
     if (!corrected_helpers()) {
         std::puts("template core: a corrected helper misbehaved");
         return 1;
     }
-#endif
     Output output{};
     zip_cases(output);
     lazy_cases(output);

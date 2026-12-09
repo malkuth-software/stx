@@ -60,7 +60,6 @@ bool allocations(size_t& cases) {
         previousBytes = bytes;
         ++cases;
     }
-#ifndef STX_SKIA_REFERENCE
     const size_t maximum = std::numeric_limits<size_t>::max();
     const std::array<size_t, 3> overflowingCounts{maximum, maximum / 3 + 1, maximum};
     const std::array<size_t, 3> elementSizes{2, 3, maximum};
@@ -68,7 +67,6 @@ bool allocations(size_t& cases) {
         UniqueVoidPtr rejected(sk_malloc_canfail(overflowingCounts[index], elementSizes[index]));
         if (rejected.get() != nullptr) return false;
     }
-#endif
     sk_free(nullptr);
     return true;
 }

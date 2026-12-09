@@ -1,6 +1,7 @@
 # Corpus programs and the files each writes, one program per line: the program, then its
-# output names. tools/build_native.sh runs them in each profile and tools/compare_profiles.py
-# compares the outputs between profiles.
+# output names. tools/build_native.sh runs them in each profile; tools/check_corpora.py checks
+# the outputs against stx_skia's own record for the host (recorded/<host>/corpora.json) and
+# tools/compare_isa.py checks the SIMD profiles against the scalar one.
 stx_skia_gradient_geometry_tests gradient-geometry.raw
 stx_skia_geometry_primitive_tests geometry-primitives.raw
 stx_skia_matrix_transform_tests matrix-transforms.raw

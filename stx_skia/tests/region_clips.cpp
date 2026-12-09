@@ -286,15 +286,6 @@ void record_raster_clip(Output& output, const SkRasterClip& clip) {
 
 // Records each visited span; a named listener for SkRegionPriv::VisitSpans. The reference
 // build's visitor parameter is a std::function; the candidate's is SkRegionSpanVisitor.
-#ifdef STX_SKIA_REFERENCE
-struct SpanRecorder {
-    Output* fOutput;
-
-    void operator()(const SkIRect& span) const {
-        record_rect(*fOutput, span);
-    }
-};
-#else
 struct SpanRecorder final : SkRegionSpanVisitor {
     explicit SpanRecorder(Output* output) : fOutput(output) {}
 
@@ -304,7 +295,6 @@ struct SpanRecorder final : SkRegionSpanVisitor {
 
     Output* fOutput;
 };
-#endif
 
 void region_queries(Output& output, Sequence& sequence, const SkRegion& a, const SkRegion& b) {
     for (int op = 0; op < SkRegion::kOpCnt; ++op) {
@@ -376,13 +366,8 @@ void region_traversal(Output& output, Sequence& sequence, const SkRegion& region
         append(output, static_cast<int32_t>(-1));
     }
 
-#ifdef STX_SKIA_REFERENCE
-    const SpanRecorder recorder{&output};
-    SkRegionPriv::VisitSpans(region, std::function<void(const SkIRect&)>(recorder));
-#else
     SpanRecorder recorder(&output);
     SkRegionPriv::VisitSpans(region, recorder);
-#endif
 
     record_path(output, region.getBoundaryPath());
 }
@@ -733,7 +718,6 @@ void region_clip_corpus(Output& output) {
     raster_clip_stack_corpus(output, sequence);
 }
 
-#ifndef STX_SKIA_REFERENCE
 // The antialiased clip's blitter has no coverage merge for 32-bit masks. A partly covered
 // mask of that format is now ignored; it used to call through a null function pointer.
 bool unsupported_mask_format_draws_nothing() {
@@ -760,13 +744,11 @@ bool assignment_replaces_representation() {
     clip = SkRasterClip(SkPath::Circle(16, 16, 12), SkIRect::MakeWH(32, 32), true);
     return clip.isAA() && !clip.isEmpty();
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 2) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!unsupported_mask_format_draws_nothing()) {
         std::fprintf(stderr, "unsupported mask format drew through the clip\n");
         return 1;
@@ -775,7 +757,6 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "raster clip assignment kept the wrong representation\n");
         return 1;
     }
-#endif
     Output output{};
     region_clip_corpus(output);
     if (argc == 2 && !corpus::write_file(argv[1], output)) return 2;

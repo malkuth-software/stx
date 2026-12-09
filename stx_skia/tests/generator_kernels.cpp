@@ -9,7 +9,6 @@
 // whole, exactly. Blur: a direct per-pixel box sum, exactly. Glyphs: GUI.Forms' in-order
 // combine, exactly. Every generator is also run on two threads at once, each
 // with its own scratch, and both must equal the single-thread result.
-// Candidate only: the reference profile has no generators.
 
 #include "stx_skia/generator_kernels.hpp"
 

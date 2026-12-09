@@ -30,19 +30,21 @@ From this directory, with the pinned LLVM toolchain on the path:
 
 ```sh
 sh tools/build_native.sh candidate
-STX_SKIA_REFERENCE_ROOT=/path/to/stx_skia-at-pin sh tools/build_native.sh baseline
+python3 tools/check_corpora.py build/candidate
 sh tools/build_native.sh candidate-sanitize
-python3 tools/compare_profiles.py build/baseline build/candidate
 ```
 
-`candidate` builds this tree. `baseline` is the reference profile: its library
-comes from a checkout of `malkuth-software/stx_skia` at the pin recorded in
-PROVENANCE.md, and its tests come from this tree. `candidate-sanitize` runs the
-suite under AddressSanitizer and UndefinedBehaviorSanitizer with diagnostics
-on the console; a memory error or undefined behaviour is a defect to fix.
-`compare_profiles.py` requires every corpus file to match between the profiles
-except those named in `tests/intentional_differences.txt`, which must differ.
-Generated output goes under `build/`.
+`candidate` builds and tests this tree and writes its corpora.
+`check_corpora.py` requires every corpus file to match stx_skia's own record
+for the host, `recorded/<host>/corpora.json`; stx_skia is checked against what
+it produced before, never against another library. A deliberate corpus change
+is recorded again with `--record` in the same commit, whose message names the
+files and the cause. The timing tools (`tools/measure_*.py`) check their
+workloads' output digests and report medians against `recorded/<host>/timings/`
+the same way (`tools/recorded.py`). `candidate-sanitize` runs the suite under
+AddressSanitizer and UndefinedBehaviorSanitizer with diagnostics on the console;
+a memory error or undefined behaviour is a defect to fix. Generated output goes
+under `build/`.
 
 The `stx_skia_*_stops_*` tests run a program in a mode that breaks a
 Release-checked precondition; `cmake/expect_stop.cmake` passes only when the

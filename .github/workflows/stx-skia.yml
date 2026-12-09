@@ -1,10 +1,9 @@
 name: stx_skia profiles
-# stx_skia/ builds and tests on its own in two profiles: the candidate (this
-# tree) and the reference (the library of malkuth-software/stx_skia at the
-# pin in PROVENANCE.md, with this tree's tests). Every corpus file must match
-# between them except the intentional differences that
-# stx_skia/tests/intentional_differences.txt lists, which must differ. The
-# candidate then installs and is consumed from a relocated prefix, and on
+# stx_skia/ builds and tests on its own, and every corpus file must match
+# stx_skia's own record for the runner's host
+# (stx_skia/recorded/<host>/corpora.json, tools/check_corpora.py); stx_skia
+# is checked against what it produced before, never against another library.
+# It then installs and is consumed from a relocated prefix, and on
 # Linux x86-64 its suite runs under ASan and UBSan when a dispatch requests
 # it (run_sanitizers). The shipped SIMD path (and,
 # on x86-64, the AVX2 path) is compared with a scalar build, and the recorded
@@ -30,9 +29,6 @@ permissions:
 concurrency:
   group: stx-skia-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
-env:
-  # The reference pin: stx_skia/PROVENANCE.md records it and what it is.
-  STX_SKIA_REFERENCE_COMMIT: c20afa3c619d736e1588a33d952a26aaa53caced
 jobs:
   # The push to main repeats nothing the merged pull request's run did (owner,
   # 2026-11-30: "it runs once on the actual merge and once on the pr. so it is
@@ -91,7 +87,7 @@ jobs:
           - runner: ubuntu-24.04-arm
             shell: bash
           - runner: windows-2022
-            shell: 'msys2 {0}'
+            shell: bash
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
     defaults:
@@ -100,22 +96,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       # template_harness at the commit harness.lock pins, at ./template_harness
-      # in this root checkout: the Windows toolchain restore.
+      # in this root checkout: the Windows tools action and the checkers.
       - uses: ./.github/actions/harness-checkout
         with:
           product-path: .
-      # The reference library: only the directories its build reads.
-      - uses: actions/checkout@v4
-        with:
-          repository: malkuth-software/stx_skia
-          ref: ${{ env.STX_SKIA_REFERENCE_COMMIT }}
-          path: .build/stx-skia-reference
-          sparse-checkout: |
-            baseline
-            include
-            skia
-            src
-          persist-credentials: false
       - name: Install Linux tools
         if: runner.os == 'Linux'
         run: |
@@ -125,85 +109,72 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y clang-22 libclang-rt-22-dev cmake ninja-build
           echo /usr/lib/llvm-22/bin >> "$GITHUB_PATH"
-      # The pinned LLVM 22.1.8 CLANG64 toolchain of the harness's windows_toolchain.json
-      # (clang, lld, cmake, ninja, python), never the current MSYS2 packages.
+      # The pinned LLVM 22.1.8 windows-msvc archive, CMake, Ninja and ccache of
+      # template_harness's windows_toolchain.json (its windows-tools action),
+      # then STXlib's own runtime at stxlib.lock's commit: the Windows build
+      # targets windows-msvc with STXlib's CRT and Windows API headers and a
+      # static libc++, with no Visual C++ tools, no Windows SDK and no MinGW
+      # (owner ruling, 2026-12-07). CMAKE_TOOLCHAIN_FILE then names STXlib's
+      # cmake/windows-msvc-own.cmake for every build tree below.
       - uses: actions/setup-python@v5
-        id: toolchain-python
         if: runner.os == 'Windows'
         with:
-          python-version: '3.14'
-          update-environment: false
-      - name: Restore the pinned Windows toolchain
+          python-version: '3.12'
+      - name: Restore the pinned Windows tools
         if: runner.os == 'Windows'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TOOLCHAIN_PYTHON: ${{ steps.toolchain-python.outputs.python-path }}
-        run: '"$TOOLCHAIN_PYTHON" template_harness/harness/windows_toolchain.py restore'
-      # MSYS2's clang.exe and clang++.exe are hard links of one file, and
-      # Windows names a process by the link that first loaded the file: once
-      # clang++ has run, clang.exe compiles C as C++ ("The CMAKE_C_COMPILER is
-      # set to a C++ compiler", stx#16). Each program becomes a file of its
-      # own, and the driver pairs are checked after (template_harness#31: a
-      # toolchain extracted by an older harness kept the links). template_harness
-      # 5bfc229 does this on every extraction and reuse (ready_extraction);
-      # drop this step when harness.lock reaches it.
-      - name: Separate the toolchain's hard-linked programs
+        uses: ./template_harness/.github/actions/windows-tools
+      - name: Build STXlib's own Windows runtime
         if: runner.os == 'Windows'
-        run: |
-          set -eu
-          bin="$(dirname "$(command -v clang)")"
-          rm -f "$bin"/*.separate
-          for program in "$bin"/*.exe; do
-              if [ "$(stat -c %h "$program")" -gt 1 ]; then
-                  cp -p "$program" "$program.separate"
-                  mv -f "$program.separate" "$program"
-              fi
-          done
-          for pair in clang:clang++ clang:clang-cpp clang:clang-cl ld.lld:lld-link llvm-ar:llvm-ranlib; do
-              first="$bin/${pair%%:*}.exe"
-              second="$bin/${pair##*:}.exe"
-              if [ -f "$first" ] && [ -f "$second" ] && \
-                 { [ "$first" -ef "$second" ] || [ "$(stat -c %h "$first")" -gt 1 ]; }; then
-                  echo "::error::$first and $second still share one file; Windows would run one under the other's name" >&2
-                  exit 1
-              fi
-          done
+        uses: ./.github/actions/windows-own-runtime
+        with:
+          arch: x64
       - name: Check the house-style allowance and the lifetime rules
         run: |
           set -eu
           python -B -m unittest discover -s tools -p test_check_stx_skia_style.py
           python -B tools/check_stx_skia_style.py
           python -B template_harness/harness/check_lifetime_rules.py stx_skia
-      - name: Build and test both profiles and compare their corpora
+      # A host with no record fails here; build/candidate/corpora-record.json,
+      # uploaded below, is then the record to commit once the corpora are right.
+      - name: Build and test, and check the corpora against the record
+        id: corpora
         working-directory: stx_skia
         run: |
           set -eu
           clang++ --version
-          reference="$(cd ../.build/stx-skia-reference && { pwd -W 2>/dev/null || pwd; })"
+          python -B tools/compare_isa.py --cpu
           sh tools/build_native.sh candidate
-          STX_SKIA_REFERENCE_ROOT="$reference" sh tools/build_native.sh baseline
-          python -B tools/compare_profiles.py build/baseline build/candidate
+          python -B tools/check_corpora.py build/candidate
       - name: Compare the instruction-set profiles with the scalar reference
         working-directory: stx_skia
         run: |
           set -eu
           sh tools/build_native.sh candidate-scalar
-          python -B tools/compare_isa.py build/candidate-scalar build/candidate --json build/isa-candidate.json
+          # Every comparison runs and the trees the timings need are built even when one fails;
+          # the step fails at the end.
+          failed=0
+          # --tiers: the baseline tree's corpus programs at every SIMD tier this CPU runs, each
+          # against the scalar profile and all byte-identical to each other.
+          python -B tools/compare_isa.py build/candidate-scalar build/candidate --tiers \
+            --json build/isa-candidate.json || failed=1
           case "$(uname -m)" in
             x86_64|AMD64|amd64)
               sh tools/build_native.sh candidate-x86-64-v3
               python -B tools/compare_isa.py build/candidate-scalar build/candidate-x86-64-v3 \
-                --json build/isa-candidate-x86-64-v3.json
+                --json build/isa-candidate-x86-64-v3.json || failed=1
               ;;
           esac
+          exit "$failed"
       # Timing values are evidence, never a gate: a shared runner's noise is several
       # percent. A timing tool that cannot run fails the job, because a broken
-      # measurement is a defect.
+      # measurement is a defect. They run whatever the comparisons found (reporting, not a
+      # gate), once the candidate tree is built.
       - name: Run the recorded timing workloads
+        if: ${{ !cancelled() && steps.corpora.outcome == 'success' }}
         working-directory: stx_skia
         run: |
           set -eu
+          if [ ! -d build/candidate-scalar ]; then sh tools/build_native.sh candidate-scalar; fi
           isa="--isa build/candidate-scalar"
           if [ -d build/candidate-x86-64-v3 ]; then isa="$isa --isa build/candidate-x86-64-v3"; fi
           python -B tools/run_recorded_workloads.py --output build/recorded-workloads $isa
@@ -221,6 +192,7 @@ jobs:
           path: |
             stx_skia/build/recorded-workloads
             stx_skia/build/isa-*.json
+            stx_skia/build/candidate/corpora-record.json
           if-no-files-found: ignore
       - name: Consume the relocated installation
         working-directory: stx_skia
@@ -229,10 +201,10 @@ jobs:
         run: |
           set -eu
           prefix="$GITHUB_WORKSPACE/.build/stx-root-prefix"
-          cmake -S . -B .build/stx-root -G Ninja -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++             -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$prefix"
+          cmake -S . -B .build/stx-root -G Ninja -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}"             -DCMAKE_BUILD_TYPE=Release -DSTX_BUILD_TESTS=OFF -DCMAKE_INSTALL_PREFIX="$prefix"
           cmake --build .build/stx-root --target install --parallel 4
           test -f "$prefix/share/licenses/stx_skia/LICENSE-Skia"
-          cmake -S stx_skia/tests/installed -B .build/root-installed-skia -G Ninja -DCMAKE_CXX_COMPILER=clang++             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix"
+          cmake -S stx_skia/tests/installed -B .build/root-installed-skia -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-clang++}"             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix"
           cmake --build .build/root-installed-skia
           .build/root-installed-skia/consumer
           .build/root-installed-skia/swizzle_only

@@ -51,6 +51,13 @@ STXlib checkout instead.
 
 ## Toolchain and checkers
 
-The toolchains (LLVM 22.1.8; the pinned CLANG64 archive on Windows) and the
-house-style and lifetime checkers come from template_harness at the commit
-`harness.lock` pins.
+The toolchains (LLVM 22.1.8; on Windows the pinned windows-msvc archive of
+template_harness's `windows-tools` action) and the house-style and lifetime
+checkers come from template_harness at the commit `harness.lock` pins. Windows
+builds target windows-msvc on STXlib's own runtime, not MinGW and not the
+Windows SDK: `.github/actions/windows-own-runtime` builds it with STXlib's
+`tools/windows_own_runtime.py` at `stxlib.lock`'s commit and sets
+`CMAKE_TOOLCHAIN_FILE` to STXlib's `cmake/windows-msvc-own.cmake`. Locally,
+run `python tools/windows_own_runtime.py build --out <dir>` in an STXlib
+checkout and export the settings it prints, `CMAKE_TOOLCHAIN_FILE` set to its
+`STXLIB_WINDOWS_TOOLCHAIN`.

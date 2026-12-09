@@ -17,7 +17,7 @@ for variant in trap unreachable abort; do
     cmake -S . -B "$directory" -G Ninja \
         -DCMAKE_BUILD_TYPE=Release \
         -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" \
-        -DSTX_SKIA_BASELINE=OFF -DSTX_SKIA_SANITIZE=OFF \
+        -DSTX_SKIA_SANITIZE=OFF \
         "-DCMAKE_CXX_FLAGS=-include $(pwd)/$directory/variant.h" > "$directory/configure.log"
     cmake --build "$directory" -j "${BUILD_JOBS:-6}" > "$directory/build.log"
 done

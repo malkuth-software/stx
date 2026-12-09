@@ -1,11 +1,23 @@
-"""Paired native rendering and pixel-transfer measurements; no file I/O timing."""
+"""Native rendering and pixel-transfer measurements; no file I/O timing.
+
+Usage: measure.py [--record]
+
+Runs build/candidate/stx_skia_render_tests nine times (24 render cases per run) and checks the
+median draw time and the rendering hash against stx_skia's own record (tools/recorded.py), then
+records the storage benchmark's copy and transfer costs and the library's size. Writes
+build/measurements.json.
+"""
 import hashlib
 import json
 from pathlib import Path
-import platform
 import re
 import statistics
 import subprocess
+import sys
+
+import recorded
+
+CANDIDATE = Path("build/candidate")
 
 
 def run(command):
@@ -16,59 +28,40 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def render():
+    result = run([str(CANDIDATE / "stx_skia_render_tests")])
+    return {"render": {"seconds": float(re.search(r"draw_seconds=([\d.]+)", result).group(1)),
+                       "digest": re.search(r"hash=(\d+)", result).group(1)}}
+
+
 def main():
-    baseline = Path("build/baseline")
-    candidate = Path("build/candidate")
-    if (baseline / "render.raw").read_bytes() != (candidate / "render.raw").read_bytes():
-        raise RuntimeError("Rendering differs")
-    times = {"baseline": [], "candidate": []}
-    hashes = set()
-    run([str(baseline / "stx_skia_render_tests")])
-    run([str(candidate / "stx_skia_render_tests")])
-    for trial in range(9):
-        order = ["baseline", "candidate"]
-        if trial % 2:
-            order.reverse()
-        for name in order:
-            result = run([str(Path("build") / name / "stx_skia_render_tests")])
-            hashes.add(re.search(r"hash=(\d+)", result).group(1))
-            times[name].append(float(re.search(r"draw_seconds=([\d.]+)", result).group(1)))
-    if len(hashes) != 1:
-        raise RuntimeError("Repeated rendering differs")
-    storage = run([str(candidate / "stx_skia_storage_tests"), "--benchmark"])
-    statistics_rows = {}
+    storage = run([str(CANDIDATE / "stx_skia_storage_tests"), "--benchmark"])
+    storage_rows = {}
     for line in storage.splitlines():
         if not re.match(r"^\d+,", line):
             continue
         size, trial, copied, transferred = line.split(",")
-        entry = statistics_rows.setdefault(size, {"copied": [], "transferred": []})
+        entry = storage_rows.setdefault(size, {"copied": [], "transferred": []})
         entry["copied"].append(float(copied))
         entry["transferred"].append(float(transferred))
-    report = {"platform": platform.platform(), "machine": platform.machine(),
-              "compiler": run(["clang++", "--version"]).splitlines()[0],
-              "render_cases_per_trial": 24, "render_seconds": times,
-              "render_raw_sha256": digest(candidate / "render.raw"),
-              "storage_100_productions_seconds": statistics_rows,
-              "artifacts": {}, "limits": "In-memory primitive suite. Not whole application latency or peak RSS. Storage trials include vector allocation/fill and data destruction, not decoding. Current host only."}
-    for name in ["baseline", "candidate"]:
-        directory = Path("build") / name
-        report["artifacts"][name] = {}
-        for file in ["libstx_skia.a", "stx_skia_render_tests"]:
-            path = directory / file
-            report["artifacts"][name][file] = {"bytes": path.stat().st_size, "sha256": digest(path)}
-        commands = json.loads((directory / "compile_commands.json").read_text())
-        count = 0
-        for command in commands:
-            if "stx_skia.dir" in command["command"]:
-                count += 1
-        report["artifacts"][name]["library_compile_units"] = count
-    Path("build/measurements.json").write_text(json.dumps(report, indent=2) + "\n")
-    for name, entries in times.items():
-        print(name, "median draw seconds", statistics.median(entries))
-    for size, entries in statistics_rows.items():
-        print(size, "transfer/copy", statistics.median(entries["transferred"]) / statistics.median(entries["copied"]))
-    print("PASS")
+    artifacts = {}
+    for file in ["libstx_skia.a", "stx_skia_render_tests"]:
+        path = CANDIDATE / file
+        if path.is_file():
+            artifacts[file] = {"bytes": path.stat().st_size, "sha256": digest(path)}
+    commands = json.loads((CANDIDATE / "compile_commands.json").read_text())
+    artifacts["library_compile_units"] = sum(
+        1 for command in commands if "stx_skia.dir" in command["command"])
+    for size, entries in storage_rows.items():
+        print(size, "transfer/copy",
+              statistics.median(entries["transferred"]) / statistics.median(entries["copied"]))
+    return recorded.measure("measure", render, "measurements.json",
+        "In-memory primitive suite, 24 render cases per run. Not whole application latency or "
+        "peak RSS. Storage trials include vector allocation/fill and data destruction, not "
+        "decoding.", trials=9,
+        extra={"render_raw_sha256": digest(CANDIDATE / "render.raw"),
+               "storage_100_productions_seconds": storage_rows, "artifacts": artifacts})
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -163,7 +163,6 @@ constexpr bool constexpr_view() {
     return view.data()[1] == 5 && view.size() == 3 && view.size_bytes() == 3 * sizeof(int);
 }
 static_assert(constexpr_view());
-#ifndef STX_SKIA_REFERENCE
 struct NotAContainer { int value = 0; };
 static_assert(!std::is_constructible_v<SkSpan<int>, NotAContainer&>);
 static_assert(!std::is_convertible_v<NotAContainer&, SkSpan<int>>);
@@ -176,7 +175,6 @@ static_assert(!std::is_constructible_v<SkSpan<int>, std::vector<int>&&>);
 static_assert(!std::is_constructible_v<SkSpan<const int>, std::vector<int>&&>);
 static_assert(std::is_constructible_v<SkSpan<int>, std::vector<int>&>);
 static_assert(std::is_constructible_v<SkSpan<const int>, std::span<const int>>);
-#endif
 
 bool views() {
     std::array<int, 33> values{};

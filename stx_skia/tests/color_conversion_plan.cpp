@@ -26,9 +26,7 @@ template <typename T>
 concept TemporaryPipelinePlan = requires(T&& plan, SkRasterPipeline* pipeline) {
     std::move(plan).apply(pipeline);
 };
-#ifndef STX_SKIA_REFERENCE
 static_assert(!TemporaryPipelinePlan<SkColorSpaceXformSteps>);
-#endif
 
 void append_bytes(std::vector<uint8_t>& output, const void* bytes, size_t length) {
     const uint8_t* first = static_cast<const uint8_t*>(bytes);
@@ -139,7 +137,6 @@ bool conversion_plans(std::vector<uint8_t>& output, std::vector<uint8_t>& correc
     return true;
 }
 
-#ifndef STX_SKIA_REFERENCE
 // The scalar inverse OOTF keeps black black and gives a finite colour for a negative luminance,
 // as the raster stage does. Before the correction black encoded to 16.5 on arm64 and -15.2 on
 // x86-64, from the sign bits of a NaN.
@@ -166,7 +163,6 @@ bool hlg_destination_black() {
     }
     return true;
 }
-#endif
 
 bool filter_modes(std::vector<uint8_t>& output, size_t& sampleCount) {
     const std::array<sk_sp<SkColorSpace>, 2> spaces{
@@ -239,9 +235,7 @@ int main(int argc, char** argv) {
     if (!identity_and_alpha(output)) return 1;
     if (!conversion_plans(output, corrected, plans)) return 2;
     if (!filter_modes(output, samples)) return 3;
-#ifndef STX_SKIA_REFERENCE
     if (!hlg_destination_black()) return 5;
-#endif
     if (argc == 3 && (!write_bytes(argv[1], output) || !write_bytes(argv[2], corrected))) return 4;
     std::printf("color plans: %zu plans, %zu filter samples, %zu bytes (%zu corrected) PASS\n", plans,
                 samples, output.size(), corrected.size());

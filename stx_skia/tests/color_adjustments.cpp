@@ -17,9 +17,7 @@ namespace {
 
 template <typename T>
 concept TemporaryTableView = requires(T&& value) { std::move(value).alphaTable(); };
-#ifndef STX_SKIA_REFERENCE
 static_assert(!TemporaryTableView<SkColorTable>);
-#endif
 
 void AppendBytes(std::vector<uint8_t>& output, const void* data, size_t bytes) {
     const uint8_t* first = static_cast<const uint8_t*>(data);

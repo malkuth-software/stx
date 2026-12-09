@@ -21,10 +21,8 @@ bool equals(const SkTDArray<int>& actual, const std::vector<int>& expected) {
 bool basic_operations() {
     SkTDArray<int> values{};
     if (!values.empty() || values.data() != nullptr) return false;
-#ifndef STX_SKIA_REFERENCE
     if (values.end() != nullptr || values.append(0) != nullptr) return false;
     if (values.insert(0, 0) != nullptr) return false;
-#endif
     values.reserve(40);
     const int capacity = values.capacity();
     std::vector<int> expected{};
@@ -96,7 +94,6 @@ bool insertion_cases(bool internalSource) {
     return true;
 }
 
-#ifndef STX_SKIA_REFERENCE
 template <typename T> concept TemporaryData = requires { T{}.data(); };
 template <typename T> concept TemporaryBack = requires { T{}.back(); };
 static_assert(!TemporaryData<SkTDArray<int>>);
@@ -132,7 +129,6 @@ bool corrected_operations() {
     const bool equal = comparison == 0;
     return equal;
 }
-#endif
 
 using Clock = std::chrono::steady_clock;
 void benchmark() {
@@ -167,9 +163,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     if (!basic_operations() || !insertion_cases(false)) return 1;
-#ifndef STX_SKIA_REFERENCE
     if (!corrected_operations() || !insertion_cases(true)) return 1;
-#endif
     std::puts("Raw-array storage and insertion contracts passed");
     return 0;
 }

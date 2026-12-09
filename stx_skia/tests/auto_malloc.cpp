@@ -11,13 +11,11 @@
 static_assert(!std::is_copy_constructible_v<SkAutoMalloc>);
 static_assert(std::is_move_constructible_v<SkAutoMalloc>);
 static_assert(!std::is_move_constructible_v<SkAutoSMalloc<64>>);
-#ifndef STX_SKIA_REFERENCE
 template <typename T> concept TemporaryBorrow = requires(T&& owner) { std::move(owner).get(); };
 static_assert(!TemporaryBorrow<SkAutoMalloc>);
 static_assert(!TemporaryBorrow<SkAutoSMalloc<64>>);
 using InlineConstBorrow = decltype(std::declval<const SkAutoSMalloc<64>&>().get());
 static_assert(std::is_same_v<InlineConstBorrow, const void*>);
-#endif
 
 namespace {
 bool heap_owner() {
@@ -55,10 +53,8 @@ bool heap_owner() {
     for (size_t index = 0; index < 96; ++index) {
         if (bytes[index] != 0x37) return false;
     }
-#ifndef STX_SKIA_REFERENCE
     // Reusing the old requested size must allocate after ownership moved away.
     if (source.reset(96) == nullptr || moved.reset(96, SkAutoMalloc::kReuse_OnShrink) == nullptr) return false;
-#endif
     return true;
 }
 

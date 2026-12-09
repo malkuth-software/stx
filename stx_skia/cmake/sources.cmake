@@ -1,6 +1,6 @@
 # Generated from the pinned GUI.Forms GN CPU target dependency closure.
 # Source identity and generation details are recorded in baseline/inventory.json.
-set(STX_SKIA_BASELINE_SOURCES
+set(STX_SKIA_SOURCES
     skia/modules/skcms/skcms.cc
     skia/modules/skcms/src/skcms_TransformBaseline.cc
     skia/src/android/SkAnimatedImage.cpp

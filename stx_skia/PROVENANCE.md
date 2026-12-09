@@ -20,17 +20,18 @@ intake: `baseline/` (the reference sources, the GN profiles, the patches and
 the source inventory), the GUI.Forms integration fixture and patches
 (`integration/`, `tools/prepare_gui_fixture.py`, `tools/verify_gui.sh`), the
 copy of the house-style document, its CI workflows and the 8,089 `skia/` files
-outside the candidate's closure. The reference profile builds its library from
-a checkout of the pin (`STX_SKIA_REFERENCE_ROOT`).
+outside the candidate's closure. Nothing here builds or compares against that
+repository: stx_skia is checked against its own recorded results
+(`recorded/`, `tools/recorded.py`).
 
 Changed on the way in: `CMakeLists.txt` (subdirectory guards, `stx_skia_` test
-names, the reference root), `cmake/reference.cmake` (globs under that root),
-`cmake/expect_stop.cmake` (accepts only the Release-check trap),
-`tests/mipmap_draw_reference.cpp` (includes the reference original through the
-include path), `tools/build_native.sh` (reference root, visible sanitizer
-output, corpus list), `.gitignore` (only `build/`), `AGENTS.md`, `README.md`,
-`docs/HANDOFF.md` and this section. Added: `tests/corpora.txt`, `tests/intentional_differences.txt`,
-`tools/compare_profiles.py` and `house_style_allowance.txt`.
+names), `cmake/expect_stop.cmake` (accepts only the Release-check trap),
+`tools/build_native.sh` (visible sanitizer output, corpus list), `.gitignore`
+(only `build/`), `AGENTS.md`, `README.md`, `docs/HANDOFF.md` and this section.
+Added: `tests/corpora.txt` and `house_style_allowance.txt`. The reference
+profile the intake first carried (the pinned library built with this tree's
+tests, its corpora compared with the candidate's) is removed; the corpus record
+under `recorded/` replaces the comparison.
 Removed: the four historical gate scripts (`tools/*_gate.sh`), which depended on
 the retired PASS/STOP sanitizer wrapper; `results/` records that cite them
 describe the pinned repository.

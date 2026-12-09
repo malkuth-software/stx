@@ -74,14 +74,12 @@ struct PairVisit {
     void operator()(const Map::Pair& pair) const { sum += pair.second; }
 };
 struct SetVisit { int& sum; void operator()(int value) const { sum += value; } };
-#ifndef STX_SKIA_REFERENCE
 template <typename Table> concept TemporaryFind = requires { Table{}.find(1); };
 template <typename Table> concept TemporaryBegin = requires { Table{}.begin(); };
 static_assert(!TemporaryFind<Map>);
 static_assert(!TemporaryBegin<Map>);
 static_assert(!TemporaryFind<skia_private::THashSet<int>>);
 static_assert(!TemporaryFind<skia_private::THashTable<Entry, int>>);
-#endif
 
 bool maps_and_sets() {
     Map map{{1, 11}, {2, 22}, {3, 33}, {4, 44}};
@@ -195,7 +193,6 @@ bool lifetimes() {
     return true;
 }
 
-#ifndef STX_SKIA_REFERENCE
 bool full_owned_tables() {
     for (const int capacity : std::array<int, 5>{1, 2, 4, 8, 16}) {
         for (int victim = 0; victim < capacity; ++victim) {
@@ -217,7 +214,6 @@ bool full_owned_tables() {
     }
     return true;
 }
-#endif
 
 template <typename Item>
 bool schedules() {
@@ -232,9 +228,7 @@ bool schedules() {
                 Item item{}; item.key = key; item.value = key * 13;
                 original.set(item);
             }
-#ifndef STX_SKIA_REFERENCE
             if (count == 1 || count == 2 || count == 4) original.resize(count);
-#endif
             for (const int victim : keys) {
                 skia_private::THashTable<Item, int> table(original);
                 if (!table.removeIfExists(victim)) return false;
@@ -270,14 +264,12 @@ bool capacity_and_pointers() {
         reserved.reserve(1);
         if (reserved.capacity() != capacity) return false;
     }
-#ifndef STX_SKIA_REFERENCE
     if (skia_private::HashCapacityForCount(0) != 0 ||
         skia_private::HashCapacityForCount(1) != 2 ||
         skia_private::HashCapacityForCount(805306368) != 1073741824) return false;
     skia_private::THashTable<Entry, int> empty{};
     empty.reserve(0); empty.resize(0);
     if (empty.capacity() != 0 || empty.approxBytesUsed() != 0) return false;
-#endif
     return true;
 }
 
@@ -341,10 +333,8 @@ int main(int argc, char** argv) {
         return table.count() == 0 ? 0 : 11;
     }
     if (!ordinary()) return 1;
-#ifndef STX_SKIA_REFERENCE
     if (!full_tables<Entry>() || !full_tables<CollidingEntry>()) return 2;
     if (!full_owned_tables()) return 7;
-#endif
     if (!maps_and_sets()) return 3;
     if (!lifetimes()) return 4;
     if (!schedules<Entry>() || !schedules<CollidingEntry>()) return 5;

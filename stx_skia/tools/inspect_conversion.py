@@ -1,4 +1,4 @@
-"""Retain native conversion assembly and vectorization remarks for both profiles."""
+"""Retain native conversion assembly and vectorization remarks."""
 import json
 from pathlib import Path
 import shlex
@@ -8,7 +8,7 @@ import subprocess
 def main():
     output = Path("build/pixel-conversion-assembly")
     output.mkdir(exist_ok=True)
-    for profile in ["baseline", "candidate"]:
+    for profile in ["candidate"]:
         commands = json.loads(Path(f"build/{profile}/compile_commands.json").read_text())
         matches = [entry for entry in commands if entry["file"].endswith("/SkConvertPixels.cpp")]
         if len(matches) != 1:

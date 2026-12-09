@@ -43,14 +43,12 @@ bool bitmap_entries() {
     SkBitmap second{};
     if (!SkBitmapCache::Find(description, &second)) return false;
     if (second.getGenerationID() != generation || second.getPixels() != first.getPixels()) return false;
-#ifndef STX_SKIA_REFERENCE
     // Replacing a pin to the same entry must release the old pixel ref outside
     // the record mutex. The original implementation recursively takes that mutex.
     for (int repeat = 0; repeat < 10; ++repeat) {
         if (!SkBitmapCache::Find(description, &second)) return false;
         if (second.getGenerationID() != generation) return false;
     }
-#endif
     SkPixmap duplicatePixels{};
     SkBitmapCache::RecPtr duplicate = SkBitmapCache::Alloc(description, imageInfo, &duplicatePixels);
     if (!duplicate || !duplicatePixels.erase(SK_ColorBLUE)) return false;
@@ -185,7 +183,6 @@ bool lost_mipmap() {
 }
 
 bool invalid_allocation() {
-#ifndef STX_SKIA_REFERENCE
     const SkImageInfo imageInfo = info();
     const SkBitmapCacheDesc description = SkBitmapCacheDesc::Make(SkNextID::ImageID(),
                                                                  imageInfo.bounds());
@@ -198,7 +195,6 @@ bool invalid_allocation() {
         SkBitmapCache::RecPtr record = SkBitmapCache::Alloc(description, invalidInfo, &output);
         if (record || output.addr() != storage.data() || output.width() != 8) return false;
     }
-#endif
     return true;
 }
 }

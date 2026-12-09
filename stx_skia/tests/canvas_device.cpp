@@ -52,7 +52,6 @@
 
 // The clip stack and its device served only the PDF, SVG and XPS backends; the CPU canvas clips
 // through SkRasterClipStack. Their originals remain in baseline/skia.
-#ifndef STX_SKIA_REFERENCE
 #if __has_include("src/core/SkClipStack.h") || __has_include("src/core/SkClipStackDevice.h")
 #error The clip stack and its device must not be part of the candidate.
 #endif
@@ -116,29 +115,13 @@ static_assert(!HasAnnotations<SkCanvas>);
     __has_include("src/core/SkRandom.h")
 #error Uncompiled upstream directories must not be part of the candidate.
 #endif
-#endif
 // The canvas's shadow entry point, detected by expression so that overloads count.
 struct SkDrawShadowRec;
 template <typename T>
 concept HasShadowDrawing = requires(T& canvas, const SkPath& path, const SkDrawShadowRec& rec) {
     canvas.private_draw_shadow_rec(path, rec);
 };
-#ifndef STX_SKIA_REFERENCE
 static_assert(!HasShadowDrawing<SkCanvas>);
-#else
-static_assert(HasShadowDrawing<SkCanvas>);
-#endif
-#ifdef STX_SKIA_REFERENCE
-// The reference canvas still has both, so the expressions above do detect them.
-template <typename T>
-concept HasDrawableDrawing = requires(T& canvas) { canvas.drawDrawable(nullptr, 0.0f, 0.0f); };
-static_assert(HasDrawableDrawing<SkCanvas>);
-template <typename T>
-concept HasAnnotations = requires(T& canvas, const SkRect& rect) {
-    canvas.drawAnnotation(rect, "key", nullptr);
-};
-static_assert(HasAnnotations<SkCanvas>);
-#endif
 
 namespace {
 

@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Runs stx_skia's recorded timing workloads on one host (docs/ISA_PROFILES.md).
 
-Usage: run_recorded_workloads.py [--output <directory>] [--isa <tree> ...]
+Usage: run_recorded_workloads.py [--output <directory>] [--isa <tree> ...] [--record]
 
-Run from the stx_skia directory after tools/build_native.sh has built build/baseline and
-build/candidate. Each optimisation the results records claim (docs/ISA_PROFILES.md lists
-them) has a measure_*.py tool that alternates the reference and candidate builds; this runs
-each of them in turn, then tools/measure_isa.py over build/candidate and any --isa trees.
+Run from the stx_skia directory after tools/build_native.sh has built build/candidate. Each
+optimisation the results records claim (docs/ISA_PROFILES.md lists them) has a measure_*.py
+tool that times build/candidate against stx_skia's own record for this host
+(tools/recorded.py; measure_swizzle.py times its kernels against each other instead); this
+runs each of them in turn, passing --record on, then
+tools/measure_isa.py over build/candidate and any --isa trees.
 Every tool's console output goes to <output>/<tool>.txt and every JSON it writes is copied to
 <output>, with summary.md naming the host and each tool's result and duration. A tool that
 fails is reported and the rest still run; the exit status is 1 if any failed.
 
 Timings say something only beside their host and noise floor: the ratios a shared CI runner
-gives are evidence for or against a claim, never a gate.
+gives are evidence for or against a claim, never a gate. A workload's output digest that
+differs from the record fails its tool.
 """
 
 import pathlib
@@ -24,7 +27,7 @@ import time
 
 # (tool, its arguments, the JSON files it writes under build/; each is copied to the output
 # folder with '/' in its path replaced by '-'). measure_read_buffer.py is not here: it needs a
-# build of the reader's prior source (tools/build_read_buffer_comparison.py), not the pin.
+# build of the reader's prior source (tools/build_read_buffer_comparison.py).
 TOOLS = [
     ("measure_fill.py", [], ["candidate/fill-measurements.json"]),
     ("measure_swizzle.py", ["--no-code"], ["swizzle/measurements.json"]),
@@ -45,6 +48,8 @@ TOOLS = [
 def main(arguments: list[str]) -> int:
     output = pathlib.Path("build/recorded-workloads")
     isa_trees: list[str] = []
+    record = "--record" in arguments
+    arguments = [argument for argument in arguments if argument != "--record"]
     index = 0
     while index < len(arguments):
         if arguments[index] == "--output" and index + 1 < len(arguments):
@@ -56,12 +61,13 @@ def main(arguments: list[str]) -> int:
         else:
             print(__doc__.strip(), file=sys.stderr)
             return 2
-    if not pathlib.Path("build/baseline").is_dir() or not pathlib.Path("build/candidate").is_dir():
-        print("Run from stx_skia after building build/baseline and build/candidate", file=sys.stderr)
+    if not pathlib.Path("build/candidate").is_dir():
+        print("Run from stx_skia after building build/candidate", file=sys.stderr)
         return 2
     output.mkdir(parents=True, exist_ok=True)
     commands = [(f"{tool} {' '.join(tool_arguments)}".strip(),
-                 [sys.executable, "-B", f"tools/{tool}"] + tool_arguments, outputs)
+                 [sys.executable, "-B", f"tools/{tool}"] + tool_arguments
+                 + (["--record"] if record and tool != "measure_swizzle.py" else []), outputs)
                 for tool, tool_arguments, outputs in TOOLS]
     commands.append(("measure_isa.py",
                      [sys.executable, "-B", "tools/measure_isa.py", "--json", str(output / "isa-timings.json"),

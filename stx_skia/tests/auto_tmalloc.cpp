@@ -11,13 +11,11 @@ using skia_private::AutoTMalloc;
 static_assert(!std::is_copy_constructible_v<AutoTMalloc<uint32_t>>);
 static_assert(std::is_nothrow_move_constructible_v<AutoTMalloc<uint32_t>>);
 static_assert(sizeof(AutoTMalloc<uint32_t>) == sizeof(uint32_t*));
-#ifndef STX_SKIA_REFERENCE
 template <typename T> concept TemporaryTypedBorrow = requires(T&& owner) { std::move(owner).get(); };
 static_assert(!TemporaryTypedBorrow<AutoTMalloc<uint32_t>>);
 static_assert(!std::is_convertible_v<AutoTMalloc<uint32_t>&&, uint32_t*>);
 using TypedConstBorrow = decltype(std::declval<const AutoTMalloc<uint32_t>&>().get());
 static_assert(std::is_same_v<TypedConstBorrow, const uint32_t*>);
-#endif
 
 namespace {
 template <typename T> bool resizing(size_t& transitions) {

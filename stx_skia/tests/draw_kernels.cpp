@@ -11,7 +11,6 @@
 // rounded rectangle, and a two-rectangle damage region then a rectangle.
 // A difference prints the kernel, the case, its parameters, the first
 // differing pixel and the two values, and fails the program.
-// Candidate only: the reference profile has no kernels.
 
 #include "stx_skia/draw_kernels.hpp"
 

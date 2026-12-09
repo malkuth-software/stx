@@ -28,9 +28,7 @@
 namespace {
 template <typename T>
 concept TemporaryBaseView = requires(T&& value) { as_CFB(std::move(value)); };
-#ifndef STX_SKIA_REFERENCE
 static_assert(!TemporaryBaseView<sk_sp<SkColorFilter>>);
-#endif
 
 void append_color(std::vector<float>& output, const SkColor4f& color) {
     output.push_back(color.fR);

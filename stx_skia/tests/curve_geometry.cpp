@@ -691,7 +691,6 @@ void curve_corpus(Output& output) {
     cubic_map_corpus(output, sequence);
 }
 
-#ifndef STX_SKIA_REFERENCE
 bool corrected_behavior() {
     // A two-parameter chop ending at 1 keeps the original end point when src is dst. The
     // original read src[3] after the first chop had overwritten it.
@@ -722,18 +721,15 @@ bool corrected_behavior() {
     if (clipper.clipCubic(cubic, clipped)) return false;
     return true;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 2) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!corrected_behavior()) {
         std::printf("curve geometry: corrected behavior FAIL\n");
         return 1;
     }
-#endif
     Output output{};
     curve_corpus(output);
     if (argc == 2 && !corpus::write_file(argv[1], output)) return 2;

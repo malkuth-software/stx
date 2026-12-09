@@ -91,10 +91,8 @@ bool growth_cases(size_t& cases, uint64_t& fingerprint, std::vector<uint64_t>& t
             if (saturated != static_cast<size_t>(maximum)) return false;
         }
         if (SkContainerAllocatorTestingPeer::round(allocator, std::numeric_limits<int64_t>::max()) != static_cast<size_t>(maximum)) return false;
-#ifndef STX_SKIA_REFERENCE
         const size_t enormous = SkContainerAllocatorTestingPeer::grow(allocator, 16, std::numeric_limits<double>::max());
         if (enormous != static_cast<size_t>(maximum)) return false;
-#endif
     }
     return true;
 }

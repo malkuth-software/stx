@@ -32,33 +32,28 @@ fixed unit has a record in `results/`.
 
 1. **Find users.** Run `tools/link_closure.py` (symbol level, compiled objects only) and grep
    the GUI.Forms sources that call the unit.
-2. **Reference.** The reference profile compiles the library from the pinned repository, so a
-   change here is always compared with the file as it was pinned; no intake copy is needed. Where
-   the pin already holds a converted file, its `baseline/` copy (listed in
-   `cmake/reference.cmake`) is the intake original.
+2. **Record.** stx_skia is checked against its own recorded results, never against another
+   library: `tools/check_corpora.py` compares the corpora with `recorded/<host>/corpora.json`.
 3. **Corpus.** Write a `tests/<unit>_core.cpp` on `tests/differential_corpus.h`. Register it in
-   `CMakeLists.txt` (the executable and test, the `STX_SKIA_REFERENCE=1` definition and the
-   `-fno-rtti` options) and in `tests/corpora.txt`, which `tools/build_native.sh` runs and
-   `tools/compare_profiles.py` compares.
+   `CMakeLists.txt` (the executable and test and the `-fno-rtti` options) and in
+   `tests/corpora.txt`, which `tools/build_native.sh` runs and `tools/check_corpora.py` checks;
+   record the new files with `--record` on each host.
 
    Rules for what the corpus records:
    - Never record addresses.
    - Keep alignments at 8 or below. `alignof(std::max_align_t)` is 8 on Apple arm64, MSVC and
      wasm, so 16-byte alignment is address-dependent there.
-   - Use only inputs both builds define. Put intentional differences in a second artifact
-     passed as `argv[2]`, list it in `tests/intentional_differences.txt`, and show that every
-     difference has the stated cause.
-   - Commit the corpus with both builds identical.
+   - Commit the corpus with its record.
 4. **Respell.** Make a mechanical respelling, prove the artifacts byte-identical to the
-   pre-rewrite output and to the reference, lower the file's entry in
+   record, lower the file's entry in
    `house_style_allowance.txt`, and commit.
-5. **Fix.** Make the fixes, with candidate-only checks under `#ifndef STX_SKIA_REFERENCE` and
-   Release-check stop tests. Stop tests are registered with `cmake/expect_stop.cmake`, which
+5. **Fix.** Make the fixes, with checks and Release-check stop tests; record the corpus files a
+   fix changes again, naming each change and its cause in the commit message. Stop tests are registered with `cmake/expect_stop.cmake`, which
    passes only on the trap a Release check raises.
 6. **Negative control.** Run the new checks against the unfixed sources in a fresh build tree
    (or after `cmake --build <tree> --clean-first`): a restored file with an older time stamp
    leaves objects ninja won't rebuild.
-7. **Close out.** Run candidate, baseline and candidate-sanitize, compare the profiles, run the
+7. **Close out.** Run candidate and candidate-sanitize, check the corpora, run the
    installed check (`tools/verify_installed.sh` on fresh `build/install-*` directories) and the
    GUI.Forms Skia tests, and write a record in `results/` and a ledger entry.
 
@@ -66,16 +61,10 @@ Commands, from this directory with the GUI.Forms LLVM toolchain on the path:
 
 ```sh
 sh tools/build_native.sh candidate
-STX_SKIA_REFERENCE_ROOT=<stx_skia checkout at the pin> sh tools/build_native.sh baseline
-python3 tools/compare_profiles.py build/baseline build/candidate
+python3 tools/check_corpora.py build/candidate
 sh tools/build_native.sh candidate-sanitize
 python3 ../tools/check_stx_skia_style.py
 ```
-
-## Intentional differences between the profiles
-
-`tests/intentional_differences.txt` lists them (nine at the pin); each unit's record in
-`results/` explains its entry in full.
 
 ## Open work, roughly in order
 

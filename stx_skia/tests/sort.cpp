@@ -172,7 +172,6 @@ bool defaults_and_owning_values() {
         }
         if (values != expected) return false;
     }
-#ifndef STX_SKIA_REFERENCE
     const IntegerLess integerLess{};
     SkTHeapSort<int>(nullptr, 0);
     SkTInsertionSort<int>(nullptr, 0, integerLess);
@@ -181,7 +180,6 @@ bool defaults_and_owning_values() {
     SkTHeapSort(integers.data(), 0);
     SkTInsertionSort(integers.data(), 0, integerLess);
     SkTQSort(integers.data(), integers.data());
-#endif
     return true;
 }
 

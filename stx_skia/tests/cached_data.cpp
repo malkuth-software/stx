@@ -62,11 +62,7 @@ public:
         : SkCachedData(64, allocation), fEvents(events) {}
     ~ObservedData() override { ++fEvents.objects_destroyed; }
 protected:
-#ifdef STX_SKIA_REFERENCE
-    void onDataChange(void* previous, void* next) override {
-#else
     void onDataChange(void* previous, void* next) const override {
-#endif
         fEvents.valid = fEvents.valid && data() == previous && previous != next;
         if (fEvents.changes >= static_cast<int>(fEvents.present.size())) {
             fEvents.valid = false;
@@ -198,7 +194,6 @@ int main() {
             !transitions(true, cache_last, true)) return 1;
     }
     if (!concurrent_clients() || !repeated_failed_lock()) return 2;
-#ifndef STX_SKIA_REFERENCE
     // Reference/cache state is explicitly mutable even for a const heap object.
     Events events;
     void* allocation = sk_malloc_throw(64);
@@ -207,7 +202,6 @@ int main() {
     (*data).unref();
     (*data).unref();
     if (!events.valid || events.objects_destroyed != 1 || events.changes != 1) return 3;
-#endif
     std::puts("cached data: transitions, discard/reacquire, callbacks and shared references PASS");
     return 0;
 }

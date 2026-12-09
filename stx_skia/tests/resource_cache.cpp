@@ -174,7 +174,6 @@ bool budgets() {
     if (bytes.getEffectiveSingleAllocationByteLimit() != 40) return false;
     if (bytes.setSingleAllocationByteLimit(200) != 40) return false;
     if (bytes.getEffectiveSingleAllocationByteLimit() != 100) return false;
-#ifndef STX_SKIA_REFERENCE
     Statistics oversized{};
     SkResourceCache huge(std::numeric_limits<size_t>::max());
     huge.add(new Record(1, std::numeric_limits<size_t>::max(), oversized, true));
@@ -182,7 +181,6 @@ bool budgets() {
     if (oversized.destroyed != 1 || oversized.installed != 1) return false;
     if (huge.getTotalBytesUsed() != std::numeric_limits<size_t>::max()) return false;
     huge.add(nullptr);
-#endif
     return true;
 }
 struct WorkerState {
@@ -199,7 +197,6 @@ void worker(WorkerState* state) {
         const uint64_t shared = id + 10000;
         cache.add(new Record(id, 1, stats, false, shared));
         if (!has(cache, id, shared)) (*state).passed = false;
-#ifndef STX_SKIA_REFERENCE
         // These entry points now participate in the wrapper's lock contract.
         if (index % 2 == 0) {
             SkResourceCache& base = cache;
@@ -209,7 +206,6 @@ void worker(WorkerState* state) {
             cache.checkMessages();
         }
         if (has(cache, id, shared)) (*state).passed = false;
-#endif
     }
 }
 void global_worker(WorkerState* state) {
@@ -223,11 +219,9 @@ void global_worker(WorkerState* state) {
         if (!SkResourceCache::Find(key, lookup, &found) || found.value != id) {
             (*state).passed = false;
         }
-#ifndef STX_SKIA_REFERENCE
         SkResourceCache::PostPurgeSharedID(shared);
         SkResourceCache::CheckMessages();
         if (SkResourceCache::Find(key, lookup, &found)) (*state).passed = false;
-#endif
     }
 }
 

@@ -407,7 +407,6 @@ void dense_dash_corpus(Output& output) {
     }
 }
 
-#ifndef STX_SKIA_REFERENCE
 // SkDashPathEffect::Make names why it made no effect, in the documented order.
 bool rejection_contract() {
     const float nan = std::numeric_limits<float>::quiet_NaN();
@@ -438,9 +437,7 @@ bool rejection_contract() {
     }
     return true;
 }
-#endif
 
-#ifndef STX_SKIA_REFERENCE
 bool corrected_behavior() {
     // The point fast path accepts a null result for axis-aligned lines; the original wrote
     // the point size through the null pointer first.
@@ -468,7 +465,6 @@ bool corrected_behavior() {
     if (moved.points().size() != count) return false;
     return true;
 }
-#endif
 
 void dash_corpus(Output& output) {
     Sequence sequence{};
@@ -483,7 +479,6 @@ void dash_corpus(Output& output) {
 
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 2) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!corrected_behavior()) {
         std::printf("dash effects: corrected behavior FAIL\n");
         return 1;
@@ -492,7 +487,6 @@ int main(int argc, char** argv) {
         std::printf("dash effects: rejection contract FAIL\n");
         return 1;
     }
-#endif
     Output output{};
     dash_corpus(output);
     if (argc == 2 && !corpus::write_file(argv[1], output)) return 2;

@@ -10,13 +10,11 @@
 #include <memory>
 #include <utility>
 
-#ifndef STX_SKIA_REFERENCE
 template <typename T>
 concept CanBorrowPixmapInfo = requires(T&& view) { std::forward<T>(view).info(); };
 static_assert(CanBorrowPixmapInfo<SkPixmap&>);
 static_assert(CanBorrowPixmapInfo<const SkPixmap&>);
 static_assert(!CanBorrowPixmapInfo<SkPixmap>);
-#endif
 
 namespace {
 struct CloseFile {
@@ -217,7 +215,6 @@ bool masks_and_failures() {
     if (!view.reset(mask) || view.width() != 5 || view.height() != 3 || view.addr() != pixels.data()) return false;
     const SkMask other(pixels.data(), mask.fBounds, 1, SkMask::kBW_Format);
     if (view.reset(other) || !view.isEmpty() || view.addr() != nullptr) return false;
-#ifndef STX_SKIA_REFERENCE
     for (const SkColorType format : {kRGBA_1010102_SkColorType, kBGRA_1010102_SkColorType}) {
         const std::array<uint32_t, 2> packed = {3U << 30 | 1023U, 3U << 30 | (1023U << 20)};
         const SkImageInfo packed_info = SkImageInfo::Make(2, 1, format, kUnpremul_SkAlphaType);
@@ -240,7 +237,6 @@ bool masks_and_failures() {
     if (invalid.erase(SK_ColorRED) || invalid.computeIsOpaque()) return false;
     const SkPixmap invalid_format(info.makeColorType(static_cast<SkColorType>(kLastEnum_SkColorType + 1)), pixels.data(), 5);
     if (invalid_format.erase(SK_ColorRED) || invalid_format.computeIsOpaque()) return false;
-#endif
     return true;
 }
 }

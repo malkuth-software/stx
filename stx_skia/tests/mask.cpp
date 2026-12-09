@@ -12,12 +12,10 @@
 #include <memory>
 #include <utility>
 
-#ifndef STX_SKIA_REFERENCE
 template <typename T>
 concept BorrowsMaskImage = requires(T&& view) { std::forward<T>(view).image(); };
 static_assert(BorrowsMaskImage<SkMaskBuilder&>);
 static_assert(!BorrowsMaskImage<SkMaskBuilder>);
-#endif
 
 namespace {
 struct CloseFile {
@@ -171,7 +169,6 @@ bool allocation_and_moves() {
     SkMaskBuilder prepared = SkMaskBuilder::PrepareDestination(2, 3, view);
     prepared_owner.reset(prepared.image());
     if (!prepared_owner || prepared.fBounds != SkIRect::MakeLTRB(-6, 4, 3, 13) || prepared.fRowBytes != 9) return false;
-#ifndef STX_SKIA_REFERENCE
     SkMaskBuilder moved(std::move(view));
     if (moved.image() != pixels.get() || view.fImage != nullptr || !view.isEmpty() || view.fRowBytes != 0) return false;
     moved = std::move(moved);
@@ -193,7 +190,6 @@ bool allocation_and_moves() {
     const SkMask bw(pixels.get(), SkIRect::MakeWH(5, 3), 1, SkMask::kBW_Format);
     const SkMask invalid(pixels.get(), SkIRect::MakeWH(5, 3), 5, static_cast<SkMask::Format>(255));
     if (bw.getAddr(0, 0) != nullptr || invalid.getAddr(0, 0) != nullptr) return false;
-#endif
     return true;
 }
 
@@ -205,13 +201,8 @@ bool blur_comparison(Record& record) {
                 const size_t bpp = format == SkMask::kARGB32_Format ? 4 : (format == SkMask::kLCD16_Format ? 2 : 1);
                 const size_t active = format == SkMask::kBW_Format ? static_cast<size_t>((width + 7) / 8) : static_cast<size_t>(width) * bpp;
                 const size_t stride = (active + 7) & ~size_t{3};
-#ifdef STX_SKIA_REFERENCE
-                // The reference advances row iterators after its last live row.
-                const size_t extent = static_cast<size_t>(height + 1) * stride;
-#else
                 // The candidate must work with no padding after the last pixel.
                 const size_t extent = static_cast<size_t>(height - 1) * stride + active;
-#endif
                 std::unique_ptr<uint8_t[]> input(new uint8_t[extent]);
                 for (size_t i = 0; i < extent; ++i) input[i] = static_cast<uint8_t>(i * 43 + 11);
                 const SkMask src(input.get(), SkIRect::MakeXYWH(-13, 7, width, height),
@@ -321,7 +312,6 @@ bool analytic_and_ground_truth(Record& record) {
             }
         }
     }
-#ifndef STX_SKIA_REFERENCE
     const uint8_t flatProfile = 91;
     if (SkBlurMask::ProfileLookup(&flatProfile, 0, INT32_MAX, INT32_MAX) != 91 ||
         SkBlurMask::ProfileLookup(&flatProfile, INT32_MAX - 1, INT32_MAX, INT32_MAX) != 91) return false;
@@ -356,7 +346,6 @@ bool analytic_and_ground_truth(Record& record) {
             if (std::memcmp(rowT, rowP, static_cast<size_t>(outputT.fBounds.width())) != 0) return false;
         }
     }
-#endif
     return true;
 }
 

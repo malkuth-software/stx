@@ -481,7 +481,6 @@ void vector_corpus(Output& output) {
     }
 }
 
-#ifndef STX_SKIA_REFERENCE
 bool same_bits(const SkM44& a, const SkM44& b) {
     const std::array<float, 16> x = column_major(a);
     const std::array<float, 16> y = column_major(b);
@@ -609,19 +608,16 @@ bool invertibility_without_storage() {
     }
     return true;
 }
-#endif
 
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 3) return 2;
-#ifndef STX_SKIA_REFERENCE
     if (!nan_never_equals()) { std::puts("m44: NaN equality failed"); return 1; }
     if (!normalization_matches_3x3()) { std::puts("m44: 3x3 agreement failed"); return 1; }
     if (!normalization_stays_finite()) { std::puts("m44: finite normalization failed"); return 1; }
     if (!rotation_axes_normalize()) { std::puts("m44: axis normalization failed"); return 1; }
     if (!invertibility_without_storage()) { std::puts("m44: null inverse failed"); return 1; }
-#endif
     Output output{};
     Output corrected{};
     construction_corpus(output);

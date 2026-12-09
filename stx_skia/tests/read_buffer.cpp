@@ -141,7 +141,6 @@ bool structures() {
 }
 
 bool region_input_bounds() {
-#ifndef STX_SKIA_REFERENCE
     SkRegion source(SkIRect::MakeXYWH(2, 3, 5, 7));
     source.op(SkIRect::MakeXYWH(20, 3, 4, 7), SkRegion::kUnion_Op);
     if (!source.isComplex()) return false;
@@ -163,7 +162,6 @@ bool region_input_bounds() {
         0x40000007, 0, 0, 10, 10, 1, 536870913};
     if (decoded.readFromMemory(wrappedCount.data(), sizeof(wrappedCount)) != 0) return false;
     if (decoded != retained) return false;
-#endif
     return true;
 }
 
@@ -273,7 +271,6 @@ bool boundaries() {
     SkString text("before");
     strings.readString(&text);
     if (strings.isValid() || !text.isEmpty()) return false;
-#ifndef STX_SKIA_REFERENCE
     SkReadBuffer empty{};
     if (empty.size() != 0 || empty.offset() != 0 || empty.available() != 0 || !empty.eof()) return false;
     if (!empty.readPad32(nullptr, 0) || !empty.isValid()) return false;
@@ -294,7 +291,6 @@ bool boundaries() {
     if (tooLarge.isValid()) return false;
     SkReadBuffer noDestination(input.data(), sizeof(input));
     if (noDestination.readPad32(nullptr, 4) || noDestination.isValid()) return false;
-#endif
     return true;
 }
 }

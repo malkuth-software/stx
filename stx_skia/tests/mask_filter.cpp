@@ -28,12 +28,10 @@
 #include <vector>
 #include <utility>
 
-#ifndef STX_SKIA_REFERENCE
 template <typename T>
 concept BorrowsMaskFilter = requires(T&& value) { as_MFB(std::forward<T>(value)); };
 static_assert(BorrowsMaskFilter<sk_sp<SkMaskFilter>&>);
 static_assert(!BorrowsMaskFilter<sk_sp<SkMaskFilter>>);
-#endif
 
 namespace {
 struct CloseFile {
@@ -69,7 +67,6 @@ protected:
     }
 };
 
-#ifndef STX_SKIA_REFERENCE
 class FailingFilter final : public SkMaskFilterBase {
 public:
     explicit FailingFilter(int& attempts) : fAttempts(attempts) {}
@@ -204,7 +201,6 @@ bool failed_filter_cleanup() {
     if (!source.extractAlpha(&extracted, &paint, nullptr, nullptr)) return false;
     return attempts == 2 && extracted.width() == 2 && extracted.height() == 2;
 }
-#endif
 
 class CacheAllocation final : public SkCachedData {
 public:
@@ -288,11 +284,7 @@ bool shader_masks(std::FILE* file) {
                 for (const int origin : {-3, 0, 5}) {
                     for (const int padding : {0, 13}) {
                         const size_t stride = static_cast<size_t>(width + padding);
-#ifdef STX_SKIA_REFERENCE
-                        const size_t extent = static_cast<size_t>(height) * stride;
-#else
                         const size_t extent = static_cast<size_t>(height - 1) * stride + width;
-#endif
                         std::vector<uint8_t> pixels(extent);
                         for (size_t i = 0; i < extent; ++i) pixels[i] = static_cast<uint8_t>(i * 79 + 23);
                         const SkIRect bounds = SkIRect::MakeXYWH(origin, -origin, width, height);
@@ -329,14 +321,12 @@ bool shader_masks(std::FILE* file) {
         const SkMask source(nullptr, SkIRect::MakeXYWH(-3, 2, 7, 5), 0, SkMask::kA8_Format);
         if (!filter.filterMask(&metadata, source, SkMatrix::I(), nullptr) || metadata.fImage != nullptr ||
             metadata.fBounds != source.fBounds || metadata.fRowBytes != 7) return false;
-#ifndef STX_SKIA_REFERENCE
         const std::array<uint8_t, 16> small{};
         const SkMask invalid(small.data(), SkIRect::MakeWH(4, 2), 2, SkMask::kA8_Format);
         SkIPoint margin = {9, 9};
         if (filter.filterMask(&metadata, invalid, SkMatrix::I(), &margin) || margin != SkIPoint{9, 9} ||
             metadata.fBounds != source.fBounds || metadata.fImage != nullptr) return false;
         if (filter.filterMask(&metadata, metadata, SkMatrix::I(), nullptr)) return false;
-#endif
     }
     std::printf("shader masks: %d cases hash=%llu PASS\n", cases, static_cast<unsigned long long>(hash));
     return true;
@@ -379,7 +369,6 @@ void draw_shape(SkCanvas& canvas, const SkPaint& paint, int shape) {
     }
 }
 
-#ifndef STX_SKIA_REFERENCE
 // One MakeBlur call and the rejection it must report.
 struct BlurRejectionCase {
     SkBlurStyle style;
@@ -418,7 +407,6 @@ bool rejection_contract() {
     }
     return true;
 }
-#endif
 
 bool rendering(std::FILE* file) {
     constexpr int width = 211;
@@ -478,7 +466,6 @@ int main(int argc, char** argv) {
         if (!file) return 2;
     }
     if (!PatchFilter::ownership() || !patch_pixels(33, false) || !patch_pixels(33, true)) return 3;
-#ifndef STX_SKIA_REFERENCE
     if (!failed_filter_cleanup()) return 6;
     if (!rejection_contract()) return 9;
     if (!padded_alpha_extent()) return 7;
@@ -486,7 +473,6 @@ int main(int argc, char** argv) {
     for (const int width : {32766, 32767, 32768, 50000}) {
         if (!patch_pixels(width, false) || !patch_pixels(width, true)) return 4;
     }
-#endif
     if (!rendering(file.get()) || !shader_masks(file.get())) return 5;
     SkGraphics::PurgeAllCaches();
     return 0;

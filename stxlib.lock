@@ -96,6 +96,17 @@
 # Windows own runtime's spin hint and barrier on arm64).
 # 2d09ccb adds stxlib#23: the CRT's math.h reaches libc++'s (Windows own runtime).
 # d4e3b31 adds stxlib#24: the Windows API headers declare every MSVC intrinsic.
+# 078f734 (checkpoint/2026-12-07-no-msys2-downstream) is ce1a0ad with the
+# Windows CI on windows-msvc and STXlib's own runtime: cmake/windows-msvc-own.cmake
+# and tools/windows_own_runtime.py (libc++ and the own runtime each cached by
+# its inputs), which stx's Windows legs build with, and the fixes of RAVEN's
+# first runs (printf standard rounding, host-free and order-free test inputs,
+# the thread_local and MCP test fixes).
+# 808ef01 is STXlib main after stxlib#26: 078f734 with 7a45dfc (exception types
+# recorded on the own MSVC runtime; _fltused and __chkstk known ABI symbols in the scans).
+# 5f538a1 is STXlib main after stxlib#27 (the CRT headers follow MSVC's include graph)
+# and stxlib#29 (the MAKELANGID family and COM_DECLSPEC_NOTHROW, on cd6f71a: synchronous
+# frames pass over structured exceptions).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "ce1a0adb12f72050a0169965092c8bf653a64fcd"
+commit = "5f538a17a5519f588ef6762abe171a670ccd9ea5"

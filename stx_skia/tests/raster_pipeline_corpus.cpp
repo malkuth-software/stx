@@ -13,9 +13,7 @@
 #include "src/core/SkArenaAlloc.h"
 #include "src/core/SkRasterPipeline.h"
 #include "src/core/SkRasterPipelineOpContexts.h"
-#ifndef STX_SKIA_REFERENCE
 #include "src/core/SkRasterPipelineOpContextTypes.h"
-#endif
 #include "src/core/SkRasterPipelineOpList.h"
 
 #include <array>
@@ -31,7 +29,6 @@
 
 extern bool gForceHighPrecisionRasterPipeline;
 
-#ifndef STX_SKIA_REFERENCE
 // run() repoints memory contexts for row tails, so the load and store helpers refuse const ones.
 template <typename Context>
 concept LoadsFrom = requires(SkRasterPipeline& pipeline, Context context) {
@@ -78,7 +75,6 @@ static_assert(stage_receives<SkRasterPipelineOp::load_src, true, const float*>()
 static_assert(stage_receives<SkRasterPipelineOp::load_src, false, const uint16_t*>());
 static_assert(stage_receives<SkRasterPipelineOp::store_src, false, uint16_t*>());
 static_assert(stage_receives<SkRasterPipelineOp::gamma_, true, const skcms_TransferFunction*>());
-#endif
 
 namespace {
 
@@ -122,7 +118,6 @@ void op_names(Output& output) {
     ++output.cases;
 }
 
-#ifndef STX_SKIA_REFERENCE
 // Every op index has a distinct, non-empty name, and lowp ops are a prefix of all ops.
 bool every_op_named() {
     std::set<std::string> names;
@@ -134,7 +129,6 @@ bool every_op_named() {
                         kNumRasterPipelineLowpOps <= kNumRasterPipelineHighpOps;
     return prefix;
 }
-#endif
 
 std::vector<uint8_t> pattern_pixels(size_t bytes, uint32_t seed) {
     std::vector<uint8_t> pixels(bytes, 0);
@@ -344,9 +338,7 @@ void emboss_corpus(Output& output) {
 int main(int argc, char** argv) {
     if (argc != 1 && argc != 2) return 2;
     Output output{};
-#ifndef STX_SKIA_REFERENCE
     if (!every_op_named()) { std::puts("raster pipeline op names failed"); return 1; }
-#endif
     op_names(output);
     conversion_corpus(output);
     constant_corpus(output);

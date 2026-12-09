@@ -42,7 +42,6 @@ bool ordinary_case() {
     return alpha > 0 && alpha < 255;
 }
 
-#ifndef STX_SKIA_REFERENCE
 bool sample_gradient_clip(int width, int deviceOffset, int sampleX, uint8_t& alpha) {
     const SkImageInfo info = SkImageInfo::MakeN32Premul(width, 2);
     sk_sp<SkSurface> surface = SkSurfaces::Raster(info);
@@ -102,16 +101,13 @@ bool reused_clip_destination_case() {
     source.translate(2, 0, &destination);
     return destination.clipShader() != nullptr;
 }
-#endif
 }
 
 int main() {
     bool valid = ordinary_case();
-#ifndef STX_SKIA_REFERENCE
     valid = tiled_case() && valid;
     valid = translated_gradient_case() && valid;
     valid = reused_clip_destination_case() && valid;
-#endif
     if (!valid) {
         std::fputs("tiled clip shader mismatch\n", stderr);
         return 1;

@@ -108,13 +108,11 @@ bool selected_factory() {
     SkMipmap::Level level{};
     if (!(*chain).getLevel(0, &level)) return false;
     if (level.fPixmap.getColor(0, 0) != SK_ColorRED) return false;
-#ifndef STX_SKIA_REFERENCE
     std::unique_ptr<SkMipmapDownSampler> sampler = SkMipmap::MakeDownSampler(source);
     const SkPixmap empty{};
     (*sampler).buildLevel(level.fPixmap, empty);
     if (level.fPixmap.getColor(0, 0) != SK_ColorRED) return false;
     (*sampler).buildLevel(empty, source);
-#endif
     return true;
 }
 }

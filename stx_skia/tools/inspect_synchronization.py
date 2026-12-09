@@ -22,7 +22,7 @@ extern "C" void once_call(SkOnce& once, int& value) { once(mark, value); }
 def main():
     source = Path("build/synchronization-probe.cpp").resolve()
     source.write_text(SOURCE)
-    for profile in ("baseline", "candidate"):
+    for profile in ("candidate",):
         commands = json.loads(Path(f"build/{profile}/compile_commands.json").read_text())
         entry = next(row for row in commands if row["file"].endswith("/tests/synchronization.cpp"))
         args = shlex.split(entry["command"])

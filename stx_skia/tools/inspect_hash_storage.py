@@ -1,10 +1,10 @@
-"""Emit paired native assembly for the bounded hash workloads."""
+"""Emit native assembly for the bounded hash workloads."""
 import json
 from pathlib import Path
 import shlex
 import subprocess
 
-for profile in ("candidate", "baseline"):
+for profile in ("candidate",):
     commands = json.loads(Path(f"build/{profile}/compile_commands.json").read_text())
     entry = next(row for row in commands if row["file"].endswith("/tests/hash_storage.cpp"))
     args = shlex.split(entry["command"])

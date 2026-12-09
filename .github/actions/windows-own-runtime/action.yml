@@ -1,0 +1,72 @@
+name: STXlib's own Windows runtime
+description: >-
+  Owner ruling (2026-12-07, option 2): stx's Windows legs build for clang's
+  windows-msvc target on STXlib's own runtime (its CRT and Windows API
+  headers, its import libraries, a static libc++), with no Visual C++ tools,
+  no Windows SDK and no MinGW. Checks STXlib out at the commit stxlib.lock
+  names, restores libc++ and the own runtime from caches keyed by their
+  inputs before any configure (STXlib's tools/windows_own_runtime.py key;
+  each is built only on a miss, so a warm job builds neither), then points
+  CMAKE_TOOLCHAIN_FILE (which CMake reads for every new build tree) at
+  STXlib's cmake/windows-msvc-own.cmake for the job's later steps. Use it
+  after template_harness's windows-tools action, which puts the pinned LLVM
+  22.1.8, CMake and Ninja on PATH.
+inputs:
+  arch:
+    description: The Windows target, x64 or arm64.
+    default: x64
+runs:
+  using: composite
+  steps:
+    # The same read as cmake/Stxlib.cmake: one repository and one 40-character
+    # commit line.
+    - id: lock
+      shell: bash
+      run: |
+        repository=$(sed -n 's/^repository = "\([A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]*\)"$/\1/p' stxlib.lock)
+        commit=$(sed -n 's/^commit = "\([0-9a-f]\{40\}\)"$/\1/p' stxlib.lock)
+        if [ -z "$repository" ] || [ -z "$commit" ]; then
+          echo "windows-own-runtime: stxlib.lock needs repository = \"owner/name\" and a 40-character commit" >&2
+          exit 1
+        fi
+        echo "repository=$repository" >> "$GITHUB_OUTPUT"
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v4
+      with:
+        repository: ${{ steps.lock.outputs.repository }}
+        ref: ${{ steps.lock.outputs.commit }}
+        path: .build/stxlib-runtime-source
+        persist-credentials: false
+    - id: key
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+      run: python -B .build/stxlib-runtime-source/tools/windows_own_runtime.py key --arch "$ARCH" --out .build/own-runtime --github-output
+    - uses: actions/cache@v4
+      with:
+        path: ${{ steps.key.outputs.libcxx_path }}
+        key: ${{ steps.key.outputs.libcxx_key }}
+    - uses: actions/cache@v4
+      with:
+        path: ${{ steps.key.outputs.runtime_path }}
+        key: ${{ steps.key.outputs.runtime_key }}
+    - shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+      run: |
+        set -eu
+        python -B .build/stxlib-runtime-source/tools/windows_own_runtime.py build --arch "$ARCH" --out .build/own-runtime --jobs 4 --github-env
+        toolchain=$(sed -n 's/^STXLIB_WINDOWS_TOOLCHAIN=//p' "$GITHUB_ENV" | tail -1)
+        toolchain=${toolchain//\\//}
+        test -f "$toolchain"
+        echo "CMAKE_TOOLCHAIN_FILE=$toolchain" >> "$GITHUB_ENV"
+        echo "CMAKE_TOOLCHAIN_FILE=$toolchain"
+        # The compilers by full path: a bare -DCMAKE_CXX_COMPILER=clang++ is an
+        # untyped cache entry, which the toolchain file's FILEPATH entry makes
+        # absolute against the build's working directory (D:/a/stx/stx/clang++).
+        llvm_bin=${GUI_FORMS_WINDOWS_LLVM_BIN//\\//}
+        test -f "$llvm_bin/clang.exe"
+        test -f "$llvm_bin/clang++.exe"
+        echo "CC=$llvm_bin/clang.exe" >> "$GITHUB_ENV"
+        echo "CXX=$llvm_bin/clang++.exe" >> "$GITHUB_ENV"
+        echo "CC=$llvm_bin/clang.exe CXX=$llvm_bin/clang++.exe"
