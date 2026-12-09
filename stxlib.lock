@@ -115,6 +115,7 @@
 # the pool's counted wake (f03b15e), the pinned LLVM 23.1.7 (185c708) and the
 # Emscripten notes (de717ec).
 # 673af7c is 5dfda25 with harness.lock at template_harness main (LLVM 23.1.7 on every host).
+# dc3274e adds pool-claim-order (e69692c): AtomicPool's claim order as a checked contract.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "673af7ca9fdda47ff2d0117fb2a38568943afd6d"
+commit = "dc3274efb733978739d25ab87f253ba018bf1f01"
