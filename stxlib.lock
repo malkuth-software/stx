@@ -116,6 +116,7 @@
 # Emscripten notes (de717ec).
 # 673af7c is 5dfda25 with harness.lock at template_harness main (LLVM 23.1.7 on every host).
 # dc3274e adds pool-claim-order (e69692c): AtomicPool's claim order as a checked contract.
+# 6790bc2: io frees a stream's slot after the record's last touch (sanitizer run race).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "dc3274efb733978739d25ab87f253ba018bf1f01"
+commit = "6790bc266c0908b6e8cf8905b5a17984e0b81cc6"
