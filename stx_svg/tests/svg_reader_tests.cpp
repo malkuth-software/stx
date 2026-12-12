@@ -216,6 +216,27 @@ void test_validation_and_pack() {
     CHECK(error == stx_svg::OpenError::none && pack.count() == 2U);
     CHECK(pack.find("b/second") == 1U && pack.find("missing") == pack.count());
     CHECK(pack.drawing(pack.find("a")).draws().size() == 1U);
+    std::vector<std::byte> overlap = bytes;
+    stx_svg::PackHeader pack_header{};
+    std::memcpy(&pack_header, overlap.data(), sizeof(pack_header));
+    pack_header.names_offset = 0U;
+    std::memcpy(overlap.data(), &pack_header, sizeof(pack_header));
+    const stx_svg::Pack header_names = stx_svg::Pack::open(overlap, error);
+    CHECK(error == stx_svg::OpenError::bad_table && !header_names.valid());
+    pack_header.names_offset = 0xFFFFFFFFU;
+    std::memcpy(overlap.data(), &pack_header, sizeof(pack_header));
+    const stx_svg::Pack outside_names = stx_svg::Pack::open(overlap, error);
+    CHECK(error == stx_svg::OpenError::bad_table && !outside_names.valid());
+    overlap = bytes;
+    stx_svg::PackEntry first_entry{};
+    stx_svg::PackEntry second_entry{};
+    std::memcpy(&first_entry, overlap.data() + pack_header.entries_offset, sizeof(first_entry));
+    std::memcpy(&second_entry, overlap.data() + pack_header.entries_offset + sizeof(first_entry), sizeof(second_entry));
+    second_entry.drawing_offset = first_entry.drawing_offset;
+    second_entry.drawing_bytes = first_entry.drawing_bytes;
+    std::memcpy(overlap.data() + pack_header.entries_offset + sizeof(first_entry), &second_entry, sizeof(second_entry));
+    const stx_svg::Pack shared_run = stx_svg::Pack::open(overlap, error);
+    CHECK(error == stx_svg::OpenError::bad_record && !shared_run.valid());
     const std::vector<stx_svg::PackInput> twice{{"a", first.drawing().bytes()}, {"a", second.drawing().bytes()}};
     CHECK(!stx_svg::write_pack(twice, bytes));
     // A damaged verb is refused by open.
@@ -291,7 +312,53 @@ void test_masks() {
     CHECK(alpha_masks == 1U);
 }
 
+// Deterministic outlines separate SVG positioning from the host font.
+struct MeasureLetters final : stx_svg::TextSource {
+    bool outline(std::string_view text, const stx_svg::TextStyle& style,
+                 stx_svg::TextOutline& result) noexcept override {
+        static constexpr stx_svg::Verb verbs[]{stx_svg::Verb::move, stx_svg::Verb::line,
+                                               stx_svg::Verb::line, stx_svg::Verb::close};
+        static constexpr stx_svg::Point points[]{{0, 0}, {1, 0}, {0, -1}};
+        CHECK(style.size == 20 && style.weight == 700 && style.italic);
+        CHECK(text == "A" || text == "&" || text == "C");
+        result = {verbs, points, 10};
+        return true;
+    }
+};
+
+void test_text_and_selection() {
+    constexpr std::string_view xml =
+        "<svg width='120' height='60'><style>.heavy{font-weight:bold}</style>"
+        "<rect width='120' height='60'/><g id='g' class='heavy' font-style='italic' transform='translate(4 0)'>"
+        "<text font-size='20' x='60' y='25' text-anchor='middle'>A<tspan id='amp' dx='2' dy='.5em'>"
+        "&amp;</tspan>C</text></g></svg>";
+    const std::span<const char> bytes(xml.data(), xml.size());
+    MeasureLetters letters;
+    const stx_svg::OwnedDrawing group = stx_svg::read_drawing(bytes, {}, {&letters, "g"});
+    CHECK(group.succeeded());
+    if (!group.succeeded()) { return; }
+    const stx_svg::Drawing& d = group.drawing();
+    CHECK(d.diagnostics().clean() && d.draws().size() == 3);
+    if (d.draws().size() != 3) { return; }
+    CHECK(d.maps()[d.draws()[0].map].e == 48);
+    CHECK(d.maps()[d.draws()[1].map].e == 60);
+    CHECK(d.maps()[d.draws()[2].map].e == 70);
+    CHECK(d.maps()[d.draws()[2].map].f == 35);
+    const stx_svg::OwnedDrawing item = stx_svg::read_drawing(bytes, {}, {&letters, "amp"});
+    CHECK(item.succeeded() && item.drawing().draws().size() == 1);
+    if (item.succeeded() && !item.drawing().draws().empty()) {
+        CHECK(item.drawing().maps()[item.drawing().draws()[0].map].e == 60);
+    }
+    CHECK(stx_svg::read_drawing(bytes, {}, {&letters, "absent"}).failure().error ==
+          stx_svg::ReadError::missing_element);
+    stx_svg::Limits limits{};
+    limits.points = 2;
+    CHECK(stx_svg::read_drawing(bytes, limits, {&letters, "amp"}).failure().error ==
+          stx_svg::ReadError::points_exceeded);
+}
+
 int main() {
+    test_text_and_selection();
     test_masks();
     test_shapes();
     test_cascade();

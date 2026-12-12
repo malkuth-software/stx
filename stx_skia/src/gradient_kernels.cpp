@@ -235,39 +235,11 @@ template <bool one_span>
     return stops == 2U ? shade_for_shape<true>(field) : shade_for_shape<false>(field);
 }
 
-// One target pixel with colour `colour` blended at `weight` (0..65280).
-inline void blend_pixel(std::uint8_t* const pixel, const std::uint32_t colour, const std::uint32_t weight,
-                        const bool opaque_target) noexcept {
-    std::uint32_t source = colour;
-    if (weight != full_weight) {
-        source = 0U;
-        for (std::uint32_t shift = 0U; shift < 32U; shift += 8U) {
-            const std::uint32_t channel = (colour >> shift) & 0xFFU;
-            source |= ((channel * weight + 32640U) / 65280U) << shift;
-        }
-    }
-    const std::uint32_t alpha = source >> 24U;
-    if (alpha == 255U) {
-        std::memcpy(pixel, &source, 4U);
-        return;
-    }
-    if (source == 0U) return;
-    const std::uint32_t keep = 255U - alpha;
-    std::array<std::uint8_t, 4> out{};
-    for (std::uint32_t channel = 0U; channel < 4U; ++channel) {
-        const std::uint32_t own = (source >> (channel * 8U)) & 0xFFU;
-        out[channel] = static_cast<std::uint8_t>(own + blit::rounded_quotient_by_255(pixel[channel] * keep));
-    }
-    if (opaque_target) out[3] = 255U;
-    std::memcpy(pixel, out.data(), 4U);
-}
-
-// A wholly covered pixel's source-over, as blend_pixel at full weight
-// computes it, two channels at a time in 16-bit lanes: each channel
+// Source-over of a coverage-adjusted colour in two pairs of 16-bit lanes.
 // own + rounded_quotient_by_255(pixel * (255 - alpha)), kept to a byte, and
 // the alpha 255 on an opaque target (`alpha_mask`). An opaque colour gives
-// itself. The caller keeps the pixel where the colour is 0 (blend_pixel
-// leaves it). Each lane stays below 65536: 255 * 255 + 128 + 254.
+// itself. The caller keeps the pixel where the colour is 0.
+// Each lane stays below 65536: 255 * 255 + 128 + 254.
 [[nodiscard]] inline std::uint32_t over_word(const std::uint32_t colour, const std::uint32_t pixel,
                                              const std::uint32_t alpha_mask) noexcept {
     constexpr std::uint32_t lanes = 0x00FF00FFU;
@@ -384,6 +356,75 @@ inline void blend_constant(std::uint8_t* const pixels, const std::uint32_t colou
            rect.right % blit::fixed_unit == 0 && rect.bottom % blit::fixed_unit == 0;
 }
 
+// A zero result preserves even a destination whose high byte is unused.
+inline void composite(std::uint8_t* pixel, std::uint32_t src, std::uint32_t alpha_mask) noexcept {
+    std::uint32_t dest{};
+    std::memcpy(&dest, pixel, 4U);
+    const std::uint32_t out = src == 0U ? dest : over_word(src, dest, alpha_mask);
+    std::memcpy(pixel, &out, 4U);
+}
+
+// The clip and source coverage are independent of the gradient. Evaluate
+// the clip once per span through the blitter's interior/edge split. A null
+// mask denotes an entire source row at full coverage.
+void blend_span(std::uint8_t* pixels, const std::uint32_t* colours, const std::uint8_t* mask,
+                const blit::BlitClip& clip, bool whole, std::int64_t x, std::int64_t y,
+                std::int64_t count, bool opaque) noexcept {
+    std::array<std::uint16_t, chunk_pixels> weights;
+    if (whole && !mask) {
+        blend_covered(pixels, colours, count, opaque);
+        return;
+    }
+    if (!whole) {
+        const blit::CoverageBounds bounds{x, y, static_cast<std::uint32_t>(count), 1U};
+        if (!blit::write_clip_coverage(clip, bounds, weights)) { return; }
+    }
+    const std::uint32_t alpha_mask = opaque ? 0xff000000U : 0U;
+    if (!mask) {
+        // With full source coverage the factor 255 cancels. Apply the
+        // 0..256 clip in pairs of channels. 255*256+128 fits in a lane.
+        constexpr std::uint32_t lanes = 0x00ff00ffU;
+        constexpr std::uint32_t half = 0x00800080U;
+        for (std::int64_t i = 0; i < count; ++i) {
+            const std::uint32_t weight = weights[static_cast<std::size_t>(i)];
+            const std::uint32_t colour = colours[i];
+            const std::uint32_t even = (colour & lanes) * weight + half;
+            const std::uint32_t odd = ((colour >> 8U) & lanes) * weight + half;
+            const std::uint32_t src = ((even >> 8U) & lanes) | (odd & 0xff00ff00U);
+            composite(pixels + i * 4, src, alpha_mask);
+        }
+        return;
+    }
+    if (whole) {
+        // With no fractional clip, the common factor 256 cancels.
+        // Scale two channels at once with the same exact /255 rounding
+        // as over_word. Do not change the alpha of a skipped pixel.
+        constexpr std::uint32_t lanes = 0x00ff00ffU;
+        constexpr std::uint32_t half = 0x00800080U;
+        for (std::int64_t i = 0; i < count; ++i) {
+            const std::uint32_t colour = colours[i];
+            const std::uint32_t even = (colour & lanes) * mask[i] + half;
+            const std::uint32_t odd = ((colour >> 8U) & lanes) * mask[i] + half;
+            const std::uint32_t low = ((even + ((even >> 8U) & lanes)) >> 8U) & lanes;
+            const std::uint32_t high = (odd + ((odd >> 8U) & lanes)) & 0xff00ff00U;
+            const std::uint32_t src = low | high;
+            composite(pixels + i * 4, src, alpha_mask);
+        }
+        return;
+    }
+    // Both masks contribute. Round their combined weight only once.
+    for (std::int64_t i = 0; i < count; ++i) {
+        const std::uint32_t weight = mask[i] * weights[static_cast<std::size_t>(i)];
+        const std::uint32_t colour = colours[i];
+        std::uint32_t src = 0;
+        for (std::uint32_t shift = 0; shift < 32; shift += 8) {
+            const std::uint32_t channel = (colour >> shift) & 255U;
+            src |= ((channel * weight + full_weight / 2U) / full_weight) << shift;
+        }
+        composite(pixels + i * 4, src, alpha_mask);
+    }
+}
+
 void draw_row(const blit::BlitTarget& target, const blit::BlitClip& clip, const GradientRow& row) {
     blit::PixelRect area = row.area;
     const bool whole_clip = whole_pixel_clip(clip);
@@ -425,6 +466,20 @@ void draw_row(const blit::BlitTarget& target, const blit::BlitClip& clip, const 
     // field is invariant down the column, shade once and reuse the chunk.
     // Destination pixels still belong to individual rows.
     const bool down = row.field.uy == 0.0 && (linear || row.field.vy == 0.0);
+    if (down && !constant && (!covered || !whole_clip) && area.bottom - area.top > 1) {
+        for (std::int64_t x = area.left; x < area.right; x += chunk_pixels) {
+            const std::int64_t count = std::min(chunk_pixels, area.right - x);
+            shade(row.field, ramp, x, area.top, count, places.data(), colours.data());
+            for (std::int64_t y = area.top; y < area.bottom; ++y) {
+                const std::uint8_t* const mask = covered ? nullptr :
+                    row.coverage.pixels.data() + static_cast<std::size_t>(y - row.coverage.top) * row.coverage.row_bytes +
+                    static_cast<std::size_t>(x - row.coverage.left);
+                std::uint8_t* const pixels = target.pixels + static_cast<std::size_t>(y) * target.row_bytes + x * 4;
+                blend_span(pixels, colours.data(), mask, clip, whole_clip, x, y, count, target.opaque);
+            }
+        }
+        return;
+    }
     if (down && !constant && covered && whole_clip && area.bottom - area.top > 1) {
         for (std::int64_t x = area.left; x < area.right; x += chunk_pixels) {
             const std::int64_t count = std::min(chunk_pixels, area.right - x);
@@ -481,20 +536,9 @@ void draw_row(const blit::BlitTarget& target, const blit::BlitClip& clip, const 
             const std::int64_t count = std::min(chunk_pixels, area.right - x);
             if (!constant) shade(row.field, ramp, x, y, count, places.data(), colours.data());
             std::uint8_t* const pixels = line + static_cast<std::size_t>(x) * 4U;
-            if (covered && whole_clip) {
-                blend_covered(pixels, colours.data(), count, target.opaque);
-                continue;
-            }
-            for (std::int64_t index = 0; index < count; ++index) {
-                const std::int64_t column = x + index;
-                const std::uint32_t coverage =
-                    covered ? 255U : coverage_row[static_cast<std::size_t>(column - row.coverage.left)];
-                const std::uint32_t clipped = whole_clip ? 256U : blit::clip_coverage(clip, column, y);
-                const std::uint32_t weight = coverage * clipped;
-                if (weight == 0U) continue;
-                blend_pixel(pixels + static_cast<std::size_t>(index) * 4U, colours[static_cast<std::size_t>(index)],
-                            weight, target.opaque);
-            }
+            const std::uint8_t* const mask = covered ? nullptr :
+                coverage_row + static_cast<std::size_t>(x - row.coverage.left);
+            blend_span(pixels, colours.data(), mask, clip, whole_clip, x, y, count, target.opaque);
         }
     }
 }

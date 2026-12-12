@@ -65,3 +65,27 @@ rmdir "$ref"
 The mirror retains the checked reference under stx_skia/build/tune for
 repeat runs. That directory also holds rows.csv and the compiler's loop
 vectorization reports.
+
+For the CPU gradient, mask, blur and shadow comparison, run from the STX
+root. Run save once on the baseline before editing the kernels. It keeps
+the four source files in stx_skia/build/paint-sweep/reference on the M4
+and refuses to replace an existing reference. Reuse it for repeat runs.
+
+```sh
+~/.local/bin/m4build -- /opt/homebrew/bin/python3 -B stx_skia/tools/paint_sweep.py save
+~/.local/bin/m4build -- bash -ec '
+    export PATH=/opt/homebrew/opt/llvm/bin:/opt/homebrew/bin:$PATH
+    cd stx_skia
+    b=build/paint-sweep/native
+    cmake -G Ninja -S . -B "$b" -DCMAKE_BUILD_TYPE=Release \
+        -DCMAKE_C_COMPILER=/opt/homebrew/opt/llvm/bin/clang \
+        -DCMAKE_CXX_COMPILER=/opt/homebrew/opt/llvm/bin/clang++ \
+        -DSTX_SKIA_TESTS=OFF -DSTX_SKIA_INSTALL=OFF
+    cmake --build "$b" -j7'
+~/.local/bin/m4build -- /opt/homebrew/bin/python3 -B stx_skia/tools/paint_sweep.py before after checked
+```
+
+Both variants link the same native Release archives. The checked run
+instruments the four kernel objects and the probe with ASan and UBSan
+(excluding vptr). Compare Release timings only. Both runs compare all
+captured bytes against the reference.

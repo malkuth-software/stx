@@ -6,7 +6,7 @@
 // matching rules by specificity then order, the style attribute (CSS 2.1
 // 6.4.4; SVG 1.1 6.4). `!important` is read and ignored.
 
-#include "stx_svg/drawing.hpp"
+#include "stx_svg/reader.hpp"
 
 #include "values.hpp"
 
@@ -22,6 +22,7 @@ inline constexpr std::size_t rule_classes = 4U;
 
 // Properties a child inherits.
 struct InheritedStyle final {
+    TextStyle text{};
     PaintSpec fill{PaintSpecKind::colour, Colour{0U, 0U, 0U, 255U}, {}, PaintSpecKind::none, Colour{}};
     PaintSpec stroke{};
     float fill_opacity{1.0F};

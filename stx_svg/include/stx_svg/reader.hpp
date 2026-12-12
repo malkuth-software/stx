@@ -47,6 +47,58 @@ class Document;
 
 namespace stx_svg {
 
+// The reader owns positioning and the SVG cascade. The host supplies
+// shaping and font selection. Returned outlines use baseline-relative SVG
+// coordinates (positive y down) and are borrowed until the next call.
+// Both walks must see the same metrics. No font or source text is retained
+// in a drawing, and no new drawing-pack records are required.
+struct TextPosition final {
+    float x{}, y{}, rotation{};
+    bool absolute_x{}, absolute_y{}, rotated{};
+};
+
+struct TextStyle final {
+    std::span<const TextPosition> positions{};
+    std::string_view family{"sans-serif"};
+    float size{16.0F};
+    float spacing{};
+    float word_spacing{};
+    float anchor{};
+    std::uint16_t weight{400};
+    bool italic{};
+    bool rtl{};
+    bool preserve{};
+    bool leading_space{};
+    float rotation{};
+    float target_length{};
+    bool stretch{};
+    // The baseline of one textPath run, resolved in its local system.
+    std::string_view baseline{};
+    Map baseline_map{};
+    float start_offset{};
+    bool offset_fraction{};
+};
+
+struct TextOutline final {
+    std::span<const Verb> verbs{};
+    std::span<const Point> points{};
+    float advance{};
+};
+
+class TextSource {
+public:
+    virtual ~TextSource() = default;
+    [[nodiscard]] virtual bool outline(std::string_view utf8, const TextStyle& style,
+                                       TextOutline& result) noexcept = 0;
+};
+
+// Borrowed for both walks. An empty element selects the complete document.
+// The selected subtree retains ancestor transforms, styles, clips and masks.
+struct ReadOptions final {
+    TextSource* text{};
+    std::string_view element{};
+};
+
 // Each a named refusal when exceeded (DESIGN.md, "Limits").
 struct Limits final {
     std::size_t input_bytes{static_cast<std::size_t>(16) * 1024 * 1024};
@@ -117,6 +169,7 @@ enum class ReadError : std::uint8_t {
     out_of_memory = 18,
     // The writing walk disagreed with the counting walk: a defect.
     internal = 19,
+    missing_element = 20,
 };
 
 [[nodiscard]] std::string_view read_error_name(ReadError error) noexcept;
@@ -133,12 +186,27 @@ struct ReadFailure final {
 inline constexpr std::size_t reader_block_alignment = 16U;
 
 namespace detail {
+// What parse() learns for sizing the work block.
+struct Census final {
+    std::size_t nodes{0U};
+    std::size_t ids{0U};
+    std::size_t rules{0U};
+    std::size_t shapes{0U};
+    std::size_t gradients{0U};
+    std::size_t frames{0U};
+    std::size_t path_verbs{0U};
+    std::size_t path_points{0U};
+    std::size_t chunks{};
+    std::size_t positions{};
+};
+
 struct ReaderTables;
 } // namespace detail
 
 class Reader final {
 public:
     Reader() noexcept = default;
+    explicit Reader(ReadOptions options) noexcept : options_(options) {}
     Reader(const Reader&) = delete;
     Reader& operator=(const Reader&) = delete;
     Reader(Reader&&) = delete;
@@ -169,6 +237,8 @@ private:
         failed = 4,
     };
 
+    detail::Census census_{};
+    ReadOptions options_{};
     Limits limits_{};
     Stage stage_{Stage::fresh};
     stxlib::xml::Storage* storage_{nullptr};
@@ -183,6 +253,7 @@ class OwnedDrawing;
 // The four steps with allocated blocks (freed before it returns, but for
 // the drawing's).
 [[nodiscard]] OwnedDrawing read_drawing(std::span<const char> svg, const Limits& limits = Limits{});
+[[nodiscard]] OwnedDrawing read_drawing(std::span<const char> svg, const Limits& limits, ReadOptions options);
 
 // A drawing in blocks it owns.
 class OwnedDrawing final {
@@ -203,7 +274,7 @@ public:
     [[nodiscard]] static OwnedDrawing adopt(std::span<const std::byte> bytes, OpenError& error);
 
 private:
-    friend OwnedDrawing read_drawing(std::span<const char> svg, const Limits& limits);
+    friend OwnedDrawing read_drawing(std::span<const char> svg, const Limits& limits, ReadOptions options);
 
     struct alignas(reader_block_alignment) Chunk final {
         std::byte bytes[reader_block_alignment];

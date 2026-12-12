@@ -1853,10 +1853,30 @@ bool write_clip_coverage(const BlitClip& clip, const CoverageBounds& bounds,
     for (std::int64_t y = whole.top; y < whole.bottom; ++y) {
         std::uint16_t* const line = coverage.data() + static_cast<std::size_t>(y - whole.top) * bounds.width;
         const ColumnSpan span = interior_span(interior, y);
-        for (std::int64_t x = whole.left; x < whole.right; ++x) {
-            const bool inside = x >= span.from && x < span.to && !clip.mask.has_value();
-            const std::int64_t value = inside ? unit : prepared_clip_coverage(clip, x, y);
-            line[static_cast<std::size_t>(x - whole.left)] = static_cast<std::uint16_t>(value);
+        // Only the edge spans require geometric coverage. In the
+        // interior the product with full coverage is the mask itself.
+        const std::int64_t first = span.from < span.to ? span.from : whole.right;
+        const std::int64_t last = span.from < span.to ? span.to : whole.right;
+        for (std::int64_t x = whole.left; x < first; ++x) {
+            line[x - whole.left] = static_cast<std::uint16_t>(prepared_clip_coverage(clip, x, y));
+        }
+        if (first < last) {
+            if (clip.mask) {
+                // clip_limit includes the mask bounds, so this entire
+                // span belongs to one contiguous row of the mask.
+                const CoverageClipView& mask = *clip.mask;
+                const std::size_t start = static_cast<std::size_t>(y - mask.top) * mask.width +
+                                          static_cast<std::size_t>(first - mask.left);
+                const std::uint16_t* const from = mask.coverage.data() + start;
+                for (std::int64_t x = first; x < last; ++x) {
+                    line[x - whole.left] = std::min<std::uint16_t>(256U, from[x - first]);
+                }
+            } else {
+                std::fill(line + (first - whole.left), line + (last - whole.left), std::uint16_t{256});
+            }
+        }
+        for (std::int64_t x = last; x < whole.right; ++x) {
+            line[x - whole.left] = static_cast<std::uint16_t>(prepared_clip_coverage(clip, x, y));
         }
     }
     return true;
