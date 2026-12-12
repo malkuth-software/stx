@@ -42,3 +42,26 @@ converted; `tools/check_stx_skia_style.py` checks every C++ file in
 
 Workers commit on local branches and never push; the coordinator folds and
 lands them (template_harness `docs/workflow.md`).
+
+## M4 CPU kernel checks
+
+Run from the stx root. The check runs blit, gradient and glyph contracts in
+release and with ASan plus UBSan. The second run compares gradient and glyph
+outputs and timings against the pinned GUI.Forms intake. Keep the reference
+outside the package so the style gate sees only the current sources.
+
+```sh
+cxx=/Volumes/Storage/gui_forms_integration/san-399797694/.toolchain/llvm-23.1.7-gf1-macos-arm64-1f451cec03ff7e8f/bin/clang++
+~/.local/bin/m4build -- env CXX="$cxx" bash stx_skia/tools/compare_rows.sh check
+ref=$(mktemp -d .row-reference.XXXXXX)
+for kind in gradient glyph; do
+    git show "f02cbd9a6ece4de6df60c87805ee0275b237fce9:stx_skia/src/${kind}_kernels.cpp" > "$ref/base-$kind.cpp"
+done
+~/.local/bin/m4build -- env CXX="$cxx" bash stx_skia/tools/compare_rows.sh rows "$ref"
+rm "$ref/base-gradient.cpp" "$ref/base-glyph.cpp"
+rmdir "$ref"
+```
+
+The mirror retains the checked reference under stx_skia/build/tune for
+repeat runs. That directory also holds rows.csv and the compiler's loop
+vectorization reports.

@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <span>
 
 namespace stx_skia::gradient {
@@ -353,8 +354,10 @@ inline void blend_constant(std::uint8_t* const pixels, const std::uint32_t colou
         coverage.height > blit::maximum_extent || coverage.row_bytes < coverage.width) {
         return false;
     }
-    const std::size_t needed = (static_cast<std::size_t>(coverage.height) - 1U) * coverage.row_bytes + coverage.width;
-    return coverage.pixels.size() >= needed;
+    constexpr std::int64_t limit = std::numeric_limits<std::int64_t>::max();
+    if (coverage.left > limit - coverage.width || coverage.top > limit - coverage.height) return false;
+    return coverage.pixels.size() >= coverage.width &&
+           coverage.height - 1U <= (coverage.pixels.size() - coverage.width) / coverage.row_bytes;
 }
 
 [[nodiscard]] bool valid_row(const blit::BlitTarget& target, const GradientRow& row) noexcept {
@@ -410,14 +413,55 @@ void draw_row(const blit::BlitTarget& target, const blit::BlitClip& clip, const 
     const RampView ramp{row.ramp.offsets.data(), row.ramp.offsets.size(), row.ramp.samples.data(),
                         row.ramp.samples.size() - 1U, steps_per_unit.data()};
     const ShadeChunk shade = shade_for(row.field, row.ramp.offsets.size());
-    // A field the same along a row: every pixel of a row takes the place
-    // of its first (ux * x and vx * x are 0), so one colour per row; and a
-    // ramp of one stop is its one colour everywhere.
-    const bool across = row.field.ux == 0.0 && row.field.vx == 0.0;
+    // A constant row needs only the colour at its first pixel.
+    // Linear position uses only u, even when v varies.
+    const bool linear = row.field.shape == Shape::linear;
+    const bool across = row.field.ux == 0.0 && (linear || row.field.vx == 0.0);
     const bool constant = across || row.ramp.offsets.size() == 1U;
     // Left uninitialised: each chunk's shading writes what it reads.
     std::array<std::uint32_t, chunk_pixels> colours;
     std::array<double, chunk_pixels> places;
+    // Keep the same chunk boundaries and sample coordinates. When the
+    // field is invariant down the column, shade once and reuse the chunk.
+    // Destination pixels still belong to individual rows.
+    const bool down = row.field.uy == 0.0 && (linear || row.field.vy == 0.0);
+    if (down && !constant && covered && whole_clip && area.bottom - area.top > 1) {
+        for (std::int64_t x = area.left; x < area.right; x += chunk_pixels) {
+            const std::int64_t count = std::min(chunk_pixels, area.right - x);
+            shade(row.field, ramp, x, area.top, count, places.data(), colours.data());
+            // Classify once per chunk. Opaque spans overwrite without a
+            // read. For partial alpha throughout, the inner loop needs
+            // neither a transparency test nor an opaque branch.
+            std::uint32_t least = 0xffffffffU;
+            std::uint32_t most = 0U;
+            for (std::int64_t index = 0; index < count; ++index) {
+                const std::uint32_t colour = colours[static_cast<std::size_t>(index)];
+                least = std::min(least, colour);
+                most = std::max(most, colour);
+            }
+            if (most == 0U) continue;
+            const std::uint32_t alpha_mask = target.opaque ? 0xff000000U : 0U;
+            for (std::int64_t y = area.top; y < area.bottom; ++y) {
+                std::uint8_t* const line = target.pixels + static_cast<std::size_t>(y) * target.row_bytes;
+                std::uint8_t* const pixels = line + static_cast<std::size_t>(x) * 4U;
+                if ((least >> 24U) == 255U) {
+                    std::memcpy(pixels, colours.data(), static_cast<std::size_t>(count) * 4U);
+                } else if (least != 0U && (most >> 24U) < 255U) {
+                    for (std::int64_t index = 0; index < count; ++index) {
+                        std::uint8_t* const at = pixels + index * 4;
+                        std::uint32_t pixel = 0U;
+                        std::memcpy(&pixel, at, 4U);
+                        const std::uint32_t colour = colours[static_cast<std::size_t>(index)];
+                        const std::uint32_t blended = over_word(colour, pixel, alpha_mask);
+                        std::memcpy(at, &blended, 4U);
+                    }
+                } else {
+                    blend_covered(pixels, colours.data(), count, target.opaque);
+                }
+            }
+        }
+        return;
+    }
     for (std::int64_t y = area.top; y < area.bottom; ++y) {
         std::uint8_t* const line = target.pixels + static_cast<std::size_t>(y) * target.row_bytes;
         // The plane's row, once per row: the area lies within the plane.

@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <span>
 #include <vector>
@@ -283,6 +284,38 @@ bool check_fills(corpus::Sequence& sequence) {
 
 bool near(const double a, const double b, const double tolerance) { return std::abs(a - b) <= tolerance; }
 
+// A partial final chunk, unaligned rows, and distinct destination
+// bytes catch accidental reuse of the blended result across rows.
+bool check_repeated_rows(corpus::Sequence& sequence) {
+    constexpr std::size_t stride = 259U * 4U + 7U;
+    std::vector<std::uint8_t> drawn(stride * 5U);
+    const blit::BlitClip clip = blit::clip_of_pixels(blit::PixelRect{1, 1, 258, 5});
+    for (const gradient::Shape shape : {gradient::Shape::linear, gradient::Shape::radial,
+                                        gradient::Shape::conic, gradient::Shape::focal}) {
+        for (std::size_t index = 0U; index < 64U; ++index) {
+            Made made = make_case(sequence, shape);
+            made.row.area = blit::PixelRect{0, 0, 259, 5};
+            made.row.coverage = {};
+            made.row.field.ux = 0.0078125;
+            made.row.field.uy = 0.0;
+            if (shape != gradient::Shape::linear) made.row.field.vy = 0.0;
+            for (std::uint8_t& byte : drawn) byte = static_cast<std::uint8_t>(sequence.next());
+            std::vector<std::uint8_t> expected = drawn;
+            const bool opaque = index % 2U == 0U;
+            const blit::BlitTarget target{drawn.data(), stride, 259U, 5U, opaque};
+            const blit::BlitTarget reference{expected.data(), stride, 259U, 5U, opaque};
+            fill_reference(reference, clip, made.row);
+            const blit::BlitStatus status =
+                gradient::fill_gradient(target, clip, std::span<const gradient::GradientRow>(&made.row, 1U));
+            if (status != blit::BlitStatus::success || drawn != expected) {
+                std::printf("repeated gradient shape %d case %zu failed\n", static_cast<int>(shape), index);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool check_places() {
     gradient::Field field{};
     field.shape = gradient::Shape::linear;
@@ -391,6 +424,11 @@ bool check_refusals() {
     rows[1].coverage = blit::CoverageSource{std::span<const std::uint8_t>(untouched.data(), 10U), 8U, 8U, 8U, 0, 0};
     refused = refused_whole(target, clip, rows, pixels, untouched, "coverage that does not hold its rows") && refused;
     rows[1] = good;
+    rows[1].coverage = blit::CoverageSource{untouched, 8U, 2U, std::numeric_limits<std::size_t>::max(), 0, 0};
+    refused = refused_whole(target, clip, rows, pixels, untouched, "a wrapping stride") && refused;
+    rows[1].coverage.row_bytes = 8U;
+    rows[1].coverage.left = std::numeric_limits<std::int64_t>::max();
+    refused = refused_whole(target, clip, rows, pixels, untouched, "a wrapping right edge") && refused;
     return refused;
 }
 
@@ -398,7 +436,7 @@ bool check_refusals() {
 
 int main() {
     corpus::Sequence sequence;
-    const bool passed = check_places() && check_refusals() && check_fills(sequence);
+    const bool passed = check_places() && check_refusals() && check_fills(sequence) && check_repeated_rows(sequence);
     if (!passed) return 1;
     std::puts("gradients: every case matches its reference, every refusal leaves the target");
     return 0;
