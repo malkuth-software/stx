@@ -119,4 +119,4 @@
 # 6790bc2: io frees a stream's slot after the record's last touch (sanitizer run race).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "cfd13001c048cacf11176275492fcd39b8d5a8ad"
+commit = "5d0f3fee7bcfc82eb6052c367c6daa3fd19ddbdf"
