@@ -21,21 +21,27 @@ permissions:
 concurrency:
   group: codec-differential-${{ github.ref }}
   cancel-in-progress: true
+# Runners: a Linux x64 job runs on the self-hosted NUC (the label in the org
+# variable LINUX_X64_RUNNER) for a same-repository event, and on GitHub's
+# ubuntu-24.04 for a fork's pull request or while the variable is unset.
+# The CI freeze (org variable CI_FREEZE=1) skips the jobs that never run on the NUC.
 jobs:
   differential:
     name: ${{ matrix.check }} / ${{ matrix.architecture }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_X64_RUNNER || matrix.runner }}
     timeout-minutes: 30
     strategy:
       fail-fast: false
+      # The CI freeze (org variable CI_FREEZE=1) keeps x64 only, the
+      # architecture that runs on the self-hosted NUC (runs-on above).
       matrix:
-        architecture: [x64, arm64]
+        architecture: ${{ fromJSON(vars.CI_FREEZE == '1' && '["x64"]' || '["x64", "arm64"]') }}
         check: [inflate, inflate_strict, png]
-        include:
-          - architecture: x64
-            runner: ubuntu-24.04
-          - architecture: arm64
-            runner: ubuntu-24.04-arm
+        include: >-
+          ${{ fromJSON(vars.CI_FREEZE == '1'
+          && '[{"architecture": "x64", "runner": "ubuntu-24.04"}]'
+          || '[{"architecture": "x64", "runner": "ubuntu-24.04"},
+          {"architecture": "arm64", "runner": "ubuntu-24.04-arm"}]') }}
     steps:
       - uses: actions/checkout@v4
       # template_harness at the commit harness.lock pins, at ./template_harness:

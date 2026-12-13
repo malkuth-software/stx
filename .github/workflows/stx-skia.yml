@@ -29,6 +29,10 @@ permissions:
 concurrency:
   group: stx-skia-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# Runners: a Linux x64 job runs on the self-hosted NUC (the label in the org
+# variable LINUX_X64_RUNNER) for a same-repository event, and on GitHub's
+# ubuntu-24.04 for a fork's pull request or while the variable is unset.
+# The CI freeze (org variable CI_FREEZE=1) skips the jobs that never run on the NUC.
 jobs:
   # The push to main repeats nothing the merged pull request's run did (owner,
   # 2026-11-30: "it runs once on the actual merge and once on the pr. so it is
@@ -40,7 +44,7 @@ jobs:
   # run stays the gate and main needs no build of its own. Any other event,
   # and any failed lookup, runs in full.
   coverage:
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_X64_RUNNER || 'ubuntu-24.04' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -81,14 +85,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: ubuntu-24.04
-            shell: bash
-          - runner: ubuntu-24.04-arm
-            shell: bash
-          - runner: windows-2022
-            shell: bash
-    runs-on: ${{ matrix.runner }}
+        # The CI freeze (org variable CI_FREEZE=1) keeps the Linux x64 entry only,
+        # the one that runs on the self-hosted NUC (runs-on below).
+        include: >-
+          ${{ fromJSON(vars.CI_FREEZE == '1'
+          && '[{"runner": "ubuntu-24.04", "shell": "bash"}]'
+          || '[{"runner": "ubuntu-24.04", "shell": "bash"},
+          {"runner": "ubuntu-24.04-arm", "shell": "bash"},
+          {"runner": "windows-2022", "shell": "bash"}]') }}
+    runs-on: ${{ matrix.runner == 'ubuntu-24.04' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_X64_RUNNER || matrix.runner }}
     timeout-minutes: 90
     defaults:
       run:
