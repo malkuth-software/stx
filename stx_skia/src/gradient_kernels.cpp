@@ -371,7 +371,7 @@ void blend_span(std::uint8_t* pixels, const std::uint32_t* colours, const std::u
                 const blit::BlitClip& clip, bool whole, std::int64_t x, std::int64_t y,
                 std::int64_t count, bool opaque) noexcept {
     std::array<std::uint16_t, chunk_pixels> weights;
-    if (whole && !mask) {
+    if (whole && mask == nullptr) {
         blend_covered(pixels, colours, count, opaque);
         return;
     }
@@ -380,7 +380,7 @@ void blend_span(std::uint8_t* pixels, const std::uint32_t* colours, const std::u
         if (!blit::write_clip_coverage(clip, bounds, weights)) { return; }
     }
     const std::uint32_t alpha_mask = opaque ? 0xff000000U : 0U;
-    if (!mask) {
+    if (mask == nullptr) {
         // With full source coverage the factor 255 cancels. Apply the
         // 0..256 clip in pairs of channels. 255*256+128 fits in a lane.
         constexpr std::uint32_t lanes = 0x00ff00ffU;

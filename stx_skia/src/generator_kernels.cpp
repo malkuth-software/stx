@@ -1127,8 +1127,8 @@ GeneratorStatus gradient_pixels(const DeviceMap& map, const GradientGeometry& ge
     // per row, and a horizontal ramp needs one complete row. Keep the
     // general path's exact projection and rounding at the sampled points.
     const LinearGradient* const linear = std::get_if<LinearGradient>(&geometry);
-    const bool horizontal = linear && (*linear).from.fY == (*linear).to.fY;
-    const bool vertical = linear && (*linear).from.fX == (*linear).to.fX;
+    const bool horizontal = linear != nullptr && (*linear).from.fY == (*linear).to.fY;
+    const bool vertical = linear != nullptr && (*linear).from.fX == (*linear).to.fX;
     std::array<double, ramp_chunk> positions;
     std::array<std::int32_t, ramp_chunk> entries;
     const std::int64_t bottom = horizontal ? static_cast<std::int64_t>(area.fTop) + 1 : area.fBottom;

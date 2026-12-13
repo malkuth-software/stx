@@ -745,7 +745,7 @@ ShadowStatus walk(const RowSink& sink, const SkIRect& limit, const Coverage& cov
             const std::uint8_t* const source = plane.pixels +
                 static_cast<std::size_t>(y - plane.bounds.top()) * static_cast<std::size_t>(plane.bounds.width()) +
                 static_cast<std::size_t>(area.left() - plane.bounds.left());
-            if (!coverage.clip) {
+            if (coverage.clip == nullptr) {
                 sink_row(sink, source, area.left(), y, width);
                 continue;
             }
