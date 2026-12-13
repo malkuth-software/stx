@@ -53,7 +53,8 @@ AVX-only, SSSE3, SSE4 or AVX-512 tier.
   kept between the build's floor and the machine's ceiling, so `scalar` runs `vector128`.
   Programs that never call `SkGraphics::Init()` run the baseline.
 - **Same pixels.** The avx2_fma pipeline rounds as SSE2 does: `mad` and `nmad` round the
-  product before the add, and the fast reciprocal is the refined one
+  product before the add, the fast reciprocal is the refined one, and half floats convert in
+  software, truncating and flushing subnormals, not through F16C
   (`STX_SKIA_ML3_VECTOR128_ROUNDING`). With Skia's fused `mad` the two tiers differed on the
   workload's high-precision cases (measured 2026-11-03, Windows x64): `scaled_nearest` 560
   pixels by up to 255 (a sample on a texel boundary takes the neighbouring texel),
@@ -122,8 +123,9 @@ scalar profile exactly. A SIMD profile can differ from the scalar one for these 
   On NEON their reciprocal is an estimate refined by Newton steps, where scalar divides. On
   x86 every reciprocal and reciprocal square root divides (and takes a square root), as scalar
   does: rcpps, rsqrtps and AVX-512's rcp14 and rsqrt14 are not defined bit for bit, Intel and
-  AMD return different estimates, so pixels would depend on the CPU that drew them. NEON and AVX2
-  convert to half floats in hardware, rounding where scalar truncates. Each changes a pixel by
+  AMD return different estimates, so pixels would depend on the CPU that drew them. NEON and the
+  `x86-64-v3` profile's AVX2 convert to half floats in hardware, rounding where scalar truncates
+  (the avx2_fma tier converts as vector128 does). Each changes a pixel by
   at most one, but one level in a packed 10-bit format moves a byte by 4 or 16.
 - **NaN signs and hand-written code.** A NaN that propagates through vector code can keep a
   different operand's sign. The legacy blit rows have their own NEON and SSE2 versions.
