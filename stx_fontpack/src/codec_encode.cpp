@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 
 namespace stx_fontpack {
@@ -131,7 +132,7 @@ void normalise(const std::uint32_t* counts, std::uint32_t alphabet, std::uint16_
             if (f == 0 || (!grow && f == 1)) {
                 continue;
             }
-            double score = NAN;
+            double score = std::numeric_limits<double>::quiet_NaN();
             if (grow) {
                 score = static_cast<double>(counts[s]) * std::log2(static_cast<double>(f + 1) / f);
             } else {
