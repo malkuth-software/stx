@@ -53,8 +53,12 @@ namespace stx_svg {
 // Both walks must see the same metrics. No font or source text is retained
 // in a drawing, and no new drawing-pack records are required.
 struct TextPosition final {
-    float x{}, y{}, rotation{};
-    bool absolute_x{}, absolute_y{}, rotated{};
+    float x{};
+    float y{};
+    float rotation{};
+    bool absolute_x{};
+    bool absolute_y{};
+    bool rotated{};
 };
 
 struct TextStyle final {
@@ -92,8 +96,13 @@ public:
                                        TextOutline& result) noexcept = 0;
 };
 
-// Borrowed for both walks. An empty element selects the complete document.
-// The selected subtree retains ancestor transforms, styles, clips and masks.
+// Borrowed for both walks. An empty element selects the complete document;
+// otherwise it is an id without the '#', or an element path from the root
+// when it starts with '/': XPath's child steps, a name and its 1-based
+// position among the siblings of that name ("/svg/g[2]/path", the position 1
+// when left out). The selected subtree retains ancestor transforms, styles,
+// clips and masks. Nothing beside it is walked: the drawing of an item is
+// the same whatever the rest of the document holds.
 struct ReadOptions final {
     TextSource* text{};
     std::string_view element{};

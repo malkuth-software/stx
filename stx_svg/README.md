@@ -15,7 +15,10 @@ and packs of pre-read drawings for builds that embed their icons.
   (`stx_svg::pack_tool`).
 
 The optional third argument of `read_drawing` supplies a `TextSource` and
-an element id. An empty id selects the entire picture. XML, the cascade,
+an element: an id, or an element path from the root (`/svg/g[2]/path`,
+XPath's child steps). An empty one selects the entire picture. An item's
+drawing depends only on the item, the elements holding it and what they
+reference: the rest of the document is not walked. XML, the cascade,
 positions and references stay in the reader. The provider turns a styled
 UTF-8 run into a borrowed outline and advance. It must return consistent
 results on both the counting and writing walks. The resulting paths
