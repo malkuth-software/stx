@@ -30,12 +30,17 @@ rotate lists across nested elements, text chunks and their anchors,
 textLength over any number of runs, the runs of a textPath and the pen at
 its path's end after it, the lines of a textArea (tbreak, breaks at
 UAX #14 opportunities from `stxlib::textlayout`, greedy fill, overflow
-hidden, start at the right edge right to left), vertical text, and the
+hidden, start at the right edge right to left, columns from the right
+edge in vertical text), vertical text (on a path too), and the
 visual order of a chunk's or a line's pieces of one bidi level (UAX #9
 rule L2, with unicode-bidi as explicit formatting characters). SVG fonts
 (font, font-face, glyph, missing-glyph, hkern, vkern) are the reader's
-own: it chooses glyphs (first match in document order, arabic-form,
-orientation and lang), advances and kerns them, and draws their paths.
+own: it chooses glyphs (first match in document order, arabic-form by
+the Unicode joining types over the Arabic blocks, orientation and lang),
+advances and kerns them, turns them by the glyph orientations, lays them
+along a textPath, and draws their paths; TextSource::font_run tells the
+provider such a run exists. Downloadable fonts are refused: a drawing
+never fetches.
 The provider gives a paragraph's bidi levels and turns a styled UTF-8
 run into a borrowed outline, its advance and rise, its face's ascent and
 descent, and its decoration lines; font selection, fallback and shaping

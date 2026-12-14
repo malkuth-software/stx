@@ -188,6 +188,10 @@ public:
         for (std::uint8_t& level : levels) level = base;
         return true;
     }
+    // A run the reader lays out and draws itself in one of the drawing's
+    // SVG fonts (it never reaches outline()), so a provider that reports
+    // whether a drawing has text counts it. The default does nothing.
+    virtual void font_run(std::string_view utf8) noexcept { static_cast<void>(utf8); }
 };
 
 // Borrowed for every walk. An empty element selects the complete document;

@@ -473,6 +473,11 @@ struct GridLetters final : stx_svg::TextSource {
     std::vector<std::string> families{};
     std::vector<std::string> languages{};
     std::vector<std::string> paths{};
+    std::size_t font_runs{};
+    void font_run(std::string_view text) noexcept override {
+        static_cast<void>(text);
+        ++font_runs;
+    }
     bool levels(std::string_view text, const bool rtl, std::span<std::uint8_t> levels) noexcept override {
         const std::uint8_t base = rtl ? 1U : 0U;
         bool overridden = false;
@@ -689,6 +694,114 @@ std::vector<stx_svg::Box> draw_boxes(const std::string_view xml, GridLetters& le
     return boxes;
 }
 
+// The class: an SVG font's glyphs follow the same geometry as a
+// provider's: along a textPath at their distance on it, facing its
+// direction; turned about the em box's centre by the glyph orientations,
+// in horizontal and vertical text. Em 0.01 at size 10: "a" is 6 wide, its
+// box 5 by 5 from its origin; the em box 10 high, its centre 3 above the
+// baseline.
+void test_text_svg_font_geometry() {
+    static constexpr std::string_view font =
+        "<defs><path id='h' d='M10 20 L110 20'/><path id='v' d='M50 10 L50 110'/>"
+        "<font horiz-adv-x='600'><font-face font-family='T' units-per-em='1000'/>"
+        "<glyph unicode='a' d='M0 0h500v500h-500z'/></font></defs>";
+    const std::string open = std::string("<svg>") + std::string(font);
+    GridLetters along;
+    const std::vector<stx_svg::Box> straight =
+        draw_boxes(open + "<text font-family='T' font-size='10'><textPath href='#h'>aa</textPath></text></svg>", along);
+    CHECK(along.texts.empty() && straight.size() == 2U);
+    if (straight.size() == 2U) {
+        CHECK(near(straight[0].left, 10.0F) && near(straight[0].right, 15.0F) && near(straight[0].top, 15.0F) &&
+              near(straight[0].bottom, 20.0F));
+        CHECK(near(straight[1].left, 16.0F) && near(straight[1].right, 21.0F));
+    }
+    // Down the path the glyphs turn a quarter clockwise: their tops face
+    // right of the path.
+    GridLetters falling;
+    const std::vector<stx_svg::Box> turned =
+        draw_boxes(open + "<text font-family='T' font-size='10'><textPath href='#v'>a</textPath></text></svg>",
+                   falling);
+    CHECK(turned.size() == 1U);
+    if (turned.size() == 1U) {
+        CHECK(near(turned[0].left, 50.0F) && near(turned[0].right, 55.0F) && near(turned[0].top, 10.0F) &&
+              near(turned[0].bottom, 15.0F));
+    }
+    // glyph-orientation-horizontal 180: the glyph turned about (3, -3).
+    GridLetters over;
+    const std::vector<stx_svg::Box> upside =
+        draw_boxes(open + "<text font-family='T' font-size='10' glyph-orientation-horizontal='180'>a</text></svg>",
+                   over);
+    CHECK(upside.size() == 1U);
+    if (upside.size() == 1U) {
+        CHECK(near(upside[0].left, 1.0F) && near(upside[0].right, 6.0F) && near(upside[0].top, -6.0F) &&
+              near(upside[0].bottom, -1.0F));
+    }
+    // Vertical, auto: a Latin glyph turns 90 degrees, its em box centred
+    // on the column; with 0 it stands upright from its vertical origin.
+    GridLetters column;
+    const std::vector<stx_svg::Box> sideways =
+        draw_boxes(open + "<text font-family='T' font-size='10' writing-mode='tb'>a"
+                          "<tspan glyph-orientation-vertical='0'>a</tspan></text></svg>",
+                   column);
+    CHECK(sideways.size() == 2U);
+    if (sideways.size() == 2U) {
+        CHECK(near(sideways[0].left, -3.0F) && near(sideways[0].right, 2.0F) && near(sideways[0].top, 0.0F) &&
+              near(sideways[0].bottom, 5.0F));
+        CHECK(near(sideways[1].right - sideways[1].left, 5.0F));
+    }
+}
+
+// The class: arabic-form follows the Unicode joining types over the
+// Arabic blocks. Dual-joining letters (U+0628, and U+0750 from Arabic
+// Supplement) take initial, medial and terminal forms between joining
+// neighbours; a right-joining letter (alef) joins only the letter before
+// it; transparent marks (fatha) are skipped; presentation forms (U+FE91)
+// do not join. Each glyph is 0.1 wide and its advance says its form.
+void test_text_arabic_forms() {
+    static constexpr std::string_view font =
+        "<svg><defs><font><font-face font-family='A' units-per-em='1000'/>"
+        "<missing-glyph horiz-adv-x='0'/>"
+        "<glyph unicode='\xD8\xA8' arabic-form='isolated' horiz-adv-x='100' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xD8\xA8' arabic-form='initial' horiz-adv-x='200' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xD8\xA8' arabic-form='medial' horiz-adv-x='300' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xD8\xA8' arabic-form='terminal' horiz-adv-x='400' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xD8\xA7' arabic-form='isolated' horiz-adv-x='500' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xD8\xA7' arabic-form='terminal' horiz-adv-x='600' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xDD\x90' arabic-form='initial' horiz-adv-x='700' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xDD\x90' arabic-form='terminal' horiz-adv-x='800' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xEF\xBA\x91' horiz-adv-x='900' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xD9\x8E' horiz-adv-x='0' d='M0 0h10v10z'/>"
+        "</font></defs><text font-family='A' font-size='10'>";
+    struct FormCase final {
+        std::string_view text;
+        std::vector<float> lefts;
+    };
+    const std::vector<FormCase> cases{
+        {"\xD8\xA8\xD8\xA8\xD8\xA8", {0.0F, 2.0F, 5.0F}},
+        {"\xD8\xA7\xD8\xA8", {0.0F, 5.0F}},
+        {"\xD8\xA8\xD8\xA7", {0.0F, 2.0F}},
+        {"\xD8\xA8\xD9\x8E\xD8\xA8", {0.0F, 2.0F, 2.0F}},
+        {"\xDD\x90\xDD\x90", {0.0F, 7.0F}},
+        {"\xEF\xBA\x91\xD8\xA8", {0.0F, 9.0F}},
+    };
+    for (const FormCase& entry : cases) {
+        GridLetters letters;
+        const std::vector<stx_svg::Box> boxes =
+            draw_boxes(std::string(font) + std::string(entry.text) + "</text></svg>", letters);
+        bool same = boxes.size() == entry.lefts.size();
+        for (std::size_t index = 0U; same && index < boxes.size(); ++index) {
+            same = near(boxes[index].left, entry.lefts[index]);
+        }
+        if (!same) {
+            std::fprintf(stderr, "svg_reader_tests: arabic forms of case %zu:",
+                         static_cast<std::size_t>(&entry - cases.data()));
+            for (const stx_svg::Box& box : boxes) std::fprintf(stderr, " %g", box.left);
+            std::fprintf(stderr, "\n");
+        }
+        CHECK(same);
+    }
+}
+
 // The class: the rest of text, each rule placed by its own numbers with
 // the square letters. Bidi: a chunk's runs and pieces of one level in
 // visual order (UAX #9 L2) across elements, right-to-left chunks from
@@ -756,7 +869,7 @@ void test_text_rest() {
         "<hkern u1='a' u2='U+0061' k='100'/></font></defs>"
         "<text font-family=\"'Test Font', serif\" font-size='10'>aafiz</text></svg>",
         fonted);
-    CHECK(fonted.texts.empty());
+    CHECK(fonted.texts.empty() && fonted.font_runs != 0U);
     CHECK(boxes.size() == 4U);
     if (boxes.size() == 4U) {
         CHECK(near(boxes[0].left, 0.0F) && near(boxes[0].right, 5.0F) && near(boxes[0].top, -5.0F));
@@ -770,6 +883,20 @@ void test_text_rest() {
                      "</defs><text font-family='serif, Test'>a</text></svg>",
                      generic);
     CHECK(!generic.texts.empty());
+    test_text_svg_font_geometry();
+    test_text_arabic_forms();
+    // Vertical text in a textArea: its lines are columns from the right
+    // edge (a column as wide as the line's ascent and descent, the em
+    // centred), each line running down from the top.
+    CHECK(places_are("<svg><textArea writing-mode='tb' width='100' height='30'>ab cd</textArea></svg>",
+                     {{92, 0}, {76, 0}}));
+    // Vertical text on a path: the provider is asked for vertical runs
+    // that follow the path.
+    GridLetters down;
+    (void)placed_draws("<svg><defs><path id='p' d='M10 10 L10 100'/></defs><text writing-mode='tb'>"
+                       "<textPath href='#p'>ab</textPath></text></svg>",
+                       down);
+    CHECK(!down.styles.empty() && down.styles.back().vertical && !down.paths.back().empty());
 }
 
 // The class: the reader asks for every run in each of its walks, places
