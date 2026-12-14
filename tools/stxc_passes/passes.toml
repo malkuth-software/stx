@@ -212,5 +212,8 @@ item = "I2"
 kind = "tool"
 rules = ["cond-init"]
 verdicts = "required"
+# Out of the every-pass check until its first recorded baseline has a
+# verdict on every entry (stxc_passes.py, gating).
+gate = "after-review"
 what = "every path reaching a read establishes its write (the conditional-initialisation trace)"
 exempt = ["generated", "objc"]

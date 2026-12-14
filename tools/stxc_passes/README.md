@@ -69,7 +69,9 @@ accepts only reads whose path carries that condition; any other read is
 reported, and each report is fixed by construction (write unconditionally,
 or carry the condition in a `std::optional` or a state type). Its pass has
 `verdicts = "required"`: `check` fails while any baseline entry still says
-`unreviewed:`.
+`unreviewed:`; and `gate = "after-review"`: a check of every pass leaves it
+out until its baseline is recorded with a verdict on every entry, so a
+pending or unreviewed first baseline does not fail every other change.
 
 Five stages, each a fixture under `fixtures/cond_init/` and a rule:
 

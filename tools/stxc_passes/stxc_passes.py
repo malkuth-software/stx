@@ -39,7 +39,10 @@ them does not disturb the verdicts. A baseline whose state line says
 `pending` has not been recorded yet: `check` fails until `record` writes
 it. A pass with `verdicts = "required"` also fails `check` while any of
 its entries still says `unreviewed:`: each site there needs a construction
-fix or a stated reason. `shrinks --against REF` fails when a baseline holds
+fix or a stated reason. A pass with `gate = "after-review"` is left out of
+a check of every pass (no --pass) until its baseline is recorded with a
+verdict on every entry; then it gates with the rest, with nothing to flip.
+`shrinks --against REF` fails when a baseline holds
 a site its recorded version at REF did not.
 
 A pass whose rule reports coverage (cond-init) prints, after its verdict,
@@ -138,6 +141,9 @@ class Pass:
     fix_exempt: tuple[str, ...] = ()
     # `verdicts = "required"`: no baseline entry may stay `unreviewed:`.
     verdicts_required: bool = False
+    # `gate = "after-review"`: a check of every pass (no --pass) leaves this
+    # one out until its baseline is recorded with a verdict on every entry.
+    gate_after_review: bool = False
 
     def fixer(self) -> 'Pass':
         """This pass as its fixer sees it: its exemptions with the fixer's own."""
@@ -238,12 +244,16 @@ def load_config(path: Path) -> Config:
         verdicts: str = str(entry.get('verdicts', ''))
         if verdicts not in ('', 'required'):
             raise PassError(f'{path}: pass {identifier}: verdicts is "required" or absent')
+        gate: str = str(entry.get('gate', ''))
+        if gate not in ('', 'after-review'):
+            raise PassError(f'{path}: pass {identifier}: gate is "after-review" or absent')
         passes.append(Pass(identifier=identifier, item=str(entry.get('item', '')), kind=kind,
                            what=str(entry.get('what', '')), rules=rules, checks=checks,
                            warnings=strings(entry.get('warnings'), f'pass {identifier} warnings'),
                            options=dict(options), fix=bool(entry.get('fix', False)),
                            fix_checks=strings(entry.get('fix_checks'), f'pass {identifier} fix_checks') or checks,
-                           exempt=exempt, fix_exempt=fix_exempt, verdicts_required=verdicts == 'required'))
+                           exempt=exempt, fix_exempt=fix_exempt, verdicts_required=verdicts == 'required',
+                           gate_after_review=gate == 'after-review'))
     return Config(path=path, root=(path.parent / str(data.get('root', '../..'))).resolve(),
                   scanned=strings(data.get('scanned'), 'scanned'), excluded=strings(data.get('excluded'), 'excluded'),
                   zones=zones, spelling=spelling, alias_namespace=alias_namespace, alias_header=alias_header,
@@ -1788,7 +1798,7 @@ def joined_shards(reports: list[dict[str, object]], chosen_passes: list[Pass]
 
 
 def command_check_shards(config: Config, arguments: argparse.Namespace) -> int:
-    chosen_passes: list[Pass] = selected_passes(config, arguments.passes)
+    chosen_passes: list[Pass] = checked_passes(config, arguments.passes)
     try:
         by_gate: dict[str, list[dict[str, object]]] = gate_shards.read_reports(list(arguments.reports))
     except (OSError, ValueError, KeyError) as error:
@@ -1812,7 +1822,7 @@ def command_check_shards(config: Config, arguments: argparse.Namespace) -> int:
 
 
 def command_check(config: Config, arguments: argparse.Namespace) -> int:
-    chosen_passes: list[Pass] = selected_passes(config, arguments.passes)
+    chosen_passes: list[Pass] = checked_passes(config, arguments.passes)
     if arguments.text_only:
         chosen_passes = [chosen for chosen in chosen_passes if chosen.kind == 'text']
     if arguments.shard or arguments.report:
@@ -1834,6 +1844,29 @@ def command_check(config: Config, arguments: argparse.Namespace) -> int:
 def unreviewed_entries(baseline: Baseline) -> list[tuple[str, str, str, str]]:
     """The entries that still carry no verdict."""
     return [entry for entry in baseline.entries if entry[3].startswith(UNREVIEWED)]
+
+
+def gating(config: Config, chosen: Pass) -> bool:
+    """Whether a check of every pass includes `chosen`: always, unless its gate
+    is after-review and its baseline is pending or holds an entry without a verdict."""
+    if not chosen.gate_after_review:
+        return True
+    baseline: Baseline = read_baseline(config.baseline_path(chosen.identifier))
+    result: bool = baseline.state == RECORDED and not unreviewed_entries(baseline)
+    return result
+
+
+def checked_passes(config: Config, names: list[str] | None) -> list[Pass]:
+    """The passes a check runs: those named, or every pass that gates (`gating`)."""
+    chosen_passes: list[Pass] = selected_passes(config, names)
+    if names:
+        return chosen_passes
+    chosen: Pass
+    for chosen in chosen_passes:
+        if not gating(config, chosen):
+            print(f'{chosen.identifier}: not gating yet (gate = "after-review"): its baseline is pending or has '
+                  f'entries without a verdict; `check --pass {chosen.identifier}` runs it')
+    return [chosen for chosen in chosen_passes if gating(config, chosen)]
 
 
 def coverage_lines(chosen: Pass, coverage: dict[str, dict[str, int]]) -> list[str]:

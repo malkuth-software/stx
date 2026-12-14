@@ -772,6 +772,7 @@ COND_INIT_PASS_TEXT: str = textwrap.dedent('''\
     kind = "tool"
     rules = ["cond-init"]
     verdicts = "required"
+    gate = "after-review"
     what = "every path reaching a read establishes its write"
     exempt = ["generated"]
     ''')
@@ -821,6 +822,41 @@ class VerdictsRequiredTests(unittest.TestCase):
         word: str
         for word in ('proved', 'proven', 'proof', 'guarantee', 'sound'):
             self.assertNotIn(word, text)
+
+    def test_gate_after_review_waits_for_every_verdict(self) -> None:
+        # Pending, then recorded with an unreviewed entry: left out of a
+        # check of every pass, run when named; every verdict given: gating.
+        config: passes.Config = self.tree.config
+        path: Path = config.baseline_path('cond-init')
+
+        def every_pass() -> list[str]:
+            with contextlib.redirect_stdout(io.StringIO()):
+                return [chosen.identifier for chosen in passes.checked_passes(config, None)]
+
+        self.assertTrue(self.chosen.gate_after_review)
+        self.assertFalse(path.exists())
+        self.assertNotIn('cond-init', every_pass())
+        self.assertIn('shadow', every_pass())
+        entries: list[tuple[str, str, str, str]] = [('src/a.cpp', 'stxc-cond-init-local', 'return value;',
+                                                     passes.UNREVIEWED + ': m'),
+                                                    ('src/b.cpp', 'stxc-cond-init-out', 'return digit;',
+                                                     'fixed by construction in the next stage')]
+        passes.write_baseline(path, self.chosen, passes.Baseline(state=passes.PENDING, entries=[]))
+        self.assertNotIn('cond-init', every_pass())
+        passes.write_baseline(path, self.chosen, passes.Baseline(state=passes.RECORDED, entries=entries))
+        self.assertNotIn('cond-init', every_pass())
+        self.assertEqual([chosen.identifier for chosen in passes.checked_passes(config, ['cond-init'])],
+                         ['cond-init'])
+        entries[0] = entries[0][:3] + ('the caller tests ready first',)
+        passes.write_baseline(path, self.chosen, passes.Baseline(state=passes.RECORDED, entries=entries))
+        self.assertIn('cond-init', every_pass())
+        passes.write_baseline(path, self.chosen, passes.Baseline(state=passes.RECORDED, entries=[]))
+        self.assertIn('cond-init', every_pass())
+        self.assertTrue(passes.gating(config, config.pass_named('shadow')))
+        broken: Path = self.tree.root / 'tools' / 'broken_gate.toml'
+        broken.write_text(CONFIG_TEXT + COND_INIT_PASS_TEXT.replace('"after-review"', '"later"'), encoding='utf-8')
+        with self.assertRaises(passes.PassError):
+            passes.load_config(broken)
 
     def test_parse_coverage(self) -> None:
         output: str = ('/r/src/a.cpp:3:4: warning: m [stxc-cond-init-local]\n'
