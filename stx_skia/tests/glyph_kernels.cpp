@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <span>
 #include <vector>
@@ -194,6 +195,20 @@ bool check_refusals(corpus::Sequence& sequence) {
         std::puts("glyph run: a piece short of its rows was not refused whole");
         refused = false;
     }
+    views[1] = pieces[1].view;
+    views[1].row_bytes = std::numeric_limits<std::size_t>::max();
+    const blit::StraightColour ink{1, 2, 3, 255};
+    if (glyph::blend_run(target, clip, views, ink, row) != blit::BlitStatus::invalid_geometry ||
+        pixels != untouched) return false;
+    views[1] = pieces[1].view;
+    views[1].top = std::numeric_limits<std::int64_t>::min();
+    if (glyph::blend_run(target, clip, views, ink, row) != blit::BlitStatus::invalid_geometry ||
+        pixels != untouched) return false;
+    // No scratch is needed across an empty gap, even at the origin limits.
+    views[1].top = static_cast<std::int64_t>(blit::coordinate_limit);
+    views[0].top = -views[1].top;
+    if (glyph::blend_run(target, clip, views, ink, {}) != blit::BlitStatus::success ||
+        pixels != untouched) return false;
     return refused;
 }
 

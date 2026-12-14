@@ -46,7 +46,12 @@ Pack Pack::open(const std::span<const std::byte> block, OpenError& error) noexce
     const std::size_t entry_bytes = static_cast<std::size_t>(header.count) * sizeof(PackEntry);
     if (header.entries_offset < sizeof(PackHeader) || (header.entries_offset % alignof(PackEntry)) != 0U) return empty;
     if (entry_bytes > own.size() || header.entries_offset > own.size() - entry_bytes) return empty;
-    if (header.names_bytes > own.size() || header.names_offset > own.size() - header.names_bytes) return empty;
+    const std::size_t entries_end = static_cast<std::size_t>(header.entries_offset) + entry_bytes;
+    if (header.names_offset < entries_end || header.names_offset > own.size() ||
+        header.names_bytes > own.size() - header.names_offset) return empty;
+    const std::size_t names_end = static_cast<std::size_t>(header.names_offset) + header.names_bytes;
+    std::size_t next_drawing = rounded_up(names_end);
+    if (next_drawing > own.size()) return empty;
     const PackEntry* const first = reinterpret_cast<const PackEntry*>(own.data() + header.entries_offset);
     const std::span<const PackEntry> entries(first, header.count);
     const std::string_view names(reinterpret_cast<const char*>(own.data() + header.names_offset), header.names_bytes);
@@ -60,7 +65,13 @@ Pack Pack::open(const std::span<const std::byte> block, OpenError& error) noexce
         if (index > 0U && !(previous < name)) return empty;
         previous = name;
         const std::size_t drawing_end = static_cast<std::size_t>(entry.drawing_offset) + entry.drawing_bytes;
-        if (drawing_end > own.size() || (entry.drawing_offset % block_alignment) != 0U) return empty;
+        // Each drawing follows the names and the preceding drawing. A
+        // shared or overlapping run would make the pack's declared layout
+        // ambiguous even if its bytes happened to open as a drawing.
+        if (entry.drawing_offset < next_drawing || drawing_end > own.size() ||
+            (entry.drawing_offset % block_alignment) != 0U) return empty;
+        next_drawing = rounded_up(drawing_end);
+        if (next_drawing > own.size()) return empty;
         OpenError drawing_error = OpenError::none;
         const Drawing drawing = Drawing::open(own.subspan(entry.drawing_offset, entry.drawing_bytes), drawing_error);
         if (!drawing.valid()) return empty;

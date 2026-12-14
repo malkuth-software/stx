@@ -678,16 +678,17 @@ void nine_row(const NinePatch& patch, const std::int32_t y, const std::int32_t l
                                                             static_cast<std::size_t>(mask_width);
     const std::uint8_t filled = patch.fill_centre ? std::uint8_t{255U} : std::uint8_t{0U};
     const std::uint8_t stretched = middle ? filled : row[cx];
-    for (std::int32_t x = left; x < right; ++x) {
-        std::uint8_t value = stretched;
-        if (x < inner_left) {
-            value = row[x - outer.left()];
-        } else if (x >= inner_right) {
-            value = row[mask_width - (outer.right() - x)];
-        } else if (middle && !patch.fill_centre) {
-            value = 0U;
-        }
-        out[x - left] = value;
+    // Each clipped row has at most two unchanged edge strips and
+    // one constant interval. Preserve left-edge priority on narrow cuts.
+    const std::int32_t start = std::clamp(inner_left, left, right);
+    const std::int32_t end = std::clamp(inner_right, start, right);
+    if (left < start) {
+        std::memcpy(out, row + (left - outer.left()), static_cast<std::size_t>(start - left));
+    }
+    std::fill(out + (start - left), out + (end - left), stretched);
+    if (end < right) {
+        const std::int32_t offset = mask_width - (outer.right() - end);
+        std::memcpy(out + (end - left), row + offset, static_cast<std::size_t>(right - end));
     }
 }
 
@@ -725,18 +726,30 @@ ShadowStatus walk(const RowSink& sink, const SkIRect& limit, const Coverage& cov
     SkIRect area = coverage_bounds(coverage);
     if (!area.intersect(limit)) return ShadowStatus::nothing;
     if (coverage.clip != nullptr && !area.intersect(coverage.clip_bounds)) return ShadowStatus::nothing;
-    std::uint8_t* const line = ShadowAccess::row(scratch);
     const std::int32_t width = area.width();
+    // A centre row of a nine-patch repeats vertically. Keep the first
+    // one only when no inset clip modifies it. The sink reads it whole.
+    const bool repeat = coverage.nine && coverage.clip == nullptr;
+    const std::int32_t first = repeat ? std::max(area.top(), coverage.patch.outer.top() +
+                                                   coverage.patch.centre_y) : area.bottom();
+    const std::int32_t end = repeat ? coverage.patch.outer.bottom() +
+        (coverage.patch.centre_y + 1 - coverage.patch.mask.bounds.height()) : area.bottom();
+    std::uint8_t* const line = ShadowAccess::row(scratch);
     for (std::int32_t y = area.top(); y < area.bottom(); ++y) {
         if (coverage.nine) {
-            nine_row(coverage.patch, y, area.left(), area.right(), line);
+            if (y <= first || y >= end) {
+                nine_row(coverage.patch, y, area.left(), area.right(), line);
+            }
         } else {
             const Mask& plane = coverage.plane;
-            std::memcpy(line,
-                        plane.pixels + static_cast<std::size_t>(y - plane.bounds.top()) *
-                                           static_cast<std::size_t>(plane.bounds.width()) +
-                            static_cast<std::size_t>(area.left() - plane.bounds.left()),
-                        static_cast<std::size_t>(width));
+            const std::uint8_t* const source = plane.pixels +
+                static_cast<std::size_t>(y - plane.bounds.top()) * static_cast<std::size_t>(plane.bounds.width()) +
+                static_cast<std::size_t>(area.left() - plane.bounds.left());
+            if (coverage.clip == nullptr) {
+                sink_row(sink, source, area.left(), y, width);
+                continue;
+            }
+            std::memcpy(line, source, static_cast<std::size_t>(width));
         }
         if (coverage.clip != nullptr) {
             const std::uint8_t* const clip_row =
@@ -982,21 +995,18 @@ ShadowStatus inset_walk(const RowSink& sink, const SkIRect& frame_limit, const I
     const std::size_t clip_pixels = area_of(limit);
     if (!ShadowAccess::fits(scratch, clip_pixels, side_of(limit))) return ShadowStatus::scratch_too_small;
     Coverage coverage{};
-    coverage.clip = ShadowAccess::clip(scratch);
-    coverage.clip_bounds = limit;
-    if (whole) {
-        std::memset(ShadowAccess::clip(scratch), 255, clip_pixels);
-    } else if (square) {
-        square_clip_into(clip_rect, limit, ShadowAccess::clip(scratch));
-    } else if (!rrect_into(shadow.clip, limit, ShadowAccess::clip(scratch), scratch)) {
-        return ShadowStatus::invalid;
+    // The integer rectangle is already intersected with limit. Multiplying
+    // each sample by an extra all-255 plane would leave it unchanged.
+    if (!whole) {
+        coverage.clip = ShadowAccess::clip(scratch);
+        coverage.clip_bounds = limit;
+        if (square) {
+            square_clip_into(clip_rect, limit, ShadowAccess::clip(scratch));
+        } else if (!rrect_into(shadow.clip, limit, ShadowAccess::clip(scratch), scratch)) {
+            return ShadowStatus::invalid;
+        }
     }
-    // The complement, as the old painter builds it.
-    SkPathBuilder builder(SkPathFillType::kEvenOdd);
-    builder.addRect(shadow.outside);
     const bool hole = !shadow.hole.isEmpty();
-    if (hole) builder.addRRect(shadow.hole);
-    const SkPath path = builder.detach();
     Route route = Route::unimplemented;
     if (!hole) {
         route = rects_nine(std::span<const SkRect>(&shadow.outside, 1U), sigma, coverage.patch, scratch);
@@ -1006,6 +1016,13 @@ ShadowStatus inset_walk(const RowSink& sink, const SkIRect& frame_limit, const I
     }
     coverage.nine = route == Route::made;
     if (route == Route::too_small) return ShadowStatus::scratch_too_small;
+    // The rectangle route has everything it needs. Only the fallback
+    // needs the even-odd path, whose construction can allocate.
+    if (route == Route::made) { return walk(sink, limit, coverage, scratch); }
+    SkPathBuilder builder(SkPathFillType::kEvenOdd);
+    builder.addRect(shadow.outside);
+    if (hole) { builder.addRRect(shadow.hole); }
+    const SkPath path = builder.detach();
     if (route == Route::unimplemented) {
         route = whole_mask(path, shadow.outside, limit, sigma, coverage.plane, scratch);
         if (route == Route::too_small) return ShadowStatus::scratch_too_small;

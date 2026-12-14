@@ -185,11 +185,18 @@ std::optional<ValueRef> Document::next(const ValueRef child) const noexcept {
 
 std::optional<ValueRef> Document::member(const ValueRef object, const std::string_view name) const noexcept {
     if (node(object).kind != NodeKind::object) return std::nullopt;
-    std::optional<ValueRef> value = first(object);
-    while (value.has_value()) {
-        const ValueRef current = *value;
-        if (node_text(nodes_[current.index - 1U]) == name) return current;
-        value = next(current);
+    const char last = name.empty() ? '\0' : name.back();
+    std::uint32_t value = nodes_[object.index].bytes == 0U ? 0U : object.index + 2U;
+    while (value != 0U) {
+        const Node& key = nodes_[value - 1U];
+        if (key.bytes == name.size()) {
+            const char* const text = arena_ + key.offset;
+            if ((key.bytes == 0U || text[key.bytes - 1U] == last) &&
+                std::string_view(text, key.bytes) == name) {
+                return ValueRef{value};
+            }
+        }
+        value = nodes_[value].next;
     }
     return std::nullopt;
 }

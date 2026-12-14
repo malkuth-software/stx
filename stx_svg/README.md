@@ -14,6 +14,18 @@ and packs of pre-read drawings for builds that embed their icons.
 - `tools/svg_pack.cpp`: `stx_svg_pack OUTPUT INPUT...`, the build tool
   (`stx_svg::pack_tool`).
 
-It draws nothing: GUI.Forms plays drawings through its painter. It depends
+The optional third argument of `read_drawing` supplies a `TextSource` and
+an element: an id, or an element path from the root (`/svg/g[2]/path`,
+XPath's child steps). An empty one selects the entire picture. An item's
+drawing depends only on the item, the elements holding it and what they
+reference: the rest of the document is not walked. XML, the cascade,
+positions and references stay in the reader. The provider turns a styled
+UTF-8 run into a borrowed outline and advance. It must return consistent
+results on both the counting and writing walks. The resulting paths
+work with the existing drawing pack. With no provider the reader records
+`Skipped::text` and continues. The caller keeps the provider and selection
+alive through both walks.
+
+GUI.Forms plays drawings through its painter. It depends
 on STXlib only. The design is GUI.Forms' `work/stx-svg/DESIGN.md` and
 `DESIGN_OUTPUT_FIRST.md`.

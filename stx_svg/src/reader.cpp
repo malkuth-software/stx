@@ -15,6 +15,7 @@
 #include <cmath>
 #include <cstring>
 #include <new>
+#include <type_traits>
 
 namespace stx_svg {
 
@@ -208,6 +209,8 @@ struct WalkFrame final {
     bool single{false};
     bool switch_group{false};
     bool switch_taken{false};
+    bool selected{false};
+    bool text_content{false};
 };
 
 struct SlotKey final {
@@ -217,31 +220,35 @@ struct SlotKey final {
 
 inline constexpr std::size_t slot_ceiling = 256U;
 
+// A use or mask chain can require the full stack, even for a small file.
+// Only pushed frames are live. The empty slot constructor touches no
+// bytes, and a new push replaces a trivially destructible old frame.
+union FrameSlot {
+    WalkFrame frame;
+    FrameSlot() noexcept {}
+};
+static_assert(std::is_trivially_destructible_v<WalkFrame>);
+
+struct Frames final {
+    std::span<FrameSlot> slots{};
+    [[nodiscard]] WalkFrame& operator[](std::size_t index) const noexcept { return slots[index].frame; }
+};
+
 // What inspect() lays out in the work block.
 struct ReaderTables final {
     std::span<Tag> tags{};
+    std::span<float> advances{};
+    std::span<TextPosition> positions{};
     std::span<IdEntry> ids{};
     std::span<Rule> rules{};
     std::span<PathEntry> paths{};
     std::span<GradientEntry> gradients{};
-    std::span<WalkFrame> frames{};
+    Frames frames{};
     std::span<stxlib::path_data::Verb> scratch_verbs{};
     std::span<stxlib::path_data::Point> scratch_points{};
     // What reading the style sheets skipped (unsupported selectors and
     // at-rules), added to the drawing's diagnostics when it is written.
     Diagnostics rule_diagnostics{};
-};
-
-// What parse() learns for sizing the work block.
-struct Census final {
-    std::size_t nodes{0U};
-    std::size_t ids{0U};
-    std::size_t rules{0U};
-    std::size_t shapes{0U};
-    std::size_t gradients{0U};
-    std::size_t frames{0U};
-    std::size_t path_verbs{0U};
-    std::size_t path_points{0U};
 };
 
 std::string_view view_of(const stxlib::TextView text) noexcept {
@@ -270,6 +277,15 @@ xml::Limits xml_limits(const std::size_t input, const Limits& limits) noexcept {
                                                                                 : result.maximum_input_bytes;
     result.maximum_expansion_bytes = result.maximum_input_bytes;
     return result;
+}
+
+// A drawing consumes decoded values and links, never source spans.
+// The XML reader computes refusal positions independently of the two
+// optional location tables. Keep sizing and construction on one plan.
+xml::StorageLimits drawing_storage(const xml::Limits& limits) noexcept {
+    xml::StorageLimits plan = xml::storage_limits_for(limits, xml::ReadMode::lenient);
+    plan.locations = false;
+    return plan;
 }
 
 bool valid_limits(const Limits& limits) noexcept {
@@ -346,6 +362,13 @@ public:
         return result;
     }
     [[nodiscard]] std::size_t node_count() const noexcept { return (*document_).node_count(); }
+    // The element holding `node`; no_index for the root.
+    [[nodiscard]] std::uint32_t parent(const std::uint32_t node) const noexcept {
+        const stxlib::Optional<xml::NodeRef> holder = (*document_).parent(xml::NodeRef{node});
+        const xml::NodeRef* const ref = holder.value();
+        const std::uint32_t result = ref == nullptr ? no_index : (*ref).index;
+        return result;
+    }
 
 private:
     const xml::Document* document_;
@@ -396,9 +419,9 @@ Map translation(const float x, const float y) noexcept {
 class Walker final {
 public:
     Walker(const xml::Document& document, ReaderTables& tables, const Limits& limits, const bool counting,
-           std::span<std::byte> block, const Counts& capacity) noexcept
+           std::span<std::byte> block, const Counts& capacity, ReadOptions options) noexcept
         : nodes_(document), tables_(tables), limits_(limits), counting_(counting), block_(block),
-          capacity_(capacity) {
+          capacity_(capacity), options_(options) {
         const std::uint64_t draws = limits.draws;
         table_limits_[static_cast<std::size_t>(Table::verbs)] = limits.verbs;
         table_limits_[static_cast<std::size_t>(Table::points)] = limits.points;
@@ -538,6 +561,70 @@ private:
         }
         if (low < ids.size() && ids[low].id == id) return ids[low].node;
         return no_index;
+    }
+
+    // An element path from the root: XPath's child steps, each an element
+    // name and its 1-based position among the siblings of that name ("/svg/g[2]/path",
+    // the position 1 when left out). no_index for a path that names nothing
+    // or does not parse.
+    std::uint32_t find_path(std::string_view path) const noexcept {
+        std::uint32_t node = no_index;
+        while (!path.empty()) {
+            if (path.front() != '/') return no_index;
+            path.remove_prefix(1U);
+            const std::size_t end = path.find('/');
+            std::string_view step = path.substr(0U, end);
+            path = end == std::string_view::npos ? std::string_view() : path.substr(end);
+            std::uint32_t position = 1U;
+            const std::size_t open = step.find('[');
+            if (open != std::string_view::npos) {
+                if (step.back() != ']' || open + 2U > step.size() - 1U) return no_index;
+                const std::string_view digits = step.substr(open + 1U, step.size() - open - 2U);
+                position = 0U;
+                for (const char digit : digits) {
+                    if (digit < '0' || digit > '9' || position > 100000U) return no_index;
+                    position = position * 10U + static_cast<std::uint32_t>(digit - '0');
+                }
+                step = step.substr(0U, open);
+            }
+            if (step.empty() || position == 0U) return no_index;
+            if (node == no_index) {
+                // The first step names the root element.
+                if (position != 1U || nodes_.name(0U) != step) return no_index;
+                node = 0U;
+                continue;
+            }
+            std::uint32_t found = no_index;
+            for (std::uint32_t child = nodes_.first_child(node); child != 0U; child = nodes_.next_sibling(child)) {
+                if (!nodes_.element(child) || nodes_.name(child) != step) continue;
+                --position;
+                if (position == 0U) {
+                    found = child;
+                    break;
+                }
+            }
+            if (found == no_index) return no_index;
+            node = found;
+        }
+        return node;
+    }
+
+    // With an element selected, whether walking `node` can draw any of it:
+    // the selected element itself, an element holding it, or a use whose
+    // target is one of those. The rest of the document is neither walked
+    // nor counted, so an item's drawing depends on the item, the elements
+    // holding it and what they reference, and on nothing else.
+    bool leads_to_selection(const std::uint32_t node, const Tag tag) const noexcept {
+        std::uint32_t target = node;
+        if (tag == Tag::use) {
+            std::string_view id{};
+            target = parse_href(nodes_.href(node), id) ? find_id(id) : no_index;
+            if (target == no_index) return false;
+        }
+        for (std::uint32_t at = selected_; at != no_index; at = nodes_.parent(at)) {
+            if (at == node || at == target) return true;
+        }
+        return false;
     }
 
     void compute_style(const std::uint32_t node, const Style& parent, Style& style) noexcept {
@@ -694,15 +781,15 @@ private:
 
     void put_verbs(const std::uint32_t first, const std::span<const Verb> verbs) noexcept {
         if (counting_) return;
-        for (std::size_t index = 0U; index < verbs.size(); ++index) {
-            *record_at<Verb>(Table::verbs, first + static_cast<std::uint32_t>(index)) = verbs[index];
+        if (!verbs.empty()) {
+            std::memcpy(record_at<Verb>(Table::verbs, first), verbs.data(), verbs.size_bytes());
         }
     }
 
     void put_points(const std::uint32_t first, const std::span<const Point> points) noexcept {
         if (counting_) return;
-        for (std::size_t index = 0U; index < points.size(); ++index) {
-            *record_at<Point>(Table::points, first + static_cast<std::uint32_t>(index)) = points[index];
+        if (!points.empty()) {
+            std::memcpy(record_at<Point>(Table::points, first), points.data(), points.size_bytes());
         }
     }
 
@@ -798,12 +885,11 @@ private:
     }
 
     WalkFrame* push_frame() noexcept {
-        if (top_ >= tables_.frames.size()) {
+        if (top_ >= tables_.frames.slots.size()) {
             fail(ReadError::depth_exceeded);
             return nullptr;
         }
-        WalkFrame* const frame = &tables_.frames[top_];
-        *frame = WalkFrame{};
+        WalkFrame* const frame = new (&tables_.frames.slots[top_].frame) WalkFrame{};
         ++top_;
         return frame;
     }
@@ -813,7 +899,11 @@ private:
     void visit(std::uint32_t node) noexcept;
     void visit_use(std::uint32_t node, const Style& style, const Map& map) noexcept;
     void visit_viewport(std::uint32_t node, Tag tag, const Style& style, const Map& map) noexcept;
-    void draw_shape(std::uint32_t node, Tag tag, const Style& style, const Map& map) noexcept;
+    bool positions(const WalkFrame& frame, TextStyle& text) noexcept;
+    void position_text(std::uint32_t node, const WalkFrame& frame) noexcept;
+    void text_node(std::uint32_t node, const WalkFrame& frame) noexcept;
+    void draw_shape(std::uint32_t node, Tag tag, const Style& style, const Map& map,
+                    const PathEntry* text_path = nullptr) noexcept;
     bool read_root() noexcept;
 
     Nodes nodes_;
@@ -838,6 +928,15 @@ private:
     Map last_map_{};
     std::uint32_t last_map_index_{no_index};
     bool have_last_map_{false};
+    ReadOptions options_{};
+    std::uint32_t selected_{no_index};
+    std::size_t text_bytes_{};
+    std::size_t chunks_{};
+    std::size_t current_chunk_{};
+    float anchor_{};
+    Point pen_{};
+    bool preceding_{};
+    bool space_{};
 };
 
 Box box_of(const std::span<const Point> points) noexcept {
@@ -858,29 +957,22 @@ Box box_of(const std::span<const Point> points) noexcept {
 void Walker::build_d(const std::uint32_t node, PathEntry& entry) noexcept {
     const std::string_view text = nodes_.attribute(node, "d");
     const stxlib::View<char> view(text.data(), text.size());
-    const stxlib::path_data::Result measured = stxlib::path_data::measure(view);
-    if (!measured.succeeded() && !text.empty()) skip(Skipped::invalid_path);
-    // A path drawn up to its first error; one that never draws a segment
-    // draws nothing.
-    if (measured.verb_count < 2U) return;
-    const std::uint32_t verb_count = static_cast<std::uint32_t>(measured.verb_count);
-    const std::uint32_t point_count = static_cast<std::uint32_t>(measured.point_count);
+    // The census sized both arrays for the largest path in this file.
+    // Decode straight into that storage and consume only the valid prefix.
+    const stxlib::MutableView<stxlib::path_data::Verb> verbs(tables_.scratch_verbs.data(), tables_.scratch_verbs.size());
+    const stxlib::MutableView<stxlib::path_data::Point> points(tables_.scratch_points.data(), tables_.scratch_points.size());
+    const stxlib::path_data::Result read = stxlib::path_data::read(view, verbs, points);
+    if (read.problem == stxlib::path_data::Problem::storage_exceeded) {
+        fail(ReadError::internal);
+        return;
+    }
+    if (!read.succeeded() && !text.empty()) { skip(Skipped::invalid_path); }
+    if (read.verb_count < 2U) { return; }
+    const std::uint32_t verb_count = static_cast<std::uint32_t>(read.verb_count);
+    const std::uint32_t point_count = static_cast<std::uint32_t>(read.point_count);
     std::uint32_t first_verb = 0U;
     std::uint32_t first_point = 0U;
-    if (begin_path(verb_count, point_count, first_verb, first_point) == no_index) return;
-    // Read into the scratch in both walks, so the box (which bounding-box
-    // units depend on) is the same in both.
-    if (measured.verb_count > tables_.scratch_verbs.size() || measured.point_count > tables_.scratch_points.size()) {
-        fail(ReadError::internal);
-        return;
-    }
-    const stxlib::MutableView<stxlib::path_data::Verb> verbs(tables_.scratch_verbs.data(), measured.verb_count);
-    const stxlib::MutableView<stxlib::path_data::Point> points(tables_.scratch_points.data(), measured.point_count);
-    const stxlib::path_data::Result read = stxlib::path_data::read(view, verbs, points);
-    if (read.verb_count != measured.verb_count || read.point_count != measured.point_count) {
-        fail(ReadError::internal);
-        return;
-    }
+    if (begin_path(verb_count, point_count, first_verb, first_point) == no_index) { return; }
     Box box{};
     for (std::uint32_t index = 0U; index < point_count; ++index) {
         const stxlib::path_data::Point& source = tables_.scratch_points[index];
@@ -1491,6 +1583,8 @@ bool Walker::open_container(const std::uint32_t node, const Style& style, const 
     if (group && !open_group(style.own.opacity, clip, no_index, mask.record)) return false;
     frame.mask = mask;
     frame.node = node;
+    frame.selected = selected_ == no_index || node == selected_ || mask_depth_ != 0U ||
+                     (top_ > 1U && tables_.frames[top_ - 2U].selected);
     frame.next = first_child;
     frame.style = style;
     frame.map = map;
@@ -1580,7 +1674,226 @@ void Walker::visit_viewport(const std::uint32_t node, const Tag tag, const Style
     (*frame).use_depth = parent.use_depth;
 }
 
-void Walker::draw_shape(const std::uint32_t node, const Tag tag, const Style& style, const Map& map) noexcept {
+// Text nodes stay in the XML sibling walk. A tspan changes the inherited
+// style without resetting the enclosing text's pen. Resolve the origin in
+// user space before applying the container's transform.
+void Walker::position_text(const std::uint32_t node, const WalkFrame& frame) noexcept {
+    const bool root = nodes_.name(node) == "text" || nodes_.name(node) == "svg:text";
+    bool absolute = root || nodes_.name(node) == "textPath" || nodes_.name(node) == "svg:textPath";
+    if (root) {
+        pen_ = {};
+        preceding_ = false;
+        space_ = false;
+    }
+    constexpr std::array<std::string_view, 4> keys{"x", "y", "dx", "dy"};
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        bool found = false;
+        const std::string_view value = nodes_.attribute(node, keys[i], found);
+        if (!found) { continue; }
+        Length unit{};
+        const std::string_view list = trimmed(value);
+        if (!parse_length(list.substr(0, list.find_first_of(", \t\r\n")), unit)) {
+            skip(Skipped::invalid_value);
+            continue;
+        }
+        if (i < 2U) { absolute = true; }
+        const bool x = i % 2U == 0U;
+        bool relative = false;
+        const double em = frame.style.in.text.size;
+        const double length = unit.unit == Unit::em ? unit.value * em :
+            unit.unit == Unit::ex ? unit.value * em * 0.5 :
+            resolve_length(unit, frame.viewport_width, frame.viewport_height, x ? Axis::x : Axis::y, relative);
+        float& position = x ? pen_.x : pen_.y;
+        position = static_cast<float>(length + (i < 2 ? 0.0 : position));
+        if (i == 2 && !absolute && counting_ && chunks_) {
+            tables_.advances[current_chunk_] += static_cast<float>(length);
+        }
+    }
+    if (absolute) {
+        if (chunks_ >= tables_.advances.size()) {
+            fail(ReadError::visits_exceeded);
+            return;
+        }
+        current_chunk_ = chunks_++;
+        anchor_ = frame.style.in.text.anchor;
+    }
+}
+
+// Coordinate lists on a single run are indexed by Unicode character,
+// not by byte. The first coordinate was consumed by position_text.
+// Entries are resolved once for the run and borrowed only while shaping.
+bool Walker::positions(const WalkFrame& frame, TextStyle& text) noexcept {
+    constexpr std::array<std::string_view, 5> keys{"x", "y", "dx", "dy", "rotate"};
+    std::size_t used = 0;
+    for (std::size_t axis = 0; axis < keys.size(); ++axis) {
+        std::string_view values = trimmed(nodes_.attribute(frame.node, keys[axis]));
+        if (values.empty()) { continue; }
+        const std::size_t first = values.find_first_of(", \t\r\n");
+        if (first == std::string_view::npos) {
+            if (axis == 4U) {
+                double angle = 0;
+                if (!parse_number(values, angle) || std::abs(angle) > 360000) { return false; }
+                text.rotation = static_cast<float>(angle);
+            }
+            continue;
+        }
+        if (!text.baseline.empty() || text.target_length || text.rtl ||
+            nodes_.next_sibling(nodes_.first_child(frame.node)) != 0U) { return false; }
+        std::size_t index = 0;
+        while (!values.empty()) {
+            if (index >= tables_.positions.size()) { return false; }
+            if (index == used) { tables_.positions[used++] = TextPosition{}; }
+            TextPosition& entry = tables_.positions[index];
+            const std::size_t end = values.find_first_of(", \t\r\n");
+            const std::string_view token = values.substr(0, end);
+            if (axis == 4U) {
+                double angle = 0;
+                if (!parse_number(token, angle) || std::abs(angle) > 360000) { return false; }
+                entry.rotation = static_cast<float>(angle);
+                entry.rotated = true;
+            } else if (index != 0) {
+                Length unit{};
+                if (!parse_length(token, unit)) { return false; }
+                bool relative = false;
+                const double length = unit.unit == Unit::em ? unit.value * text.size :
+                    unit.unit == Unit::ex ? unit.value * text.size * 0.5 :
+                    resolve_length(unit, frame.viewport_width, frame.viewport_height,
+                                   axis % 2 == 0 ? Axis::x : Axis::y, relative);
+                if (!std::isfinite(length) || std::abs(length) > 1.0e9) { return false; }
+                const float value = static_cast<float>(length);
+                if (axis == 0) {
+                    entry.absolute_x = true;
+                    entry.x = value - pen_.x;
+                } else if (axis == 1) {
+                    entry.absolute_y = true;
+                    entry.y = value - pen_.y;
+                } else if (axis == 2) {
+                    entry.x += value;
+                } else {
+                    entry.y += value;
+                }
+            }
+            ++index;
+            if (end == std::string_view::npos) { break; }
+            values = trimmed(values.substr(end));
+            if (values.starts_with(',')) {
+                values = trimmed(values.substr(1));
+                if (values.empty()) { return false; }
+            }
+        }
+    }
+    text.positions = tables_.positions.first(used);
+    return true;
+}
+
+void Walker::text_node(const std::uint32_t node, const WalkFrame& frame) noexcept {
+    if (options_.text == nullptr || frame.style.in.text.size == 0.0F) { return; }
+    const std::string_view raw = nodes_.text(node);
+    // A use chain must not shape unbounded copies of the same input.
+    if (raw.size() > limits_.input_bytes - text_bytes_) {
+        fail(ReadError::input_too_large);
+        return;
+    }
+    text_bytes_ += raw.size();
+    TextStyle text = frame.style.in.text;
+    if (nodes_.name(frame.node) == "textPath" || nodes_.name(frame.node) == "svg:textPath") {
+        // Do not silently lay unsupported mixed path content out straight.
+        if (nodes_.first_child(frame.node) != node || nodes_.next_sibling(node) != 0U) {
+            skip(Skipped::text);
+            return;
+        }
+        std::string_view id{};
+        const std::uint32_t target = parse_href(nodes_.href(frame.node), id) ? find_id(id) : no_index;
+        if (target != no_index && tables_.tags[target] == Tag::path) {
+            text.baseline = nodes_.attribute(target, "d");
+            text.baseline_map = transform_of(target, "transform");
+        } else {
+            text.baseline = nodes_.attribute(frame.node, "path");
+        }
+        if (text.baseline.empty()) {
+            skip(Skipped::invalid_reference);
+            skip(Skipped::text);
+            return;
+        }
+        if (text.baseline.size() > limits_.input_bytes - text_bytes_) {
+            fail(ReadError::input_too_large);
+            return;
+        }
+        text_bytes_ += text.baseline.size();
+        Length offset{};
+        const std::string_view start = nodes_.attribute(frame.node, "startOffset");
+        if (!start.empty() && !parse_length(start, offset)) { skip(Skipped::invalid_value); }
+        text.offset_fraction = offset.unit == Unit::percent;
+        text.start_offset = text.offset_fraction ? static_cast<float>(offset.value / 100.0) :
+            length(frame.node, "startOffset", Axis::x, 0, frame.viewport_width, frame.viewport_height);
+    }
+    bool sized = false;
+    (void)nodes_.attribute(frame.node, "textLength", sized);
+    if (sized && nodes_.first_child(frame.node) == node && nodes_.next_sibling(node) == 0U) {
+        text.target_length = length(frame.node, "textLength", Axis::x, 0, frame.viewport_width, frame.viewport_height);
+        text.stretch = nodes_.attribute(frame.node, "lengthAdjust") == "spacingAndGlyphs";
+    } else if (sized) {
+        skip(Skipped::invalid_value);
+    }
+    if (!positions(frame, text)) {
+        skip(Skipped::invalid_value);
+        skip(Skipped::text);
+        return;
+    }
+    std::string_view value = raw;
+    if (!text.preserve) {
+        value = trimmed(raw);
+        if (value.empty()) {
+            space_ = preceding_ && (!raw.empty() || space_);
+            return;
+        }
+        text.leading_space = preceding_ && (space_ || value.data() != raw.data());
+        space_ = value.data() + value.size() != raw.data() + raw.size();
+    } else {
+        space_ = false;
+    }
+    preceding_ = true;
+    TextOutline outline{};
+    if (!(*options_.text).outline(value, text, outline) || !std::isfinite(outline.advance)) {
+        skip(Skipped::text);
+        return;
+    }
+    // An anchored chunk can span several styled runs. The count walk
+    // accumulates its advance, including following tspans. Apply one
+    // common translation to the whole chunk on the writing walk.
+    if (chunks_ == 0) { skip(Skipped::text); return; }
+    float& width = tables_.advances[current_chunk_];
+    if (counting_) { width += outline.advance; }
+    const float shift = counting_ ? 0.0F : width * anchor_;
+    const float x = text.rtl ? pen_.x - outline.advance + shift : pen_.x - shift;
+    pen_.x += text.rtl ? -outline.advance : outline.advance;
+    if (!frame.selected || !frame.style.in.visible || outline.verbs.empty()) { return; }
+    if (outline.verbs.size() > limits_.verbs || outline.points.size() > limits_.points) {
+        fail(outline.verbs.size() > limits_.verbs ? ReadError::verbs_exceeded : ReadError::points_exceeded);
+        return;
+    }
+    const std::uint32_t verbs = static_cast<std::uint32_t>(outline.verbs.size());
+    const std::uint32_t points = static_cast<std::uint32_t>(outline.points.size());
+    const std::uint32_t first = reserve(Table::verbs, verbs);
+    const std::uint32_t start = reserve(Table::points, points);
+    if (error_ != ReadError::none) { return; }
+    put_verbs(first, outline.verbs);
+    put_points(start, outline.points);
+    PathEntry path{};
+    finish_path(path, first, verbs, start, points, box_of(outline.points));
+    // The enclosing container has already applied opacity, clip and mask.
+    Style run = inherit_from(frame.style);
+    run.own.non_scaling = frame.style.own.non_scaling;
+    const Map placed = text.baseline.empty() ? multiply(frame.map, translation(x, pen_.y)) : frame.map;
+    // The writing walk can translate a run onto an adjacent run's map.
+    // Keep the count deterministic even when their maps become identical.
+    have_last_map_ = false;
+    draw_shape(frame.node, Tag::text, run, placed, &path);
+    have_last_map_ = false;
+}
+
+void Walker::draw_shape(const std::uint32_t node, const Tag tag, const Style& style, const Map& map,
+                        const PathEntry* const text_path) noexcept {
     if (!style.in.visible) return;
     if (style.own.markers) skip(Skipped::marker);
     if (style.own.filtered) skip(Skipped::filter);
@@ -1588,7 +1901,7 @@ void Walker::draw_shape(const std::uint32_t node, const Tag tag, const Style& st
     const WalkFrame& parent = tables_.frames[top_ - 1U];
     const float width = parent.viewport_width;
     const float height = parent.viewport_height;
-    const PathEntry* const path = path_for(node, tag, width, height);
+    const PathEntry* const path = text_path ? text_path : path_for(node, tag, width, height);
     if (path == nullptr) return;
     const bool fill_on = tag != Tag::line && style.in.fill.kind != PaintSpecKind::none && style.in.fill_opacity > 0.0F;
     const float stroke_width = resolved(style.in.stroke_width, Axis::diagonal, width, height);
@@ -1654,9 +1967,19 @@ void Walker::draw_shape(const std::uint32_t node, const Tag tag, const Style& st
 }
 
 void Walker::visit(const std::uint32_t node) noexcept {
-    if (!nodes_.element(node)) return;
     WalkFrame& parent = tables_.frames[top_ - 1U];
+    if (!nodes_.element(node)) {
+        if (parent.text_content) { text_node(node, parent); }
+        return;
+    }
     const Tag tag = tables_.tags[node];
+    // Outside a selection, beside it: not walked. Text content (the pen's
+    // advance) and a switch's children (which child is taken) are walked
+    // as the whole document walks them.
+    if (selected_ != no_index && !parent.selected && mask_depth_ == 0U && !parent.text_content &&
+        !parent.switch_group && !leads_to_selection(node, tag)) {
+        return;
+    }
     ++visits_;
     if (visits_ > limits_.visits) {
         fail(ReadError::visits_exceeded);
@@ -1675,7 +1998,14 @@ void Walker::visit(const std::uint32_t node) noexcept {
     case Tag::symbol:
         if (parent.kind != FrameKind::use) return;
         break;
-    case Tag::text: skip(Skipped::text); return;
+    case Tag::text:
+        if (!options_.text || (nodes_.name(node) != "text" && nodes_.name(node) != "svg:text" &&
+            !(parent.text_content && (nodes_.name(node) == "tspan" || nodes_.name(node) == "svg:tspan" ||
+                                      nodes_.name(node) == "textPath" || nodes_.name(node) == "svg:textPath")))) {
+            skip(Skipped::text);
+            return;
+        }
+        break;
     case Tag::image: skip(Skipped::image); return;
     case Tag::pattern:
     case Tag::marker:
@@ -1701,6 +2031,7 @@ void Walker::visit(const std::uint32_t node) noexcept {
     const Map map = tag == Tag::svg || tag == Tag::symbol ? parent.map
                                                          : multiply(parent.map, transform_of(node, "transform"));
     switch (tag) {
+    case Tag::text:
     case Tag::g:
     case Tag::anchor:
     case Tag::switch_group: {
@@ -1713,6 +2044,8 @@ void Walker::visit(const std::uint32_t node) noexcept {
             --top_;
             return;
         }
+        (*frame).text_content = tag == Tag::text || (tag == Tag::anchor && parent.text_content);
+        if (tag == Tag::text) { position_text(node, *frame); }
         (*frame).switch_group = tag == Tag::switch_group;
         (*frame).use_depth = use_depth;
         return;
@@ -1722,7 +2055,9 @@ void Walker::visit(const std::uint32_t node) noexcept {
     case Tag::use: visit_use(node, style, map); return;
     default: break;
     }
-    if (is_shape(tag)) draw_shape(node, tag, style, map);
+    if (is_shape(tag) && (parent.selected || node == selected_ || mask_depth_ != 0U)) {
+        draw_shape(node, tag, style, map);
+    }
 }
 
 bool Walker::read_root() noexcept {
@@ -1776,6 +2111,10 @@ bool Walker::read_root() noexcept {
 }
 
 ReadError Walker::run() noexcept {
+    if (!options_.element.empty()) {
+        selected_ = options_.element.front() == '/' ? find_path(options_.element) : find_id(options_.element);
+        if (selected_ == no_index) { return ReadError::missing_element; }
+    }
     for (PathEntry& entry : tables_.paths) {
         entry.done = false;
         entry.path = no_index;
@@ -1835,13 +2174,27 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, Di
     const detail::Nodes nodes(document);
     Census census{};
     census.nodes = nodes.node_count();
+    bool expands = false;
     for (std::uint32_t node = 0U; node < census.nodes; ++node) {
         if (!nodes.element(node)) continue;
         bool has_id = false;
         (void)nodes.attribute(node, "id", has_id);
         if (has_id) ++census.ids;
         const Tag tag = detail::classify(nodes.name(node));
-        if (detail::is_shape(tag)) ++census.shapes;
+        if (tag == Tag::use || tag == Tag::mask) { expands = true; }
+        if (tag == Tag::text) {
+            ++census.chunks;
+            constexpr std::array<std::string_view, 5> keys{"x", "y", "dx", "dy", "rotate"};
+            for (const std::string_view key : keys) {
+                const std::string_view list = detail::trimmed(nodes.attribute(node, key));
+                if (list.find_first_of(", \t\r\n") != std::string_view::npos) {
+                    // At least one byte per value, one separator between.
+                    const std::size_t bound = std::min<std::size_t>(65536, list.size() / 2 + 1);
+                    census.positions = std::max(census.positions, bound);
+                }
+            }
+        }
+        if (detail::is_shape(tag)) { ++census.shapes; }
         if (detail::is_gradient(tag)) ++census.gradients;
         if (tag == Tag::path) {
             const std::string_view text = nodes.attribute(node, "d");
@@ -1860,12 +2213,22 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, Di
     const std::size_t frames = static_cast<std::size_t>(limits.depth) * (static_cast<std::size_t>(limits.use_depth) + 1U);
     // Twice the walk's own depth: room for masks' content frames.
     census.frames = (frames < 2048U ? frames * 2U : 4096U) + 2U;
+    // Without a use or mask the live frames are a single XML ancestor
+    // chain. Even a tiny icon used to initialize thousands of frames.
+    if (expands && census.chunks) {
+        census.chunks = std::min(limits.visits, limits.draws);
+    }
+    if (!expands) {
+        census.frames = std::min(census.frames, std::min<std::size_t>(census.nodes, limits.depth) + 2U);
+    }
     return census;
 }
 
 struct WorkLayout final {
     std::size_t tables{0U};
     std::size_t tags{0U};
+    std::size_t advances{};
+    std::size_t positions{};
     std::size_t ids{0U};
     std::size_t rules{0U};
     std::size_t paths{0U};
@@ -1881,6 +2244,10 @@ WorkLayout layout_of(const Census& census) noexcept {
     std::size_t at = 0U;
     layout.tables = at;
     at += detail::rounded16(sizeof(ReaderTables));
+    layout.positions = at;
+    at += detail::rounded16(census.positions * sizeof(TextPosition));
+    layout.advances = at;
+    at += detail::rounded16(census.chunks * sizeof(float));
     layout.tags = at;
     at += detail::rounded16(census.nodes * sizeof(Tag));
     layout.ids = at;
@@ -1892,7 +2259,7 @@ WorkLayout layout_of(const Census& census) noexcept {
     layout.gradients = at;
     at += detail::rounded16(census.gradients * sizeof(GradientEntry));
     layout.frames = at;
-    at += detail::rounded16(census.frames * sizeof(detail::WalkFrame));
+    at += detail::rounded16(census.frames * sizeof(detail::FrameSlot));
     layout.verbs = at;
     at += detail::rounded16(census.path_verbs * sizeof(stxlib::path_data::Verb));
     layout.points = at;
@@ -1912,11 +2279,11 @@ std::span<Record> carve(const std::span<std::byte> block, const std::size_t offs
 } // namespace
 
 std::string_view read_error_name(const ReadError error) noexcept {
-    constexpr std::array<std::string_view, 20> names{
+    constexpr std::array<std::string_view, 21> names{
         "none",          "invalid_limits",     "input_too_large",   "xml",           "not_svg",
         "depth_exceeded", "draws_exceeded",    "verbs_exceeded",    "points_exceeded", "gradients_exceeded",
         "slots_exceeded", "use_depth_exceeded", "reference_cycle",  "css_rules_exceeded", "names_exceeded",
-        "visits_exceeded", "block_too_small",  "misuse",            "out_of_memory", "internal"};
+        "visits_exceeded", "block_too_small",  "misuse",            "out_of_memory", "internal", "missing_element"};
     const std::size_t index = static_cast<std::size_t>(error);
     const std::string_view name = index < names.size() ? names[index] : std::string_view("unknown");
     return name;
@@ -1930,8 +2297,7 @@ Reader::~Reader() {
 std::size_t Reader::xml_block_bytes(const std::span<const char> svg, const Limits& limits) noexcept {
     if (!detail::valid_limits(limits) || svg.size() > limits.input_bytes) return 0U;
     const stxlib::xml::Limits xml_limits = detail::xml_limits(svg.size(), limits);
-    const stxlib::xml::StorageLimits storage_limits =
-        stxlib::xml::storage_limits_for(xml_limits, stxlib::xml::ReadMode::lenient);
+    const stxlib::xml::StorageLimits storage_limits = detail::drawing_storage(xml_limits);
     const std::size_t storage = stxlib::xml::storage_bytes(storage_limits);
     if (storage == 0U) return 0U;
     const std::size_t total = detail::rounded16(sizeof(stxlib::xml::Storage)) +
@@ -1953,8 +2319,7 @@ ReadFailure Reader::parse(const std::span<const char> svg, const Limits& limits,
     const std::size_t tables_at = document_at + detail::rounded16(sizeof(stxlib::xml::Document));
     storage_ = new (xml_block.data() + storage_at) stxlib::xml::Storage();
     const stxlib::xml::Limits xml_limits = detail::xml_limits(svg.size(), limits);
-    const stxlib::xml::StorageLimits storage_limits =
-        stxlib::xml::storage_limits_for(xml_limits, stxlib::xml::ReadMode::lenient);
+    const stxlib::xml::StorageLimits storage_limits = detail::drawing_storage(xml_limits);
     const stxlib::xml::SetUp set_up =
         (*storage_).set_up(xml_block.data() + tables_at, xml_block.size() - tables_at, storage_limits);
     if (set_up != stxlib::xml::SetUp::accepted) return failure_of(ReadError::block_too_small);
@@ -1977,6 +2342,7 @@ ReadFailure Reader::parse(const std::span<const char> svg, const Limits& limits,
     Diagnostics ignored{};
     const Census census = census_of(*document_, limits, ignored);
     if (census.rules > limits.css_rules) return failure_of(ReadError::css_rules_exceeded);
+    census_ = census;
     work_bytes_ = layout_of(census).total;
     stage_ = Stage::parsed;
     return failure_of(ReadError::none);
@@ -1991,18 +2357,19 @@ ReadFailure Reader::inspect(const std::span<std::byte> work_block) noexcept {
     if (stage_ != Stage::parsed) return failure_of(ReadError::misuse);
     stage_ = Stage::failed;
     if (work_block.size() < work_bytes_ || !aligned(work_block)) return failure_of(ReadError::block_too_small);
-    Diagnostics ignored{};
-    const Census census = census_of(*document_, limits_, ignored);
+    const Census& census = census_;
     const WorkLayout layout = layout_of(census);
     if (layout.total != work_bytes_) return failure_of(ReadError::internal);
     tables_ = new (work_block.data() + layout.tables) ReaderTables();
     ReaderTables& tables = *tables_;
+    tables.positions = carve<TextPosition>(work_block, layout.positions, census.positions);
+    tables.advances = carve<float>(work_block, layout.advances, census.chunks);
     tables.tags = carve<Tag>(work_block, layout.tags, census.nodes);
     tables.ids = carve<IdEntry>(work_block, layout.ids, census.ids);
     tables.rules = carve<Rule>(work_block, layout.rules, census.rules);
     tables.paths = carve<PathEntry>(work_block, layout.paths, census.shapes);
     tables.gradients = carve<GradientEntry>(work_block, layout.gradients, census.gradients);
-    tables.frames = carve<detail::WalkFrame>(work_block, layout.frames, census.frames);
+    tables.frames.slots = carve<detail::FrameSlot>(work_block, layout.frames, census.frames);
     tables.scratch_verbs = carve<stxlib::path_data::Verb>(work_block, layout.verbs, census.path_verbs);
     tables.scratch_points = carve<stxlib::path_data::Point>(work_block, layout.points, census.path_points);
     const detail::Nodes nodes(*document_);
@@ -2040,7 +2407,7 @@ ReadFailure Reader::inspect(const std::span<std::byte> work_block) noexcept {
     }
     std::sort(tables.ids.begin(), tables.ids.end(), detail::IdOrder{});
     detail::sort_rules(tables.rules);
-    detail::Walker walker(*document_, tables, limits_, true, std::span<std::byte>(), Counts{});
+    detail::Walker walker(*document_, tables, limits_, true, std::span<std::byte>(), Counts{}, options_);
     const ReadError error = walker.run();
     if (error != ReadError::none) return failure_of(error);
     counts_ = walker.counts();
@@ -2062,7 +2429,7 @@ ReadFailure Reader::write(const std::span<std::byte> drawing_block) noexcept {
         return failure_of(ReadError::block_too_small);
     }
     std::memset(drawing_block.data(), 0, bytes);
-    detail::Walker walker(*document_, *tables_, limits_, false, drawing_block.first(bytes), counts_);
+    detail::Walker walker(*document_, *tables_, limits_, false, drawing_block.first(bytes), counts_, options_);
     const ReadError error = walker.run();
     if (error != ReadError::none) return failure_of(error);
     for (std::size_t index = 0U; index < table_count; ++index) {
@@ -2123,13 +2490,17 @@ std::span<std::byte> bytes_of(const std::unique_ptr<Chunk16[]>& block, const std
 } // namespace
 
 OwnedDrawing read_drawing(const std::span<const char> svg, const Limits& limits) {
+    return read_drawing(svg, limits, ReadOptions{});
+}
+
+OwnedDrawing read_drawing(const std::span<const char> svg, const Limits& limits, const ReadOptions options) {
     OwnedDrawing owned{};
     // The blocks are declared before the reader that builds into them, so
     // they outlive it: ~Reader ends the document and storage it placed in
     // the XML block (locals end in reverse order of declaration).
     std::unique_ptr<Chunk16[]> xml_block{};
     std::unique_ptr<Chunk16[]> work_block{};
-    Reader reader{};
+    Reader reader(options);
     const std::size_t xml_bytes = Reader::xml_block_bytes(svg, limits);
     if (xml_bytes == 0U) {
         owned.failure_.error = detail::valid_limits(limits) ? ReadError::input_too_large : ReadError::invalid_limits;

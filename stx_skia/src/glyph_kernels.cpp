@@ -1,7 +1,7 @@
 // Glyph runs (include/stx_skia/glyph_kernels.hpp): the pieces of a run
 // blended without the run-wide plane.
 //
-// A row is sorted once: the pieces it meets are counted, and a row met by one
+// Between piece edges the active pieces stay the same, and a row met by one
 // piece alone is part of a band blended straight from that piece (one
 // blend_coverage call per band); a row met by two or more is combined in the
 // lent row buffer, in piece order, and blended alone.
@@ -24,8 +24,12 @@ namespace {
     if (piece.width > blit::maximum_extent || piece.height > blit::maximum_extent || piece.row_bytes < piece.width) {
         return false;
     }
-    const std::size_t needed = (static_cast<std::size_t>(piece.height) - 1U) * piece.row_bytes + piece.width;
-    return piece.pixels.size() >= needed;
+    // Match the blitter's origin bounds before any band is drawn.
+    constexpr std::int64_t limit = static_cast<std::int64_t>(blit::coordinate_limit);
+    if (piece.left < -limit || piece.left > limit || piece.top < -limit || piece.top > limit) return false;
+    // Check the final row before multiplying an untrusted stride.
+    return piece.pixels.size() >= piece.width &&
+           piece.height - 1U <= (piece.pixels.size() - piece.width) / piece.row_bytes;
 }
 
 [[nodiscard]] bool empty_piece(const CoveragePiece& piece) noexcept {
@@ -71,23 +75,21 @@ blit::BlitStatus blend_run(const blit::BlitTarget& target, const blit::BlitClip&
         bottom = std::max(bottom, piece.top + static_cast<std::int64_t>(piece.height));
     }
     if (right <= left) return blit::BlitStatus::success;
-    if (right - left > static_cast<std::int64_t>(blit::maximum_extent)) return blit::BlitStatus::invalid_geometry;
+    const std::size_t span = static_cast<std::size_t>(right - left);
+    if (span > blit::maximum_extent) return blit::BlitStatus::invalid_geometry;
     // Whether any row is shared: then the row buffer must hold the union.
-    bool shared = false;
-    for (std::size_t first = 0U; first < pieces.size() && !shared; ++first) {
-        for (std::size_t second = first + 1U; second < pieces.size(); ++second) {
-            const CoveragePiece& one = pieces[first];
-            const CoveragePiece& two = pieces[second];
-            if (empty_piece(one) || empty_piece(two)) continue;
-            const bool apart = one.top + static_cast<std::int64_t>(one.height) <= two.top ||
-                               two.top + static_cast<std::int64_t>(two.height) <= one.top;
-            if (!apart) {
-                shared = true;
-                break;
+    if (row.size() < span) {
+        for (std::size_t first = 0U; first < pieces.size(); ++first) {
+            for (std::size_t second = first + 1U; second < pieces.size(); ++second) {
+                const CoveragePiece& one = pieces[first];
+                const CoveragePiece& two = pieces[second];
+                if (empty_piece(one) || empty_piece(two)) continue;
+                const bool apart = one.top + static_cast<std::int64_t>(one.height) <= two.top ||
+                                   two.top + static_cast<std::int64_t>(two.height) <= one.top;
+                if (!apart) return blit::BlitStatus::invalid_geometry;
             }
         }
     }
-    if (shared && row.size() < static_cast<std::size_t>(right - left)) return blit::BlitStatus::invalid_geometry;
     blit::CoverageRow blended{};
     blended.colour = colour;
     // Validates the target and clip once more on each call; the first call's
@@ -96,31 +98,26 @@ blit::BlitStatus blend_run(const blit::BlitTarget& target, const blit::BlitClip&
     while (y < bottom) {
         std::size_t meeting = 0U;
         std::size_t only = 0U;
+        // The next top or bottom ends this band. Skip gaps in one
+        // step, regardless of the distance between pieces.
+        std::int64_t end = bottom;
         for (std::size_t index = 0U; index < pieces.size(); ++index) {
-            if (!meets_row(pieces[index], y)) continue;
-            ++meeting;
-            only = index;
+            const CoveragePiece& piece = pieces[index];
+            if (empty_piece(piece)) continue;
+            if (piece.top > y) {
+                end = std::min(end, piece.top);
+            } else if (meets_row(piece, y)) {
+                end = std::min(end, piece.top + static_cast<std::int64_t>(piece.height));
+                ++meeting;
+                only = index;
+            }
         }
         if (meeting == 0U) {
-            ++y;
+            y = end;
             continue;
         }
         if (meeting == 1U) {
-            // The band of rows this piece alone meets.
             const CoveragePiece& piece = pieces[only];
-            std::int64_t end = y + 1;
-            const std::int64_t piece_end = piece.top + static_cast<std::int64_t>(piece.height);
-            while (end < piece_end) {
-                bool alone = true;
-                for (std::size_t index = 0U; index < pieces.size(); ++index) {
-                    if (index != only && meets_row(pieces[index], end)) {
-                        alone = false;
-                        break;
-                    }
-                }
-                if (!alone) break;
-                ++end;
-            }
             blended.coverage = band_of(piece, y, end);
             const blit::BlitStatus status =
                 blit::blend_coverage(target, clip, std::span<const blit::CoverageRow>(&blended, 1U));
@@ -129,25 +126,29 @@ blit::BlitStatus blend_run(const blit::BlitTarget& target, const blit::BlitClip&
             continue;
         }
         // Two or more: combined over the union's width, in piece order.
-        const std::size_t width = static_cast<std::size_t>(right - left);
-        std::memset(row.data(), 0, width);
-        for (const CoveragePiece& piece : pieces) {
-            if (!meets_row(piece, y)) continue;
-            const std::uint8_t* const source =
-                piece.pixels.data() + static_cast<std::size_t>(y - piece.top) * piece.row_bytes;
-            std::uint8_t* const into = row.data() + static_cast<std::size_t>(piece.left - left);
-            for (std::uint32_t column = 0U; column < piece.width; ++column) {
-                const std::uint32_t coverage = source[column];
-                const std::uint32_t previous = into[column];
-                into[column] = static_cast<std::uint8_t>(coverage + previous * (255U - coverage) / 255U);
+        const std::size_t width = span;
+        for (; y < end; ++y) {
+            std::memset(row.data(), 0, width);
+            for (const CoveragePiece& piece : pieces) {
+                if (!meets_row(piece, y)) continue;
+                const std::uint8_t* const source =
+                    piece.pixels.data() + static_cast<std::size_t>(y - piece.top) * piece.row_bytes;
+                std::uint8_t* const into = row.data() + static_cast<std::size_t>(piece.left - left);
+                // Snapshot the bound before byte stores, so the compiler
+                // can vectorize without assuming non-aliasing.
+                const std::uint32_t columns = piece.width;
+                for (std::uint32_t column = 0U; column < columns; ++column) {
+                    const std::uint32_t coverage = source[column];
+                    const std::uint32_t previous = into[column];
+                    into[column] = static_cast<std::uint8_t>(coverage + previous * (255U - coverage) / 255U);
+                }
             }
+            blended.coverage = blit::CoverageSource{std::span<const std::uint8_t>(row.data(), width),
+                                                    static_cast<std::uint32_t>(width), 1U, width, left, y};
+            const blit::BlitStatus status =
+                blit::blend_coverage(target, clip, std::span<const blit::CoverageRow>(&blended, 1U));
+            if (status != blit::BlitStatus::success) return status;
         }
-        blended.coverage = blit::CoverageSource{std::span<const std::uint8_t>(row.data(), width),
-                                                static_cast<std::uint32_t>(width), 1U, width, left, y};
-        const blit::BlitStatus status =
-            blit::blend_coverage(target, clip, std::span<const blit::CoverageRow>(&blended, 1U));
-        if (status != blit::BlitStatus::success) return status;
-        ++y;
     }
     return blit::BlitStatus::success;
 }

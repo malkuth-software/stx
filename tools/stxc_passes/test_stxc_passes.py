@@ -8,11 +8,14 @@ what runs without one: the text rules, the baselines, the scope and zones,
 the parsing of clang-tidy's and stxc_rewrite's findings, the fix files'
 paths, the include steps of the integer rewrite, the class residue, and
 that the repository's own configuration loads and its text passes are
-clean. FixtureTests run the fixers on a small tree holding each shape the
+clean; that a pass whose verdicts are required holds none unreviewed, and
+that no baseline grew since STXC_SHRINK_BASE (default HEAD). FixtureTests run the fixers on a small tree holding each shape the
 first sweep broke (rollup 2) and compile the result; they need LLVM 23
 (STXC_LLVM_BIN, or Homebrew's or Debian's llvm-23) and, for the integer
 rewrite, a built stxc_rewrite (STXC_REWRITE, or `build-tool`'s), and are
-skipped without them or under STXC_FIXTURES=0.
+skipped without them or under STXC_FIXTURES=0. CondInitFixtureTests run
+stxc_rewrite's cond-init trace over fixtures/cond_init, one file per stage,
+and need the same.
 """
 from __future__ import annotations
 
@@ -741,6 +744,168 @@ class RepositoryTests(unittest.TestCase):
             self.assertEqual([(f.path, f.line) for f in verdict.new], [], chosen.identifier)
             self.assertEqual(verdict.stale, [], chosen.identifier)
 
+    def test_required_verdicts_are_given(self) -> None:
+        config: passes.Config = passes.load_config(passes.DEFAULT_CONFIG)
+        for chosen in config.passes:
+            if chosen.verdicts_required:
+                baseline: passes.Baseline = passes.read_baseline(config.baseline_path(chosen.identifier))
+                self.assertEqual(passes.unreviewed_entries(baseline), [], chosen.identifier)
+
+    def test_baselines_only_shrink(self) -> None:
+        # Against STXC_SHRINK_BASE (CI: the merge base; default HEAD, which
+        # checks the working tree's edits).
+        if not shutil.which('git'):
+            self.skipTest('needs git')
+        config: passes.Config = passes.load_config(passes.DEFAULT_CONFIG)
+        base: str = os.environ.get('STXC_SHRINK_BASE', 'HEAD')
+        for chosen in config.passes:
+            grown: list[tuple[str, str, str, str]] = passes.grown_entries(
+                passes.baseline_at(config, chosen.identifier, base),
+                passes.read_baseline(config.baseline_path(chosen.identifier)))
+            self.assertEqual(grown, [], chosen.identifier)
+
+COND_INIT_PASS_TEXT: str = textwrap.dedent('''\
+
+    [[pass]]
+    id = "cond-init"
+    item = "I2"
+    kind = "tool"
+    rules = ["cond-init"]
+    verdicts = "required"
+    gate = "after-review"
+    what = "every path reaching a read establishes its write"
+    exempt = ["generated"]
+    ''')
+
+
+class VerdictsRequiredTests(unittest.TestCase):
+    """A pass whose verdicts are required fails while an entry has none."""
+
+    def setUp(self) -> None:
+        self.tree: Tree = Tree({}, CONFIG_TEXT + COND_INIT_PASS_TEXT)
+        self.chosen: passes.Pass = self.tree.config.pass_named('cond-init')
+
+    def tearDown(self) -> None:
+        self.tree.close()
+
+    def verdict_status(self, verdict: str) -> int:
+        passes.write_baseline(self.tree.config.baseline_path('cond-init'), self.chosen, passes.Baseline(
+            state=passes.RECORDED, entries=[('src/a.cpp', 'stxc-cond-init-local', 'return value;', verdict)]))
+        found: list[passes.Finding] = [passes.Finding(identifier='cond-init', path='src/a.cpp', line=4, column=5,
+                                                      rule='stxc-cond-init-local', message='m',
+                                                      text='return value;')]
+        with contextlib.redirect_stdout(io.StringIO()):
+            status: int = passes.report_verdicts(self.tree.config, [self.chosen], {'cond-init': found},
+                                                 {'cond-init': None}, {'src/a.cpp': {'units': 1}})
+        return status
+
+    def test_configuration(self) -> None:
+        self.assertTrue(self.chosen.verdicts_required)
+        self.assertFalse(self.tree.config.pass_named('shadow').verdicts_required)
+        broken: Path = self.tree.root / 'tools' / 'broken.toml'
+        broken.write_text(CONFIG_TEXT + COND_INIT_PASS_TEXT.replace('"required"', '"optional"'), encoding='utf-8')
+        with self.assertRaises(passes.PassError):
+            passes.load_config(broken)
+
+    def test_unreviewed_entry_fails_and_a_verdict_passes(self) -> None:
+        self.assertEqual(self.verdict_status(passes.UNREVIEWED + ': m'), 1)
+        self.assertEqual(self.verdict_status('a construction fix is queued: the caller tests ready first'), 0)
+
+    def test_coverage_names_its_limits_and_never_claims_more(self) -> None:
+        lines: list[str] = passes.coverage_lines(self.chosen, {'src/a.cpp': {'units': 1, 'reads-judged': 3},
+                                                               'src/b.cpp': {'units': 1, 'locals-escaped': 2}})
+        self.assertIn('traced 2 unit(s)', lines[0])
+        self.assertIn('reads-judged 3', lines[0])
+        self.assertIn('locals-escaped 2', lines[0])
+        self.assertEqual(len(lines), 2 + len(passes.COND_INIT_LIMITS))
+        text: str = '\n'.join(lines).lower()
+        word: str
+        for word in ('proved', 'proven', 'proof', 'guarantee', 'sound'):
+            self.assertNotIn(word, text)
+
+    def test_gate_after_review_waits_for_every_verdict(self) -> None:
+        # Pending, then recorded with an unreviewed entry: left out of a
+        # check of every pass, run when named; every verdict given: gating.
+        config: passes.Config = self.tree.config
+        path: Path = config.baseline_path('cond-init')
+
+        def every_pass() -> list[str]:
+            with contextlib.redirect_stdout(io.StringIO()):
+                return [chosen.identifier for chosen in passes.checked_passes(config, None)]
+
+        self.assertTrue(self.chosen.gate_after_review)
+        self.assertFalse(path.exists())
+        self.assertNotIn('cond-init', every_pass())
+        self.assertIn('shadow', every_pass())
+        entries: list[tuple[str, str, str, str]] = [('src/a.cpp', 'stxc-cond-init-local', 'return value;',
+                                                     passes.UNREVIEWED + ': m'),
+                                                    ('src/b.cpp', 'stxc-cond-init-out', 'return digit;',
+                                                     'fixed by construction in the next stage')]
+        passes.write_baseline(path, self.chosen, passes.Baseline(state=passes.PENDING, entries=[]))
+        self.assertNotIn('cond-init', every_pass())
+        passes.write_baseline(path, self.chosen, passes.Baseline(state=passes.RECORDED, entries=entries))
+        self.assertNotIn('cond-init', every_pass())
+        self.assertEqual([chosen.identifier for chosen in passes.checked_passes(config, ['cond-init'])],
+                         ['cond-init'])
+        entries[0] = entries[0][:3] + ('the caller tests ready first',)
+        passes.write_baseline(path, self.chosen, passes.Baseline(state=passes.RECORDED, entries=entries))
+        self.assertIn('cond-init', every_pass())
+        passes.write_baseline(path, self.chosen, passes.Baseline(state=passes.RECORDED, entries=[]))
+        self.assertIn('cond-init', every_pass())
+        self.assertTrue(passes.gating(config, config.pass_named('shadow')))
+        broken: Path = self.tree.root / 'tools' / 'broken_gate.toml'
+        broken.write_text(CONFIG_TEXT + COND_INIT_PASS_TEXT.replace('"after-review"', '"later"'), encoding='utf-8')
+        with self.assertRaises(passes.PassError):
+            passes.load_config(broken)
+
+    def test_parse_coverage(self) -> None:
+        output: str = ('/r/src/a.cpp:3:4: warning: m [stxc-cond-init-local]\n'
+                       'stxc-coverage\treads-judged\t4\nstxc-coverage\tunits\t1\nnoise\n')
+        self.assertEqual(passes.parse_coverage(output), {'reads-judged': 4, 'units': 1})
+
+
+class ShrinkTests(unittest.TestCase):
+    """A recorded baseline only shrinks: a site it did not hold is growth."""
+
+    def test_growth_is_found_per_site_key(self) -> None:
+        before: passes.Baseline = passes.Baseline(state=passes.RECORDED, entries=[
+            ('a.cpp', 'r', 'x;', 'ok'), ('a.cpp', 'r', 'x;', 'ok'), ('b.cpp', 'r', 'y;', 'ok')])
+        self.assertEqual(passes.grown_entries(before, passes.Baseline(state=passes.RECORDED, entries=[
+            ('a.cpp', 'r', 'x;', 'ok'), ('b.cpp', 'r', 'y;', 'changed verdict')])), [])
+        grown: list[tuple[str, str, str, str]] = passes.grown_entries(before, passes.Baseline(
+            state=passes.RECORDED, entries=[('a.cpp', 'r', 'x;', 'ok'), ('a.cpp', 'r', 'x;', 'ok'),
+                                            ('a.cpp', 'r', 'x;', 'ok'), ('c.cpp', 'r', 'z;', 'ok')]))
+        self.assertEqual(grown, [('a.cpp', 'r', 'x;', 'ok'), ('c.cpp', 'r', 'z;', 'ok')])
+
+    def test_a_pending_baseline_may_be_recorded_with_any_site(self) -> None:
+        pending: passes.Baseline = passes.Baseline(state=passes.PENDING, entries=[])
+        self.assertEqual(passes.grown_entries(pending, passes.Baseline(state=passes.RECORDED, entries=[
+            ('a.cpp', 'r', 'x;', 'unreviewed: m')])), [])
+
+    def test_shrinks_against_a_commit(self) -> None:
+        if not shutil.which('git'):
+            self.skipTest('needs git')
+        tree: Tree = Tree({}, CONFIG_TEXT + COND_INIT_PASS_TEXT)
+        try:
+            chosen: passes.Pass = tree.config.pass_named('cond-init')
+            path: Path = tree.config.baseline_path('cond-init')
+            passes.write_baseline(path, chosen, passes.Baseline(state=passes.RECORDED,
+                                                                entries=[('a.cpp', 'r', 'x;', 'ok')]))
+            git: list[str] = ['git', '-C', str(tree.root), '-c', 'user.name=t', '-c', 'user.email=t@t']
+            subprocess.run(git + ['init', '-q'], check=True)
+            subprocess.run(git + ['add', '-A'], check=True)
+            subprocess.run(git + ['commit', '-q', '-m', 'base'], check=True)
+            arguments: list[str] = ['--config', str(tree.root / 'tools' / 'passes.toml'), 'shrinks', '--against',
+                                    'HEAD', '--pass', 'cond-init']
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(passes.main(arguments), 0)
+            passes.write_baseline(path, chosen, passes.Baseline(state=passes.RECORDED, entries=[
+                ('a.cpp', 'r', 'x;', 'ok'), ('b.cpp', 'r', 'y;', 'ok')]))
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(passes.main(arguments), 1)
+        finally:
+            tree.close()
+
 
 def llvm_bin() -> Path | None:
     """The directory of LLVM 23's clang++, clang-tidy and clang-apply-replacements, or None
@@ -1135,6 +1300,77 @@ class FixtureTests(unittest.TestCase):
         self.assertIn('aliases.cpp', written)
         self.assertEqual(written.count('- FilePath:'), 1, written)
         self.assertIn("ReplacementText: i32", written.replace("'", ''))
+
+
+COND_INIT_FIXTURES: Path = Path(__file__).resolve().parent / 'fixtures' / 'cond_init'
+EXPECT: re.Pattern[str] = re.compile(r'//\s*expect:\s*(?P<rule>cond-init[\w-]*)\s*$')
+
+
+@unittest.skipUnless(llvm_bin() is not None and rewrite_tool() is not None,
+                     'needs LLVM 23 and a built stxc_rewrite (STXC_REWRITE)')
+class CondInitFixtureTests(unittest.TestCase):
+    """The cond-init trace on one fixture per stage: every `// expect:` line
+    is reported with its rule, and no other line is; each unit's coverage
+    says what it traced."""
+
+    def run_fixture(self, name: str) -> None:
+        llvm: Path = llvm_bin() or Path()
+        tool: Path = rewrite_tool() or Path()
+        source_text: str = (COND_INIT_FIXTURES / name).read_text(encoding='utf-8')
+        expected: set[tuple[int, str]] = set()
+        number: int
+        line: str
+        for number, line in enumerate(source_text.splitlines(), 1):
+            match: re.Match[str] | None = EXPECT.search(line)
+            if match:
+                expected.add((number, 'stxc-' + match.group('rule')))
+        with tempfile.TemporaryDirectory() as directory:
+            root: Path = Path(directory).resolve()
+            unit: Path = root / 'src' / name
+            unit.parent.mkdir()
+            unit.write_text(source_text, encoding='utf-8')
+            build: Path = root / 'build'
+            build.mkdir()
+            arguments: list[str] = [str(llvm / 'clang++'), '-std=c++20']
+            sdk: str = sdk_path()
+            if sdk:
+                arguments.extend(['-isysroot', sdk])
+            database: list[dict[str, object]] = [{'directory': str(build), 'file': str(unit),
+                                                  'arguments': arguments + ['-c', str(unit), '-o', 'unit.o']}]
+            (build / 'compile_commands.json').write_text(json.dumps(database), encoding='utf-8')
+            scope_file: Path = build / 'scope.txt'
+            scope_file.write_text(f'root {root}\nscope src\n', encoding='utf-8')
+            command: list[str] = [str(tool), '-p', str(build), '--mode', 'check', '--rules', 'cond-init',
+                                  '--paths', str(scope_file), *passes.tool_extra_arguments(database), str(unit)]
+            completed: subprocess.CompletedProcess[str] = subprocess.run(command, capture_output=True, text=True)
+        output: str = completed.stdout + completed.stderr
+        self.assertEqual(completed.returncode, 0, output)
+        found: set[tuple[int, str]] = set()
+        for line in output.splitlines():
+            match = passes.FINDING_LINE.match(line.strip())
+            if match:
+                found.add((int(match.group('line')), match.group('checks')))
+        self.assertEqual(sorted(found - expected), [], f'reported, not expected:\n{output}')
+        self.assertEqual(sorted(expected - found), [], f'expected, not reported:\n{output}')
+        coverage: dict[str, int] = passes.parse_coverage(output)
+        self.assertEqual(coverage.get('units'), 1, output)
+        self.assertGreater(coverage.get('functions', 0), 0, output)
+        self.assertGreater(coverage.get('reads-judged', 0) + coverage.get('abi-accesses', 0), 0, output)
+
+    def test_stage_1_placeholder_locals(self) -> None:
+        self.run_fixture('locals.cpp')
+
+    def test_stage_2_members(self) -> None:
+        self.run_fixture('members.cpp')
+
+    def test_stage_3_partly_filled_buffers(self) -> None:
+        self.run_fixture('buffers.cpp')
+
+    def test_stage_4_out_parameters(self) -> None:
+        self.run_fixture('out_parameters.cpp')
+
+    def test_stage_5_struct_size_records(self) -> None:
+        self.run_fixture('abi.cpp')
 
 
 if __name__ == '__main__':

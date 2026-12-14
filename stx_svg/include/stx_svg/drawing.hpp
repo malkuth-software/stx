@@ -117,9 +117,12 @@ enum class PaintKind : std::uint8_t {
 // consumer (Slot::fallback when it has none). gradient: `gradient`, whose
 // coordinates `map` takes to the draw's path coordinates (the bounding box
 // for objectBoundingBox units and gradientTransform folded in).
+// These records are copied into the pack byte for byte. Spell out the
+// alignment gaps so they have deterministic values on every compiler.
 struct Paint final {
     PaintKind kind{PaintKind::solid};
     Colour colour{};
+    std::array<std::uint8_t, 3> reserved{};
     std::uint32_t slot{no_index};
     std::uint32_t gradient{no_index};
     Map map{};
@@ -178,6 +181,7 @@ enum class DrawKind : std::uint8_t {
 struct Draw final {
     DrawKind kind{DrawKind::fill};
     FillRule rule{FillRule::nonzero};
+    std::array<std::uint8_t, 2> reserved{};
     std::uint32_t path{no_index};
     std::uint32_t paint{no_index};
     std::uint32_t stroke{no_index};
@@ -217,6 +221,7 @@ struct Mask final {
     std::uint32_t region_map{no_index};
     std::uint8_t has_region{0U};
     MaskMode mode{MaskMode::luminance};
+    std::array<std::uint8_t, 2> reserved{};
     Box region{};
 };
 
@@ -254,6 +259,7 @@ struct Gradient final {
     GradientKind kind{GradientKind::linear};
     Spread spread{Spread::pad};
     Interpolation interpolation{Interpolation::srgb};
+    std::uint8_t reserved{};
     float x1{0.0F};
     float y1{0.0F};
     float x2{1.0F};
@@ -295,6 +301,7 @@ struct ClipShape final {
     std::uint32_t path{no_index};
     std::uint32_t map{no_index};
     FillRule rule{FillRule::nonzero};
+    std::array<std::uint8_t, 3> reserved{};
 };
 
 // A colour the file leaves open. `name` is "currentColor" or a CSS
@@ -307,6 +314,7 @@ struct Slot final {
     Colour fallback{};
     // 1 for currentColor, 0 for a variable.
     std::uint8_t current_colour{0U};
+    std::array<std::uint8_t, 3> reserved{};
 };
 
 // The id and class attributes of an element some draw came from, as runs of
@@ -339,16 +347,22 @@ struct Frame final {
     // Flags are 0 or 1 (bytes, so a block from elsewhere is checked, not
     // read as a bool).
     std::uint8_t has_view_box{0U};
+    std::array<std::uint8_t, 3> reserved{};
     Box view_box{};
     float width{0.0F};
     float height{0.0F};
     Align align{Align::x_mid_y_mid};
     std::uint8_t slice{0U};
+    std::array<std::uint8_t, 2> tail{};
 };
+
+static_assert(sizeof(Slot) == 16 && sizeof(ClipShape) == 12 && sizeof(Frame) == 32);
+static_assert(offsetof(Paint, slot) == 8 && offsetof(Draw, path) == 4 &&
+              offsetof(Mask, region) == 16 && offsetof(Gradient, x1) == 4);
 
 // What the reader skipped or changed, counted by kind.
 enum class Skipped : std::uint8_t {
-    // text, tspan, textPath, textArea: text is not drawn (DESIGN.md).
+    // No text provider, missing glyphs or an unsupported text construct.
     text = 0,
     image = 1,
     pattern = 2,

@@ -1694,7 +1694,9 @@ SI F from_half(U16 h) {
 #elif defined(SKRP_CPU_ML4)
     return _mm512_cvtph_ps(bit_cast_lanes<__m256i>(h));
 
-#elif defined(SKRP_CPU_AVX2)
+#elif defined(SKRP_CPU_AVX2) && !defined(STX_SKIA_ML3_VECTOR128_ROUNDING)
+    // stx_skia's avx2_fma tier (SkOpts_ml3.cpp) converts below, as SSE2 does: F16C keeps the
+    // half's subnormals, where the vector128 tier flushes them, so the tiers would differ.
     return _mm256_cvtph_ps(bit_cast_lanes<__m128i>(h));
 
 #else
@@ -1717,7 +1719,9 @@ SI U16 to_half(F f) {
 #elif defined(SKRP_CPU_ML4)
     return bit_cast_lanes<U16>(_mm512_cvtps_ph(f, _MM_FROUND_CUR_DIRECTION));
 
-#elif defined(SKRP_CPU_AVX2)
+#elif defined(SKRP_CPU_AVX2) && !defined(STX_SKIA_ML3_VECTOR128_ROUNDING)
+    // stx_skia's avx2_fma tier converts below, as SSE2 does: F16C rounds to nearest, where the
+    // vector128 tier truncates and flushes subnormal halfs.
     return bit_cast_lanes<U16>(_mm256_cvtps_ph(f, _MM_FROUND_CUR_DIRECTION));
 
 #else

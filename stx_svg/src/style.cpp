@@ -8,13 +8,42 @@ namespace stx_svg::detail {
 
 namespace {
 
-constexpr std::array<std::string_view, 30> presentation_names{
+constexpr std::array<std::string_view, 40> presentation_names{
+    "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "word-spacing",
+    "text-anchor", "direction", "xml:space", "white-space",
     "clip-path",        "clip-rule",        "color",           "display",           "fill",
     "fill-opacity",     "fill-rule",        "filter",          "marker-end",        "marker-mid",
     "marker-start",     "mask",             "mix-blend-mode",  "opacity",           "solid-color",
     "solid-opacity",    "stop-color",       "stop-opacity",    "stroke",            "stroke-dasharray",
     "stroke-dashoffset", "stroke-linecap",  "stroke-linejoin", "stroke-miterlimit", "stroke-opacity",
     "stroke-width",     "vector-effect",    "visibility",      "isolation",         "marker"};
+
+// Attribute names are case sensitive. Index the closed vocabulary at
+// compile time. The equality check is still required for arbitrary XML.
+using PresentationIndex = std::array<std::uint8_t, 256>;
+constexpr std::size_t bucket(std::string_view name) noexcept {
+    std::size_t key = name.size();
+    for (char c : name) {
+        key = ((key * 97U) ^ static_cast<unsigned char>(c)) & 255U;
+    }
+    return key;
+}
+
+constexpr PresentationIndex presentation_index() noexcept {
+    PresentationIndex result{};
+    for (std::size_t i = 0; i < presentation_names.size(); ++i) {
+        result[bucket(presentation_names[i])] = static_cast<std::uint8_t>(i + 1);
+    }
+    return result;
+}
+constexpr PresentationIndex indexed = presentation_index();
+constexpr bool complete() noexcept {
+    for (std::size_t i = 0; i < presentation_names.size(); ++i) {
+        if (indexed[bucket(presentation_names[i])] != i + 1) { return false; }
+    }
+    return true;
+}
+static_assert(complete());
 
 bool read_opacity(const std::string_view value, float& opacity) noexcept {
     double number = 0.0;
@@ -263,10 +292,9 @@ Style inherit_from(const Style& parent) noexcept {
 }
 
 bool is_presentation_attribute(const std::string_view name) noexcept {
-    for (const std::string_view known : presentation_names) {
-        if (known == name) return true;
-    }
-    return false;
+    if (name.size() < 4 || name.size() > 32) { return false; }
+    const std::size_t id = indexed[bucket(name)];
+    return id != 0 && name == presentation_names[id - 1];
 }
 
 void apply_declaration(Style& style, const Style& parent, const std::string_view name, const std::string_view raw,
@@ -278,7 +306,51 @@ void apply_declaration(Style& style, const Style& parent, const std::string_view
     InheritedStyle& in = style.in;
     OwnStyle& own = style.own;
     bool valid = true;
-    if (name == "fill" || name == "stroke") {
+    if (name == "font-family") {
+        in.text.family = inherit ? parent.in.text.family : value;
+    } else if (name == "font-size" || name == "letter-spacing" || name == "word-spacing") {
+        const bool size = name == "font-size";
+        float& field = size ? in.text.size : name == "letter-spacing" ? in.text.spacing : in.text.word_spacing;
+        if (inherit) {
+            field = size ? parent.in.text.size : name == "letter-spacing" ? parent.in.text.spacing :
+                                                                           parent.in.text.word_spacing;
+        } else if (!size && value == "normal") {
+            field = 0.0F;
+        } else {
+            Length length{};
+            valid = parse_length(value, length);
+            if (valid) {
+                const float em = size ? parent.in.text.size : in.text.size;
+                bool relative = false;
+                const double pixels = length.unit == Unit::em ? length.value * em :
+                    length.unit == Unit::ex ? length.value * em * 0.5 :
+                    resolve_length(length, em, em, Axis::x, relative);
+                valid = pixels >= (size ? 0.0 : -16384.0) && pixels <= 16384.0;
+                if (valid) { field = static_cast<float>(pixels); }
+            }
+        }
+    } else if (name == "font-weight") {
+        double weight = 0;
+        if (inherit) { in.text.weight = parent.in.text.weight; }
+        else if (value == "bold") { in.text.weight = 700; }
+        else if (value == "normal") { in.text.weight = 400; }
+        else if (parse_number(value, weight) && weight >= 1 && weight <= 1000) {
+            in.text.weight = static_cast<std::uint16_t>(weight);
+        } else { valid = false; }
+    } else if (name == "font-style") {
+        valid = inherit || value == "normal" || value == "italic" || value == "oblique";
+        if (valid) { in.text.italic = inherit ? parent.in.text.italic : value != "normal"; }
+    } else if (name == "text-anchor") {
+        valid = inherit || value == "start" || value == "middle" || value == "end";
+        if (valid) {
+            in.text.anchor = inherit ? parent.in.text.anchor : value == "middle" ? 0.5F : value == "end" ? 1.0F : 0.0F;
+        }
+    } else if (name == "direction") {
+        valid = inherit || value == "ltr" || value == "rtl";
+        if (valid) { in.text.rtl = inherit ? parent.in.text.rtl : value == "rtl"; }
+    } else if (name == "xml:space" || name == "white-space") {
+        in.text.preserve = inherit ? parent.in.text.preserve : value == "preserve" || value == "pre";
+    } else if (name == "fill" || name == "stroke") {
         PaintSpec& paint = name == "fill" ? in.fill : in.stroke;
         const PaintSpec& inherited = name == "fill" ? parent.in.fill : parent.in.stroke;
         const PaintParse parsed = parse_paint(value, paint);

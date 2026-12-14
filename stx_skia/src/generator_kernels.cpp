@@ -669,20 +669,45 @@ std::uint8_t* begin_pixels(PixelScratch& scratch, const SkIRect& area) noexcept 
 // ---------------------------------------------------------------------------
 // Blur.
 
-// out[i] = round(mean of in[i + low .. i + high]) over `length` bytes, 0
-// beyond the ends, through prefix sums (`sums`, length + 1 entries).
+// Prepare one divisor per filter, shared across rows, columns and passes.
+// For d <= 255 and n = sum + floor(d/2), n*d < 2^24. Rounding 2^24/d
+// up adds less than n/2^24 < 1/d to the quotient. Its integer part is
+// therefore unchanged, and the product is below 2^32 (n <= 255.5*d).
+struct BoxWindow final {
+    std::uint32_t width;
+    std::uint32_t scale;
+    explicit BoxWindow(std::int32_t size) noexcept : width(static_cast<std::uint32_t>(size)),
+        scale(width <= 255U ? ((1U << 24U) + width - 1U) / width : 0U) {}
+};
+
+// Each line includes the filter's margin at both ends. Only the two
+// short edges need zero extension. In between, adjacent output pixels
+// subtract adjacent entries in two spans of the same prefix table.
 void box_pass(const std::uint8_t* in, std::uint8_t* out, std::uint32_t* sums, const std::int32_t length,
-              const std::int32_t low, const std::int32_t high) noexcept {
+              const std::int32_t low, const std::int32_t high, BoxWindow window) noexcept {
     sums[0] = 0U;
     for (std::int32_t index = 0; index < length; ++index) {
         sums[index + 1] = sums[index] + in[index];
     }
-    const std::uint32_t size = static_cast<std::uint32_t>(high - low + 1);
-    for (std::int32_t index = 0; index < length; ++index) {
-        const std::int32_t end = std::clamp(index + high + 1, 0, length);
-        const std::int32_t start = std::clamp(index + low, 0, end);
-        const std::uint32_t total = sums[end] - sums[start];
-        out[index] = static_cast<std::uint8_t>((total + size / 2U) / size);
+    const std::uint32_t bias = window.width / 2U;
+    const std::int32_t first = -low;
+    const std::int32_t end = length - high;
+    for (std::int32_t i = 0; i < first; ++i) {
+        out[i] = static_cast<std::uint8_t>((sums[i + high + 1] + bias) / window.width);
+    }
+    if (window.scale != 0U) {
+        for (std::int32_t i = first; i < end; ++i) {
+            const std::uint32_t total = sums[i + high + 1] - sums[i + low];
+            out[i] = static_cast<std::uint8_t>(((total + bias) * window.scale) >> 24U);
+        }
+    } else {
+        for (std::int32_t i = first; i < end; ++i) {
+            const std::uint32_t total = sums[i + high + 1] - sums[i + low];
+            out[i] = static_cast<std::uint8_t>((total + bias) / window.width);
+        }
+    }
+    for (std::int32_t i = end; i < length; ++i) {
+        out[i] = static_cast<std::uint8_t>((sums[length] - sums[i + low] + bias) / window.width);
     }
 }
 
@@ -693,22 +718,15 @@ std::int32_t box_size(const float sigma) noexcept {
     return size;
 }
 
-// The three boxes along one line of `length` bytes, `line` in and out, with
-// `spare` beside it.
-void three_boxes(std::uint8_t* line, std::uint8_t* spare, std::uint32_t* sums, const std::int32_t length,
-                 const std::int32_t size) noexcept {
-    if ((size & 1) != 0) {
-        const std::int32_t reach = (size - 1) / 2;
-        box_pass(line, spare, sums, length, -reach, reach);
-        box_pass(spare, line, sums, length, -reach, reach);
-        box_pass(line, spare, sums, length, -reach, reach);
-    } else {
-        const std::int32_t half = size / 2;
-        box_pass(line, spare, sums, length, -half, half - 1);
-        box_pass(spare, line, sums, length, -half + 1, half);
-        box_pass(line, spare, sums, length, -half, half);
-    }
-    std::memcpy(line, spare, static_cast<std::size_t>(length));
+// Each pass writes directly into the next pass's input. The third
+// output stays in dest, including when dest is the final row.
+void three_boxes(std::uint8_t* line, std::uint8_t* dest, std::uint32_t* sums, const std::int32_t length,
+                 BoxWindow box, BoxWindow last) noexcept {
+    const std::int32_t half = static_cast<std::int32_t>(box.width / 2U);
+    const std::int32_t opposite = static_cast<std::int32_t>(box.width) - 1 - half;
+    box_pass(line, dest, sums, length, -half, opposite, box);
+    box_pass(dest, line, sums, length, -opposite, half, box);
+    box_pass(line, dest, sums, length, -half, half, last);
 }
 
 // ---------------------------------------------------------------------------
@@ -1105,10 +1123,27 @@ GeneratorStatus gradient_pixels(const DeviceMap& map, const GradientGeometry& ge
     }
     std::uint8_t* const pixels = begin_pixels(scratch, area);
     const std::size_t row_bytes = static_cast<std::size_t>(area_width(area)) * 4U;
-    std::array<double, ramp_chunk> positions{};
-    std::array<std::int32_t, ramp_chunk> entries{};
-    for (std::int64_t y = area.fTop; y < area.fBottom; ++y) {
+    // DeviceMap has independent axes. A vertical ramp needs one sample
+    // per row, and a horizontal ramp needs one complete row. Keep the
+    // general path's exact projection and rounding at the sampled points.
+    const LinearGradient* const linear = std::get_if<LinearGradient>(&geometry);
+    const bool horizontal = linear != nullptr && (*linear).from.fY == (*linear).to.fY;
+    const bool vertical = linear != nullptr && (*linear).from.fX == (*linear).to.fX;
+    std::array<double, ramp_chunk> positions;
+    std::array<std::int32_t, ramp_chunk> entries;
+    const std::int64_t bottom = horizontal ? static_cast<std::int64_t>(area.fTop) + 1 : area.fBottom;
+    for (std::int64_t y = area.fTop; y < bottom; ++y) {
         std::uint8_t* const row = pixels + static_cast<std::size_t>(y - area.fTop) * row_bytes;
+        if (vertical) {
+            const RowPlace place = row_place(map, area.fLeft, y);
+            linear_positions(*linear, place, positions.data(), 1U);
+            spread_positions(positions.data(), entries.data(), 1U, ramp.spread());
+            const std::uint32_t word = entries[0] < 0 ? 0U : ramp.table()[static_cast<std::size_t>(entries[0])];
+            for (std::size_t i = 0; i < row_bytes; i += 4U) {
+                std::memcpy(row + i, &word, sizeof(word));
+            }
+            continue;
+        }
         for (std::int64_t x = area.fLeft; x < area.fRight; x += static_cast<std::int64_t>(ramp_chunk)) {
             const std::size_t count =
                 static_cast<std::size_t>(std::min<std::int64_t>(static_cast<std::int64_t>(ramp_chunk), area.fRight - x));
@@ -1117,6 +1152,9 @@ GeneratorStatus gradient_pixels(const DeviceMap& map, const GradientGeometry& ge
             spread_positions(positions.data(), entries.data(), count, ramp.spread());
             ramp_words(entries.data(), row + static_cast<std::size_t>(x - area.fLeft) * 4U, count, ramp.table());
         }
+    }
+    for (std::int64_t y = bottom; y < area.fBottom; ++y) {
+        std::memcpy(pixels + static_cast<std::size_t>(y - area.fTop) * row_bytes, pixels, row_bytes);
     }
     return GeneratorStatus::written;
 }
@@ -1145,30 +1183,64 @@ GeneratorStatus shader_pixels(const DeviceMap& map, const PreparedShader& shader
     return GeneratorStatus::written;
 }
 
+namespace {
+inline void scale_coverage(std::uint8_t* pixels, const std::uint8_t* mask, std::size_t count) noexcept {
+    for (std::size_t x = 0; x < count; ++x) {
+        const std::uint32_t value = mask[x];
+        for (std::size_t channel = 0; channel < 4U; ++channel) {
+            std::uint8_t& byte = pixels[4U * x + channel];
+            byte = static_cast<std::uint8_t>(blit::rounded_quotient_by_255(byte * value));
+        }
+    }
+}
+} // namespace
+
 GeneratorStatus apply_coverage(PixelScratch& scratch, const CoverageView& coverage) {
     const PixelView view = scratch.view();
     if (view.width <= 0 || view.height <= 0) return GeneratorStatus::nothing;
     std::vector<std::uint8_t>& storage = GeneratorAccess::pixels(scratch);
-    for (std::int32_t row = 0; row < view.height; ++row) {
-        std::uint8_t* const line = storage.data() + static_cast<std::size_t>(row) * view.row_bytes;
-        const std::int64_t y = static_cast<std::int64_t>(view.top) + row;
-        const std::int64_t coverage_row = y - coverage.top;
-        const bool row_inside = coverage_row >= 0 && coverage_row < coverage.height;
-        for (std::int32_t column = 0; column < view.width; ++column) {
-            const std::int64_t x = static_cast<std::int64_t>(view.left) + column;
-            const std::int64_t coverage_column = x - coverage.left;
-            const bool inside = row_inside && coverage_column >= 0 && coverage_column < coverage.width;
-            std::uint32_t value = 0U;
-            if (inside) {
-                value = coverage.pixels[static_cast<std::size_t>(coverage_row) * coverage.row_bytes +
-                                        static_cast<std::size_t>(coverage_column)];
-            }
-            std::uint8_t* const pixel = line + static_cast<std::size_t>(column) * 4U;
-            for (std::size_t channel = 0U; channel < 4U; ++channel) {
-                pixel[channel] = static_cast<std::uint8_t>(blit::rounded_quotient_by_255(pixel[channel] * value));
-            }
-        }
+    // Intersect once in scratch coordinates. Only the intersection reads
+    // coverage. The scratch owns tight rows and cannot alias the mask.
+    const std::int64_t dx = static_cast<std::int64_t>(coverage.left) - view.left;
+    const std::int64_t dy = static_cast<std::int64_t>(coverage.top) - view.top;
+    const std::int64_t left = std::max<std::int64_t>(0, dx);
+    const std::int64_t top = std::max<std::int64_t>(0, dy);
+    const std::int64_t right = std::min<std::int64_t>(view.width, dx + coverage.width);
+    const std::int64_t bottom = std::min<std::int64_t>(view.height, dy + coverage.height);
+    std::uint8_t* const base = storage.data();
+    if (left >= right || top >= bottom) {
+        std::fill_n(base, view.pixels.size(), std::uint8_t{0});
+        return GeneratorStatus::written;
     }
+    const std::size_t start = static_cast<std::size_t>(left) * 4U;
+    const std::size_t end = static_cast<std::size_t>(right) * 4U;
+    const std::size_t count = static_cast<std::size_t>(right - left);
+    std::fill_n(base, static_cast<std::size_t>(top) * view.row_bytes, std::uint8_t{0});
+    for (std::int64_t y = top; y < bottom; ++y) {
+        std::uint8_t* const line = base + static_cast<std::size_t>(y) * view.row_bytes;
+        const std::uint8_t* const mask = coverage.pixels.data() +
+            static_cast<std::size_t>(y - dy) * coverage.row_bytes + static_cast<std::size_t>(left - dx);
+        std::fill_n(line, start, std::uint8_t{0});
+        std::fill(line + end, line + view.row_bytes, std::uint8_t{0});
+        std::uint8_t* const pixels = line + start;
+        // Most shape interiors leave the gradient untouched. Classify
+        // complete 32-byte spans without reading any row padding.
+        constexpr std::size_t block = 32U;
+        std::size_t x = 0;
+        for (; x + block <= count; x += block) {
+            std::array<std::uint64_t, 4> lanes;
+            std::memcpy(lanes.data(), mask + x, block);
+            if ((lanes[0] & lanes[1] & lanes[2] & lanes[3]) == UINT64_MAX) { continue; }
+            if ((lanes[0] | lanes[1] | lanes[2] | lanes[3]) == 0U) {
+                std::memset(pixels + x * 4U, 0, block * 4U);
+                continue;
+            }
+            scale_coverage(pixels + x * 4U, mask + x, block);
+        }
+        scale_coverage(pixels + x * 4U, mask + x, count - x);
+    }
+    std::fill(base + static_cast<std::size_t>(bottom) * view.row_bytes,
+              base + view.pixels.size(), std::uint8_t{0});
     return GeneratorStatus::written;
 }
 
@@ -1217,21 +1289,37 @@ GeneratorStatus blur_coverage(const CoverageView& source, const float sigma, Blu
     const std::int32_t size = sigma > 0.0F ? box_size(sigma) : 0;
     const std::int32_t length_x = static_cast<std::int32_t>(width);
     const std::int32_t length_y = static_cast<std::int32_t>(height);
-    std::fill(result, result + count, std::uint8_t{0U});
-    // Horizontally, each source row in its margin.
-    for (std::int32_t row = 0; row < source.height; ++row) {
-        std::fill(line, line + stride, std::uint8_t{0U});
-        const std::uint8_t* const from = source.pixels.data() + static_cast<std::size_t>(row) * source.row_bytes;
-        std::memcpy(line + *margin, from, source_row_pixels);
-        if (size >= 1) three_boxes(line, spare, sums, length_x, size);
-        std::memcpy(result + static_cast<std::size_t>(row + *margin) * stride, line, stride);
-    }
-    // Vertically, every column of the result.
-    if (size >= 1) {
-        for (std::size_t column = 0U; column < stride; ++column) {
-            for (std::int32_t row = 0; row < length_y; ++row) line[row] = result[static_cast<std::size_t>(row) * stride + column];
-            three_boxes(line, spare, sums, length_y, size);
-            for (std::int32_t row = 0; row < length_y; ++row) result[static_cast<std::size_t>(row) * stride + column] = line[row];
+    const std::size_t pad = static_cast<std::size_t>(*margin);
+    const std::size_t edge = pad * stride;
+    std::fill_n(result, edge, std::uint8_t{0});
+    std::fill_n(result + count - edge, edge, std::uint8_t{0});
+    // A one-sample box is identity in both axes, but keeps its margin.
+    if (size <= 1) {
+        for (std::int32_t y = 0; y < source.height; ++y) {
+            std::uint8_t* const dest = result + edge + static_cast<std::size_t>(y) * stride;
+            std::fill_n(dest, pad, std::uint8_t{0});
+            std::memcpy(dest + pad, source.pixels.data() + static_cast<std::size_t>(y) * source.row_bytes,
+                        source_row_pixels);
+            std::fill_n(dest + pad + source_row_pixels, pad, std::uint8_t{0});
+        }
+    } else {
+        const BoxWindow box(size);
+        const BoxWindow last(size | 1);
+        for (std::int32_t y = 0; y < source.height; ++y) {
+            const std::uint8_t* const from = source.pixels.data() + static_cast<std::size_t>(y) * source.row_bytes;
+            std::fill_n(line, pad, std::uint8_t{0});
+            std::memcpy(line + pad, from, source_row_pixels);
+            std::fill_n(line + pad + source_row_pixels, pad, std::uint8_t{0});
+            three_boxes(line, result + edge + static_cast<std::size_t>(y) * stride, sums, length_x, box, last);
+        }
+        for (std::size_t column = 0; column < stride; ++column) {
+            for (std::size_t row = 0; row < static_cast<std::size_t>(length_y); ++row) {
+                line[row] = result[row * stride + column];
+            }
+            three_boxes(line, spare, sums, length_y, box, last);
+            for (std::size_t row = 0; row < static_cast<std::size_t>(length_y); ++row) {
+                result[row * stride + column] = spare[row];
+            }
         }
     }
     CoverageView view{};
