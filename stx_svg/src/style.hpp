@@ -22,7 +22,17 @@ inline constexpr std::size_t rule_classes = 4U;
 
 // Properties a child inherits.
 struct InheritedStyle final {
+    // What a text run hands its provider, and the text properties only the
+    // reader reads: text-anchor and text-align as fractions of a chunk's or
+    // a line's width (start 0, middle 0.5, end 1), display-align as a
+    // fraction of a textArea's free height, line-increment (0 for auto),
+    // and xml:space.
     TextStyle text{};
+    float anchor{};
+    float text_align{};
+    float display_align{};
+    float line_increment{};
+    bool preserve{};
     PaintSpec fill{PaintSpecKind::colour, Colour{0U, 0U, 0U, 255U}, {}, PaintSpecKind::none, Colour{}};
     PaintSpec stroke{};
     float fill_opacity{1.0F};
@@ -53,6 +63,10 @@ struct OwnStyle final {
     bool non_scaling{false};
     bool blended{false};
     bool markers{false};
+    // alignment-baseline, which is not inherited: the baseline of this
+    // element's own runs when set.
+    bool has_alignment{false};
+    TextBaseline alignment{TextBaseline::alphabetic};
     PaintSpec stop_color{PaintSpecKind::colour, Colour{0U, 0U, 0U, 255U}, {}, PaintSpecKind::none, Colour{}};
     float stop_opacity{1.0F};
     PaintSpec solid_color{PaintSpecKind::colour, Colour{0U, 0U, 0U, 255U}, {}, PaintSpecKind::none, Colour{}};
