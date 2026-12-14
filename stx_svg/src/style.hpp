@@ -33,6 +33,8 @@ struct InheritedStyle final {
     float display_align{};
     float line_increment{};
     bool preserve{};
+    // kerning as a length (0 for auto), added to the run's spacing.
+    float kerning{};
     PaintSpec fill{PaintSpecKind::colour, Colour{0U, 0U, 0U, 255U}, {}, PaintSpecKind::none, Colour{}};
     PaintSpec stroke{};
     float fill_opacity{1.0F};
@@ -67,6 +69,9 @@ struct OwnStyle final {
     // element's own runs when set.
     bool has_alignment{false};
     TextBaseline alignment{TextBaseline::alphabetic};
+    // unicode-bidi: 0 normal, 1 embed, 2 bidi-override, 3 isolate,
+    // 4 isolate-override, 5 plaintext.
+    std::uint8_t unicode_bidi{0U};
     PaintSpec stop_color{PaintSpecKind::colour, Colour{0U, 0U, 0U, 255U}, {}, PaintSpecKind::none, Colour{}};
     float stop_opacity{1.0F};
     PaintSpec solid_color{PaintSpecKind::colour, Colour{0U, 0U, 0U, 255U}, {}, PaintSpecKind::none, Colour{}};

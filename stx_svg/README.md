@@ -21,21 +21,31 @@ drawing depends only on the item, the elements holding it and what they
 reference: the rest of the document is not walked.
 
 Text is divided at the provider. The reader keeps the SVG side: the
-cascade of the text properties (font and its parts, spacing, anchors,
-baseline-shift, dominant- and alignment-baseline, text-decoration,
-direction, xml:space, and Tiny 1.2's text-align, display-align and
-line-increment), white space, the x, y, dx, dy and rotate lists across
-nested elements, text chunks and their anchors, textLength over any
-number of runs, the runs of a textPath, and the lines of a textArea
-(tbreak, breaks at UAX #14 opportunities from `stxlib::textlayout`,
-greedy fill, overflow hidden). The provider turns a styled UTF-8 run into
-a borrowed outline, its advance and rise, its face's ascent and descent,
-and its decoration lines; font selection, fallback, bidi and shaping are
-its own. A document with text takes up to two measuring walks before
-the counting walk (textLength, then chunk widths and textArea lines), and
-the provider must answer the same run the same way in each. The resulting
-paths work with the existing drawing pack. With no provider the reader
-records `Skipped::text` and continues. The caller keeps the provider and
+cascade of the text properties (font and its parts, spacing, kerning,
+anchors, baseline-shift, dominant- and alignment-baseline,
+text-decoration, direction, unicode-bidi, writing-mode, the glyph
+orientations, xml:lang, xml:space, and Tiny 1.2's text-align,
+display-align and line-increment), white space, the x, y, dx, dy and
+rotate lists across nested elements, text chunks and their anchors,
+textLength over any number of runs, the runs of a textPath and the pen at
+its path's end after it, the lines of a textArea (tbreak, breaks at
+UAX #14 opportunities from `stxlib::textlayout`, greedy fill, overflow
+hidden, start at the right edge right to left), vertical text, and the
+visual order of a chunk's or a line's pieces of one bidi level (UAX #9
+rule L2, with unicode-bidi as explicit formatting characters). SVG fonts
+(font, font-face, glyph, missing-glyph, hkern, vkern) are the reader's
+own: it chooses glyphs (first match in document order, arabic-form,
+orientation and lang), advances and kerns them, and draws their paths.
+The provider gives a paragraph's bidi levels and turns a styled UTF-8
+run into a borrowed outline, its advance and rise, its face's ascent and
+descent, and its decoration lines; font selection, fallback and shaping
+are its own. A document with text takes up to three measuring walks
+before the counting walk (bidi levels, textLength, then chunk widths and
+textArea lines), and the provider must answer the same run the same way
+in each. A paragraph that is left to right throughout is laid out at the
+pen, as in a document without bidi. The resulting paths work with the
+existing drawing pack. With no provider the reader records
+`Skipped::text` and continues. The caller keeps the provider and
 selection alive through every walk.
 
 GUI.Forms plays drawings through its painter. It depends
