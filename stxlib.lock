@@ -121,4 +121,4 @@
 # document operations, the Windows libc++ 23 exception bridge) with harness d1cfc29.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "42ffac744a97a568c1bf2b38e615611a25b6148d"
+commit = "af2dafe42a71291b2b2f1cae787fb43daf10d565"
