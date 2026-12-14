@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -357,8 +358,106 @@ void test_text_and_selection() {
           stx_svg::ReadError::points_exceeded);
 }
 
+// Outlines of any text: one triangle a run, advancing 0.5 em a byte.
+struct AnyLetters final : stx_svg::TextSource {
+    bool outline(std::string_view text, const stx_svg::TextStyle& style,
+                 stx_svg::TextOutline& result) noexcept override {
+        static constexpr stx_svg::Verb verbs[]{stx_svg::Verb::move, stx_svg::Verb::line,
+                                               stx_svg::Verb::line, stx_svg::Verb::close};
+        static constexpr stx_svg::Point points[]{{0, 0}, {4, 0}, {0, -4}};
+        result = {verbs, points, 0.5F * style.size * static_cast<float>(text.size())};
+        return true;
+    }
+};
+
+// The document of the selection tests, with a slot in each top-level group
+// for content an edit adds there.
+std::string selection_document(const std::string_view left, const std::string_view middle,
+                               const std::string_view right) {
+    std::string text =
+        "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' "
+        "viewBox='0 0 120 40' width='120' height='40'>"
+        "<style>.warm{fill:#c03000}</style>"
+        "<defs><linearGradient id='ramp'><stop offset='0' stop-color='#f00'/><stop offset='1' stop-color='#00f'/>"
+        "</linearGradient><clipPath id='cut'><rect width='30' height='30'/></clipPath>"
+        "<g id='mark'><circle cx='5' cy='5' r='4' fill='currentColor'/></g></defs>"
+        "<g id='left' transform='translate(2 2)' opacity='0.5'>"
+        "<rect id='box' width='20' height='20' fill='url(#ramp)'/>";
+    text += left;
+    text += "</g><g id='middle' clip-path='url(#cut)' transform='translate(40 0)'>"
+            "<use id='stamp' xlink:href='#mark' x='3'/>"
+            "<path id='tick' class='warm' d='M0 0 L10 10' stroke='var(--accent, #08f)'/>";
+    text += middle;
+    text += "</g><g id='right' transform='translate(80 4)' font-size='10'>"
+            "<text id='label' y='12'>Hi<tspan id='tail' dx='2'>there</tspan></text>";
+    text += right;
+    text += "</g></svg>";
+    return text;
+}
+
+std::vector<std::byte> item_bytes(const std::string& svg, const std::string_view element) {
+    AnyLetters letters;
+    const stx_svg::OwnedDrawing owned =
+        stx_svg::read_drawing(std::span<const char>(svg.data(), svg.size()), {}, {&letters, element});
+    CHECK(owned.succeeded());
+    if (!owned.succeeded()) return {};
+    const std::span<const std::byte> bytes = owned.drawing().bytes();
+    return std::vector<std::byte>(bytes.begin(), bytes.end());
+}
+
+// The class: an item's drawing depends on the item, the elements holding
+// it and what they reference, never on the rest of the document. Every item
+// is read from the document and from one where the other groups gained
+// shapes, text, an image, a gradient use, opacity and a clip; the drawings
+// must be byte for byte the same. An edit inside the item's own group must
+// show. An element path selects what the id selects.
+void test_selection_is_independent_of_the_rest() {
+    struct Item final {
+        std::string_view id;
+        std::string_view path;
+        int group;
+    };
+    static constexpr Item items[]{
+        {"left", "/svg/g[1]", 0},  {"box", "/svg/g[1]/rect", 0}, {"middle", "/svg/g[2]", 1},
+        {"stamp", "/svg/g[2]/use", 1}, {"tick", "/svg/g[2]/path", 1}, {"right", "/svg/g[3]", 2},
+        {"label", "/svg/g[3]/text", 2}, {"tail", "/svg/g[3]/text/tspan", 2},
+    };
+    constexpr std::string_view extra =
+        "<g opacity='0.25' clip-path='url(#cut)'><rect x='1' width='3' height='3' fill='url(#ramp)'/>"
+        "<text y='5'>more</text><image width='2' height='2' href='a.png'/>"
+        "<circle r='2' fill='var(--other, #123)' stroke='black'/></g>";
+    const std::string plain = selection_document({}, {}, {});
+    for (const Item& item : items) {
+        const std::string_view left = item.group == 0 ? std::string_view() : extra;
+        const std::string_view middle = item.group == 1 ? std::string_view() : extra;
+        const std::string_view right = item.group == 2 ? std::string_view() : extra;
+        const std::string edited = selection_document(left, middle, right);
+        const std::vector<std::byte> alone = item_bytes(plain, item.id);
+        CHECK(!alone.empty());
+        CHECK(alone == item_bytes(edited, item.id));
+        CHECK(alone == item_bytes(plain, item.path));
+    }
+    // Edits beside a group show in the group's own drawing.
+    const std::string inside = selection_document(extra, {}, {});
+    CHECK(item_bytes(plain, "left") != item_bytes(inside, "left"));
+    // The tail keeps its place after "Hi" (0.5 em a byte, plus dx).
+    AnyLetters letters;
+    const stx_svg::OwnedDrawing tail =
+        stx_svg::read_drawing(std::span<const char>(plain.data(), plain.size()), {}, {&letters, "tail"});
+    CHECK(tail.succeeded() && tail.drawing().draws().size() == 1U);
+    if (tail.succeeded() && tail.drawing().draws().size() == 1U) {
+        CHECK(tail.drawing().maps()[tail.drawing().draws()[0].map].e == 80.0F + 10.0F + 2.0F);
+    }
+    for (const std::string_view wrong : {"/svg/g[4]", "/g", "/svg/g[0]", "/svg/g[", "/svg//g", "/svg/g[x]"}) {
+        CHECK(stx_svg::read_drawing(std::span<const char>(plain.data(), plain.size()), {}, {&letters, wrong})
+                  .failure()
+                  .error == stx_svg::ReadError::missing_element);
+    }
+}
+
 int main() {
     test_text_and_selection();
+    test_selection_is_independent_of_the_rest();
     test_masks();
     test_shapes();
     test_cascade();

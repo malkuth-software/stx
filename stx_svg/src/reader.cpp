@@ -362,6 +362,13 @@ public:
         return result;
     }
     [[nodiscard]] std::size_t node_count() const noexcept { return (*document_).node_count(); }
+    // The element holding `node`; no_index for the root.
+    [[nodiscard]] std::uint32_t parent(const std::uint32_t node) const noexcept {
+        const stxlib::Optional<xml::NodeRef> holder = (*document_).parent(xml::NodeRef{node});
+        const xml::NodeRef* const ref = holder.value();
+        const std::uint32_t result = ref == nullptr ? no_index : (*ref).index;
+        return result;
+    }
 
 private:
     const xml::Document* document_;
@@ -554,6 +561,70 @@ private:
         }
         if (low < ids.size() && ids[low].id == id) return ids[low].node;
         return no_index;
+    }
+
+    // An element path from the root: XPath's child steps, each an element
+    // name and its 1-based position among the siblings of that name ("/svg/g[2]/path",
+    // the position 1 when left out). no_index for a path that names nothing
+    // or does not parse.
+    std::uint32_t find_path(std::string_view path) const noexcept {
+        std::uint32_t node = no_index;
+        while (!path.empty()) {
+            if (path.front() != '/') return no_index;
+            path.remove_prefix(1U);
+            const std::size_t end = path.find('/');
+            std::string_view step = path.substr(0U, end);
+            path = end == std::string_view::npos ? std::string_view() : path.substr(end);
+            std::uint32_t position = 1U;
+            const std::size_t open = step.find('[');
+            if (open != std::string_view::npos) {
+                if (step.back() != ']' || open + 2U > step.size() - 1U) return no_index;
+                const std::string_view digits = step.substr(open + 1U, step.size() - open - 2U);
+                position = 0U;
+                for (const char digit : digits) {
+                    if (digit < '0' || digit > '9' || position > 100000U) return no_index;
+                    position = position * 10U + static_cast<std::uint32_t>(digit - '0');
+                }
+                step = step.substr(0U, open);
+            }
+            if (step.empty() || position == 0U) return no_index;
+            if (node == no_index) {
+                // The first step names the root element.
+                if (position != 1U || nodes_.name(0U) != step) return no_index;
+                node = 0U;
+                continue;
+            }
+            std::uint32_t found = no_index;
+            for (std::uint32_t child = nodes_.first_child(node); child != 0U; child = nodes_.next_sibling(child)) {
+                if (!nodes_.element(child) || nodes_.name(child) != step) continue;
+                --position;
+                if (position == 0U) {
+                    found = child;
+                    break;
+                }
+            }
+            if (found == no_index) return no_index;
+            node = found;
+        }
+        return node;
+    }
+
+    // With an element selected, whether walking `node` can draw any of it:
+    // the selected element itself, an element holding it, or a use whose
+    // target is one of those. The rest of the document is neither walked
+    // nor counted, so an item's drawing depends on the item, the elements
+    // holding it and what they reference, and on nothing else.
+    bool leads_to_selection(const std::uint32_t node, const Tag tag) const noexcept {
+        std::uint32_t target = node;
+        if (tag == Tag::use) {
+            std::string_view id{};
+            target = parse_href(nodes_.href(node), id) ? find_id(id) : no_index;
+            if (target == no_index) return false;
+        }
+        for (std::uint32_t at = selected_; at != no_index; at = nodes_.parent(at)) {
+            if (at == node || at == target) return true;
+        }
+        return false;
     }
 
     void compute_style(const std::uint32_t node, const Style& parent, Style& style) noexcept {
@@ -1902,6 +1973,13 @@ void Walker::visit(const std::uint32_t node) noexcept {
         return;
     }
     const Tag tag = tables_.tags[node];
+    // Outside a selection, beside it: not walked. Text content (the pen's
+    // advance) and a switch's children (which child is taken) are walked
+    // as the whole document walks them.
+    if (selected_ != no_index && !parent.selected && mask_depth_ == 0U && !parent.text_content &&
+        !parent.switch_group && !leads_to_selection(node, tag)) {
+        return;
+    }
     ++visits_;
     if (visits_ > limits_.visits) {
         fail(ReadError::visits_exceeded);
@@ -2034,7 +2112,7 @@ bool Walker::read_root() noexcept {
 
 ReadError Walker::run() noexcept {
     if (!options_.element.empty()) {
-        selected_ = find_id(options_.element);
+        selected_ = options_.element.front() == '/' ? find_path(options_.element) : find_id(options_.element);
         if (selected_ == no_index) { return ReadError::missing_element; }
     }
     for (PathEntry& entry : tables_.paths) {
