@@ -337,6 +337,11 @@ struct Part final {
     std::uint32_t characters{0U};
     std::uint32_t first_piece{0U};
     std::uint32_t pieces{0U};
+    // The Arabic joining type of the nearest non-transparent character
+    // before and after the part in its paragraph (0, none, at its ends),
+    // so a run's first and last letters join across element boundaries.
+    std::uint8_t join_before{0U};
+    std::uint8_t join_after{0U};
 };
 
 // Characters of one bidi level within a part: its bytes and characters
@@ -1191,6 +1196,8 @@ private:
                                     bool vertical) const noexcept;
     bool svg_font_run(std::string_view value, const TextStyle& text, TextOutline& outline, const WalkFrame* frame,
                       const Map& map, float total) noexcept;
+    void join_context(Part& part, std::string_view paragraph) const noexcept;
+    void set_join(std::string_view text, std::uint32_t part) noexcept;
     bool path_point(const TextStyle& text, double distance, Point& point, Point& tangent,
                     double& length) noexcept;
     void draw_svg_glyph(const WalkFrame& frame, const SvgGlyph& glyph, const GlyphPlace& place,
@@ -1262,6 +1269,12 @@ private:
     // and its decoration lines.
     std::uint32_t run_font_{no_index};
     std::array<Box, 3> font_lines_{};
+    // The run an SVG font run's characters join within: its text, the
+    // shaped piece's byte in it, and the joining outside it (Part).
+    std::string_view join_text_{};
+    std::size_t join_offset_{0U};
+    std::uint8_t join_before_{0U};
+    std::uint8_t join_after_{0U};
 };
 
 Box box_of(const std::span<const Point> points) noexcept {
@@ -2510,6 +2523,9 @@ void Walker::split_parts() noexcept {
     // A paragraph left to right throughout is laid out at the pen, as a
     // document without bidi lays it out: its drawing does not depend on
     // whether other text needed the levels walk.
+    for (std::size_t index = chunk_first_part_; index < parts_ && index < tables_.parts.size(); ++index) {
+        join_context(tables_.parts[index], text);
+    }
     bool reordered = false;
     for (const std::uint8_t level : levels) reordered = reordered || level != 0U;
     if (!reordered) return;
@@ -2629,6 +2645,7 @@ void Walker::line_run(const std::string_view value, const WalkFrame& frame, cons
         collect_part(part, value, end - first);
         return;
     }
+    set_join(value, part);
     if (part == no_index || tables_.parts[part].pieces == 0U) {
         Piece whole{};
         whole.bytes = static_cast<std::uint32_t>(value.size());
@@ -2639,6 +2656,7 @@ void Walker::line_run(const std::string_view value, const WalkFrame& frame, cons
     const Part& entry = tables_.parts[part];
     for (std::uint32_t index = 0U; index < entry.pieces && error_ == ReadError::none; ++index) {
         Piece& piece = tables_.pieces[entry.first_piece + index];
+        join_offset_ = piece.byte;
         line_piece(value.substr(piece.byte, piece.bytes), frame, first, reach, piece, index == 0U ? head : 0.0F,
                    true);
     }
@@ -2903,8 +2921,8 @@ Joining joining_of(const std::uint32_t scalar) noexcept {
 }
 
 // The joining of the nearest character before byte `at`, or after byte
-// `from`, that is not transparent.
-Joining joining_before(const std::string_view text, std::size_t at) noexcept {
+// `from`, that is not transparent; `outside` when there is none in `text`.
+Joining joining_before(const std::string_view text, std::size_t at, const Joining outside) noexcept {
     while (at > 0U) {
         std::size_t start = at - 1U;
         while (start > 0U && (static_cast<unsigned char>(text[start]) & 0xC0U) == 0x80U) --start;
@@ -2913,28 +2931,29 @@ Joining joining_before(const std::string_view text, std::size_t at) noexcept {
         if (joining != Joining::transparent) return joining;
         at = start;
     }
-    return Joining::none;
+    return outside;
 }
 
-Joining joining_after(const std::string_view text, std::size_t from) noexcept {
+Joining joining_after(const std::string_view text, std::size_t from, const Joining outside) noexcept {
     while (from < text.size()) {
         std::size_t bytes = 0U;
         const Joining joining = joining_of(first_scalar(text.substr(from), bytes));
         if (joining != Joining::transparent) return joining;
         from += bytes == 0U ? 1U : bytes;
     }
-    return Joining::none;
+    return outside;
 }
 
 // The arabic-form of the character at byte `at` (`scalar`, `bytes` long):
 // 0 for one that does not join, else isolated (1), initial (2), medial (3)
-// or terminal (4), by whether it joins the characters on either side.
+// or terminal (4), by whether it joins the characters on either side
+// (past the ends of `text`, the joining `before_text` and `after_text`).
 std::uint8_t arabic_form_at(const std::string_view text, const std::size_t at, const std::uint32_t scalar,
-                            const std::size_t bytes) noexcept {
+                            const std::size_t bytes, const Joining before_text, const Joining after_text) noexcept {
     const Joining own = joining_of(scalar);
     if (own == Joining::none || own == Joining::transparent) return 0U;
-    const Joining before = joining_before(text, at);
-    const Joining after = joining_after(text, at + bytes);
+    const Joining before = joining_before(text, at, before_text);
+    const Joining after = joining_after(text, at + bytes, after_text);
     const bool joins_before = (own == Joining::right || own == Joining::dual || own == Joining::causing) &&
                               (before == Joining::left || before == Joining::dual || before == Joining::causing);
     const bool joins_after = (own == Joining::left || own == Joining::dual || own == Joining::causing) &&
@@ -3040,11 +3059,35 @@ std::uint32_t Walker::font_for(const TextStyle& text) const noexcept {
 // arabic-form, orientation and lang fit when it has them; else the
 // font's missing-glyph (no_index without one). `used` is how many bytes
 // it draws.
+// A part's joining outside it, from its paragraph's text (the levels
+// walk).
+void Walker::join_context(Part& part, const std::string_view paragraph) const noexcept {
+    if (part.buffer == no_index || part.buffer + part.bytes > paragraph.size()) return;
+    part.join_before = static_cast<std::uint8_t>(joining_before(paragraph, part.buffer, Joining::none));
+    part.join_after = static_cast<std::uint8_t>(joining_after(paragraph, part.buffer + part.bytes, Joining::none));
+}
+
+// The run the next SVG font runs join within (its part's outside joining
+// when it has a part), the piece's byte set per piece.
+void Walker::set_join(const std::string_view text, const std::uint32_t part) noexcept {
+    join_text_ = text;
+    join_offset_ = 0U;
+    const bool known = part != no_index && part < tables_.parts.size();
+    join_before_ = known ? tables_.parts[part].join_before : std::uint8_t{0U};
+    join_after_ = known ? tables_.parts[part].join_after : std::uint8_t{0U};
+}
+
 std::uint32_t Walker::svg_glyph(const SvgFont& font, const std::string_view value, const std::size_t at,
                                 const TextStyle& text, std::size_t& used) const noexcept {
     std::size_t bytes = 0U;
     const std::uint32_t scalar = first_scalar(value.substr(at), bytes);
-    const std::uint8_t form = arabic_form_at(value, at, scalar, bytes);
+    // Within the run the shaped piece belongs to, and past it the joining
+    // of the paragraph's neighbouring runs.
+    const bool joined = !join_text_.empty() && join_offset_ + value.size() <= join_text_.size();
+    const std::uint8_t form =
+        joined ? arabic_form_at(join_text_, join_offset_ + at, scalar, bytes, static_cast<Joining>(join_before_),
+                                static_cast<Joining>(join_after_))
+               : arabic_form_at(value, at, scalar, bytes, Joining::none, Joining::none);
     const std::string_view rest = value.substr(at);
     for (std::uint32_t index = 0U; index < font.glyph_count; ++index) {
         const SvgGlyph& glyph = tables_.glyphs[font.first_glyph + index];
@@ -3405,6 +3448,7 @@ void Walker::area_segment(const std::string_view piece_text, const WalkFrame& fr
         return;
     }
     if (pass_ == Pass::lengths) return;
+    set_join(piece_text, part);
     TextStyle base = run_style(frame);
     base.vertical = text_vertical_;
     const bool ordered = part != no_index && tables_.parts[part].pieces != 0U;
@@ -3423,6 +3467,7 @@ void Walker::area_segment(const std::string_view piece_text, const WalkFrame& fr
         if (ordered) {
             piece = &tables_.pieces[tables_.parts[part].first_piece + index];
             value = piece_text.substr((*piece).byte, (*piece).bytes);
+            join_offset_ = (*piece).byte;
             text.rtl = ((*piece).level & 1U) != 0U;
             text.ordered = true;
         }

@@ -36,7 +36,8 @@ visual order of a chunk's or a line's pieces of one bidi level (UAX #9
 rule L2, with unicode-bidi as explicit formatting characters). SVG fonts
 (font, font-face, glyph, missing-glyph, hkern, vkern) are the reader's
 own: it chooses glyphs (first match in document order, arabic-form by
-the Unicode joining types over the Arabic blocks, orientation and lang),
+the Unicode joining types over the Arabic blocks, across element
+boundaries within a chunk, orientation and lang),
 advances and kerns them, turns them by the glyph orientations, lays them
 along a textPath, and draws their paths; TextSource::font_run tells the
 provider such a run exists. Downloadable fonts are refused: a drawing

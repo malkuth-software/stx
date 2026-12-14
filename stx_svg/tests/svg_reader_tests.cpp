@@ -756,7 +756,9 @@ void test_text_svg_font_geometry() {
 // Supplement) take initial, medial and terminal forms between joining
 // neighbours; a right-joining letter (alef) joins only the letter before
 // it; transparent marks (fatha) are skipped; presentation forms (U+FE91)
-// do not join. Each glyph is 0.1 wide and its advance says its form.
+// do not join. Joining crosses element boundaries inside a chunk (a
+// letter styled mid-word, a mark in its own tspan) and stops at a new
+// chunk. Each glyph is 0.1 wide and its advance says its form.
 void test_text_arabic_forms() {
     static constexpr std::string_view font =
         "<svg><defs><font><font-face font-family='A' units-per-em='1000'/>"
@@ -783,19 +785,32 @@ void test_text_arabic_forms() {
         {"\xD8\xA8\xD9\x8E\xD8\xA8", {0.0F, 2.0F, 2.0F}},
         {"\xDD\x90\xDD\x90", {0.0F, 7.0F}},
         {"\xEF\xBA\x91\xD8\xA8", {0.0F, 9.0F}},
+        {"\xD8\xA8<tspan fill='red'>\xD8\xA8</tspan>\xD8\xA8", {0.0F, 2.0F, 5.0F}},
+        {"\xD8\xA8<tspan>\xD9\x8E</tspan>\xD8\xA8", {0.0F, 2.0F, 2.0F}},
+        {"<tspan>\xD8\xA8</tspan>\xD8\xA7", {0.0F, 2.0F}},
+        {"\xD8\xA8<tspan x='50'>\xD8\xA8</tspan>", {0.0F, 50.0F}},
     };
     for (const FormCase& entry : cases) {
         GridLetters letters;
-        const std::vector<stx_svg::Box> boxes =
-            draw_boxes(std::string(font) + std::string(entry.text) + "</text></svg>", letters);
-        bool same = boxes.size() == entry.lefts.size();
-        for (std::size_t index = 0U; same && index < boxes.size(); ++index) {
-            same = near(boxes[index].left, entry.lefts[index]);
+        const std::string xml = std::string(font) + std::string(entry.text) + "</text></svg>";
+        const stx_svg::OwnedDrawing owned =
+            stx_svg::read_drawing(std::span<const char>(xml.data(), xml.size()), {}, {&letters, {}});
+        CHECK(owned.succeeded());
+        if (!owned.succeeded()) continue;
+        // Each glyph's left edge in the text's user space.
+        std::vector<float> lefts{};
+        const stx_svg::Drawing& drawing = owned.drawing();
+        for (const stx_svg::Draw& draw : drawing.draws()) {
+            if (draw.kind != stx_svg::DrawKind::fill) continue;
+            lefts.push_back(drawing.paths()[draw.path].box.left + drawing.maps()[draw.map].e);
+        }
+        bool same = lefts.size() == entry.lefts.size();
+        for (std::size_t index = 0U; same && index < lefts.size(); ++index) {
+            same = near(lefts[index], entry.lefts[index]);
         }
         if (!same) {
-            std::fprintf(stderr, "svg_reader_tests: arabic forms of case %zu:",
-                         static_cast<std::size_t>(&entry - cases.data()));
-            for (const stx_svg::Box& box : boxes) std::fprintf(stderr, " %g", box.left);
+            std::fprintf(stderr, "svg_reader_tests: arabic forms of %s:", xml.c_str());
+            for (const float left : lefts) std::fprintf(stderr, " %g", static_cast<double>(left));
             std::fprintf(stderr, "\n");
         }
         CHECK(same);
