@@ -205,3 +205,15 @@ rules = ["integer"]
 fix = true
 what = "fixed-width integer types; container loop counters are std::size_t (JSF AV 209, AUTOSAR A3-9-1)"
 exempt = ["host", "generated", "c_language"]
+
+[[pass]]
+id = "cond-init"
+item = "I2"
+kind = "tool"
+rules = ["cond-init"]
+verdicts = "required"
+# Out of the every-pass check until its first recorded baseline has a
+# verdict on every entry (stxc_passes.py, gating).
+gate = "after-review"
+what = "every path reaching a read establishes its write (the conditional-initialisation trace)"
+exempt = ["generated", "objc"]

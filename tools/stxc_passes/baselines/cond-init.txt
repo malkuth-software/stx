@@ -1,0 +1,3 @@
+# STXC I2 cond-init: every path reaching a read establishes its write (the conditional-initialisation trace)
+# Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
+# state: pending

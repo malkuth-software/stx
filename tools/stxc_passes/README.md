@@ -33,6 +33,7 @@ In apply order (`passes.toml`):
 | `special-members` | D1 | tidy | verdicts | special members all or none (`cppcoreguidelines-special-member-functions`) |
 | `unused` | D1 | tidy | verdicts | no unused variable, parameter or function (`-Wunused*`) |
 | `integer-types` | D2 | tool | rewrite | fixed-width integers; container loop counters `std::size_t` |
+| `cond-init` | I2 | tool | by hand, verdicts required | every path reaching a read establishes its write (below) |
 
 Kinds: **text** passes read source text with comments and literals blanked
 and need no build. **tidy** passes run clang-tidy (the build compiler's
@@ -56,6 +57,43 @@ units including it, and the next pass reported them as not parsing.
 A pass's `fix_exempt` zones are read by its gate but left alone by its
 fixer: the sites there need a hand fix, and carry the baseline's verdict
 until they have one.
+
+### The conditional-initialisation trace (cond-init)
+
+`initialised` gives every variable a value where it is declared, so no read
+sees indeterminate memory; but the value it writes is often a placeholder
+(`0`, `false`, `nullptr`, `{}`) the program never meant to read. cond-init
+(`rewrite/cond_init.hpp` and `.cpp`) checks the meaning: for every read,
+every path reaching it must establish the write. A write under a condition
+accepts only reads whose path carries that condition; any other read is
+reported, and each report is fixed by construction (write unconditionally,
+or carry the condition in a `std::optional` or a state type). Its pass has
+`verdicts = "required"`: `check` fails while any baseline entry still says
+`unreviewed:`; and `gate = "after-review"`: a check of every pass leaves it
+out until its baseline is recorded with a verdict on every entry, so a
+pending or unreviewed first baseline does not fail every other change.
+
+Five stages, each a fixture under `fixtures/cond_init/` and a rule:
+
+| stage | rule | reported |
+|---|---|---|
+| 1 locals | `stxc-cond-init-local` | a read where some path holds the placeholder (or no write at all) and another the write |
+| 2 members | `stxc-cond-init-member`, `-member-state` | a member read during construction before every path wrote it; one a constructor leaves unwritten on some path; one left at its default initialiser on some paths and written on others |
+| 3 buffers | `stxc-cond-init-buffer` | an element read that a path has not written (constant indices tracked per element, others against the whole buffer) |
+| 4 out-parameters | `stxc-cond-init-out` | a read after a call that writes the value through a reference or pointer on some paths, unless the read's path tests the call's result; the callee's per-function summary says when it writes |
+| 5 C ABI records | `stxc-cond-init-abi` | a field of a record with a `struct_size` member accessed beyond the size the path has compared `struct_size` with |
+
+What it cannot see is printed with `check`, beside counts over the units it
+read: values whose address escapes (taken, captured, passed to a callee it
+cannot summarise) are not traced; class types other than `std::array` are
+not traced; aliasing through pointers and references is not followed;
+members are traced inside constructors only, and a call that hands `this`
+on counts as writing every member on some paths; callees without a body in
+the unit, in system headers, or virtual count as writing on some paths, so
+a read after them is reported; templates are traced in their first
+instantiation; past fixed sizes it drops conditions, which reports more,
+never less. A clean run says the trace found no such read on the units it
+read, and no more than that.
 
 ### What the rewrites keep
 
@@ -157,7 +195,9 @@ finding matches (the site was fixed: remove the line). `record` writes the
 first baseline of a pass (state `pending` until then), keeps the verdicts
 of sites already recorded, and refuses to add a site to a recorded
 baseline. New entries carry `unreviewed: <message>` until a person writes
-the verdict.
+the verdict. `shrinks --against <commit>` fails when a recorded baseline
+holds a site its version at that commit did not (RepositoryTests runs it
+against `STXC_SHRINK_BASE`, default `HEAD`).
 
 ## Running
 
@@ -171,6 +211,12 @@ first, so generated headers exist), on the M4 or Linux:
 
     python3 -B tools/stxc_passes/stxc_passes.py build-tool        # once; --llvm-dir if not found
     python3 -B tools/stxc_passes/stxc_passes.py check --build <build>
+
+The cond-init trace's first run records its baseline; then each entry gets
+a construction fix (or, where none is possible yet, a reason):
+
+    python3 -B tools/stxc_passes/stxc_passes.py check --build <build> --pass cond-init --coverage <build>/cond-init-coverage.json
+    python3 -B tools/stxc_passes/stxc_passes.py record --build <build> --pass cond-init
 
 ### The integrator's rerun (rollup 2)
 

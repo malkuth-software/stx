@@ -28,6 +28,14 @@
 //   (i32, int32_t) is that spelling's definition and is never rewritten:
 //   `using i32 = int;` became `using i32 = i32;` when a unit reached the
 //   alias header through an include (rollup 2).
+// - cond-init: the conditional-initialisation trace (cond_init.hpp): a read
+//   that some path reaching it does not establish the write of, a member a
+//   constructor leaves unwritten on some path, a buffer read in its unfilled
+//   part, an out-parameter read where the callee wrote it on some paths
+//   only, a C ABI record's field accessed beyond the struct_size the path
+//   has checked. Reported only; each site needs a construction fix. Its
+//   coverage (what it traced, and what it could not) is printed as
+//   `stxc-coverage<TAB>key<TAB>count` lines.
 //
 // Modes:
 //   check    print each finding: path:line:column: warning: message [stxc-rule]
@@ -43,6 +51,8 @@
 // and arguments are never changed.
 //
 // Exit status: 0, or 3 when a unit did not compile.
+
+#include "cond_init.hpp"
 
 #include "clang/AST/ASTConsumer.h"
 #include "clang/AST/ASTContext.h"
@@ -90,7 +100,7 @@ llvm::cl::OptionCategory rewrite_category("stxc_rewrite options");
 llvm::cl::opt<std::string> mode_option("mode", llvm::cl::init("check"),
                                        llvm::cl::desc("check, collect or fix"), llvm::cl::cat(rewrite_category));
 llvm::cl::opt<std::string> rules_option("rules", llvm::cl::Required,
-                                        llvm::cl::desc("Comma-separated rules: comma, public-data, integer"),
+                                        llvm::cl::desc("Comma-separated rules: comma, public-data, integer, cond-init"),
                                         llvm::cl::cat(rewrite_category));
 llvm::cl::opt<std::string> paths_option("paths", llvm::cl::Required, llvm::cl::desc("The scope file"),
                                         llvm::cl::cat(rewrite_category));
@@ -116,6 +126,7 @@ struct Settings {
     bool comma = false;
     bool public_data = false;
     bool integer = false;
+    bool cond_init = false;
     std::string root;
     std::vector<std::string> scope_directories;
     std::vector<std::string> exempt_paths;
@@ -141,6 +152,7 @@ struct Output {
     std::set<Edit> edits;
     std::set<std::string> candidates;
     std::set<std::string> findings;
+    std::map<std::string, std::uint64_t> coverage;
 };
 
 [[nodiscard]] std::string trimmed(llvm::StringRef text) {
@@ -181,6 +193,8 @@ struct Output {
             settings.public_data = true;
         } else if (rule == "integer") {
             settings.integer = true;
+        } else if (rule == "cond-init") {
+            settings.cond_init = true;
         } else {
             llvm::errs() << "stxc_rewrite: unknown rule " << rule << "\n";
             return false;
@@ -296,11 +310,21 @@ struct Output {
     return result;
 }
 
-class Visitor : public clang::RecursiveASTVisitor<Visitor> {
+// The rules' visitor, and the scope and report of the cond-init trace.
+class Visitor : public clang::RecursiveASTVisitor<Visitor>, public stxc_cond_init::Sink {
 public:
     Visitor(clang::ASTContext& context, const Settings& settings, Output& output)
         : context_(context), source_manager_(context.getSourceManager()), settings_(settings), output_(output),
           spellings_valid_(target_matches_spellings(context.getTargetInfo())) {}
+
+    [[nodiscard]] bool in_scope(const clang::SourceLocation location) override {
+        const bool result = location.isValid() && writable(location);
+        return result;
+    }
+
+    void count(llvm::StringRef key, const std::uint64_t amount) override {
+        output_.coverage[key.str()] += amount;
+    }
 
     bool TraverseLinkageSpecDecl(clang::LinkageSpecDecl* declaration) {
         const bool c_linkage = (*declaration).getLanguage() == clang::LinkageSpecLanguageIDs::C;
@@ -564,7 +588,7 @@ private:
         return result;
     }
 
-    void report(const clang::SourceLocation location, llvm::StringRef rule, const std::string& message) {
+    void report(const clang::SourceLocation location, llvm::StringRef rule, const std::string& message) override {
         if (location.isInvalid() || location.isMacroID() || !writable(location)) {
             return;
         }
@@ -925,7 +949,13 @@ public:
 
     void HandleTranslationUnit(clang::ASTContext& context) override {
         Visitor visitor(context, settings_, output_);
-        visitor.TraverseDecl(context.getTranslationUnitDecl());
+        if (settings_.comma || settings_.public_data || settings_.integer) {
+            visitor.TraverseDecl(context.getTranslationUnitDecl());
+        }
+        if (settings_.cond_init) {
+            output_.coverage["units"] += 1U;
+            stxc_cond_init::check_unit(context, visitor);
+        }
     }
 
 private:
@@ -1000,6 +1030,9 @@ int main(int argc, const char** argv) {
     const int status = tool.run(&factory);
     for (const std::string& finding : output.findings) {
         llvm::outs() << finding << "\n";
+    }
+    for (const std::pair<const std::string, std::uint64_t>& entry : output.coverage) {
+        llvm::outs() << "stxc-coverage\t" << entry.first << "\t" << entry.second << "\n";
     }
     if (settings.mode == Mode::collect) {
         for (const std::string& candidate : output.candidates) {
