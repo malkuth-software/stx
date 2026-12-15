@@ -124,6 +124,7 @@
 # (stxlib#32). (gui-study item 34).
 # 138c01e is STXlib checkpoint 2026-12-15-fold (stxlib#33): 9ebc345 with own-libc-win,
 # win-api-regen, settings default elision, the macOS Go method's tools and freebsd-pi.
+# fdeafd4 is STXlib main after stxlib#34: a D-Bus dict entry holds any complete value.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "138c01e7d38878b27cd0934f9343eabf72cc1ddd"
+commit = "fdeafd4adfaf6d053c620bcfcfdf8afda81e0f32"
