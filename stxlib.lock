@@ -122,8 +122,8 @@
 # 9ebc345 adds stx_dbus (stxlib::dbus: the D-Bus wire, SASL EXTERNAL, the bus
 # conversation over io) and Linux abstract sockets in connect_local, on ad2214a
 # (stxlib#32). (gui-study item 34).
-# c320f30 is STXlib checkpoint 2026-12-15-fold (stxlib#33): 9ebc345 with own-libc-win,
+# 138c01e is STXlib checkpoint 2026-12-15-fold (stxlib#33): 9ebc345 with own-libc-win,
 # win-api-regen, settings default elision, the macOS Go method's tools and freebsd-pi.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "c320f303640f693b07c98dab980e1468e4284208"
+commit = "138c01e7d38878b27cd0934f9343eabf72cc1ddd"
