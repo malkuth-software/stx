@@ -11,6 +11,7 @@
 #include "include/private/SkAssert.h"
 #include "include/private/SkMalloc.h"
 #include "src/core/SkGraphicsLifetime.h"
+#include "src/core/SkProcessSlot.h"
 #include "src/core/SkSafeMath.h"
 
 #include <cstring>
@@ -79,9 +80,15 @@ const void* SkDataTable::at(int index, size_t* size) const {
 ///////////////////////////////////////////////////////////////////////////////
 
 // The shared empty table holds the process's reference until SkGraphics::Shutdown() drops it.
+SkDataTable* SkDataTable::MakeEmptySingleton() {
+    SkDataTable* empty = new SkDataTable();
+    return empty;
+}
+
 SkDataTable*& SkDataTable::EmptySlot() {
-    static SkDataTable* singleton = new SkDataTable();
-    return singleton;
+    static constinit SkProcessSlot<SkDataTable> gEmpty;
+    SkDataTable*& slot = gEmpty.get(&SkDataTable::MakeEmptySingleton);
+    return slot;
 }
 
 sk_sp<SkDataTable> SkDataTable::MakeEmpty() {

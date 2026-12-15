@@ -214,6 +214,7 @@ private:
     // The shared empty instance's slot, emptied by SkGraphics::Shutdown() through the
     // friend release function (src/core/SkGraphicsLifetime.h).
     static SkData*& EmptySlot();
+    static SkData* MakeEmptySingleton();
     friend void SkDataReleaseEmpty();
     ReleaseProc         fReleaseProc;
     void*               fReleaseProcContext;

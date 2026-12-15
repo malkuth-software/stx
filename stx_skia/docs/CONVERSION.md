@@ -1936,6 +1936,14 @@ something would leave unreachable memory for the leak checker to report.
 - `src/core/SkGraphicsLifetime.h` declares the check and the release functions; the four whose
   singletons need a private constructor are friends of SkData, SkDataTable, SkPathData and
   SkPath, with a private slot accessor each.
+- Each slot is an `SkProcessSlot` (`src/core/SkProcessSlot.h`): a `static constinit` holder
+  that makes its object once through SkOnce and a named maker (a private static member where
+  the constructor is private), not a guarded function-local static. GUI.Forms links its C++
+  runtime statically, so ThreadSanitizer neither intercepts nor instruments `__cxa_guard_*` and
+  reported two frame-render workers first reading `SkPath::PeekErrorSingleton()` as a data race
+  (2026-12-15). SkOnce's atomics are compiled into stx_skia, so the sanitizer sees the
+  publication; the read path stays one acquire load with no lock. The blend-mode blenders
+  (`SkNoDestructor` statics in `GetBlendModeSingleton`) are still guarded statics.
 - Test: `graphics_shutdown.cpp` uses every cache and singleton (the cache held 7493 bytes before
   shutdown), keeps a color space and paths alive across Shutdown() and releases them after it,
   and four stop tests (`stx_skia_graphics_shutdown_stops_*`: empty data, a cache query, a new
