@@ -85,6 +85,13 @@ struct Material final {
     double value_maximum = 1.0;
     Lighting lighting{};
     IsoLines iso{};
+    // Back faces left out: a triangle whose normal (b - a) x (c - a) points
+    // away from the eye is not drawn (front faces wind counter-clockwise
+    // seen from outside, as OpenGL's default). For the parts of closed
+    // solids, whose back faces are always hidden: about half their
+    // triangles never reach binning. Off for open surfaces (plots), which
+    // are seen from both sides.
+    bool cull_back_faces = false;
 };
 
 // A polyline: line_points[first .. first + count), `width` pixels wide,
@@ -141,6 +148,7 @@ struct Pick final {
 struct RenderStatistics final {
     std::size_t triangles_drawn = 0U;
     std::size_t triangles_skipped = 0U; // wholly outside the view frustum, or degenerate
+    std::size_t triangles_culled = 0U;  // back faces of parts that cull them (Material::cull_back_faces)
     std::size_t triangles_clipped = 0U; // drawn as their part inside the frustum
     std::size_t segments_drawn = 0U;
     std::size_t markers_drawn = 0U;
