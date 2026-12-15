@@ -139,6 +139,16 @@ if(TARGET stxlib_mcp)
     install(TARGETS stxlib_mcp EXPORT stxlibTargets
             ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
+# stxlib::dbus, the D-Bus client (include/stxlib/dbus.hpp,
+# dbus_connection.hpp): a static library over the algorithms and the
+# boundary. GUI.Forms links it on Linux for the desktop portal, the
+# accessibility status and its AT-SPI bridge; an STXlib that predates it
+# installs none, and GUI.Forms builds without them.
+if(TARGET stxlib_dbus)
+    set_target_properties(stxlib_dbus PROPERTIES EXPORT_NAME dbus)
+    install(TARGETS stxlib_dbus EXPORT stxlibTargets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+endif()
 install(DIRECTORY "${_stx_stxlib_source}/include/stxlib" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT stxlibTargets NAMESPACE stxlib::
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stxlib)
@@ -211,7 +221,7 @@ else()
 endif()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/stxlib-config/stxlibConfig.cmake"
 "# STXlib as stx installs it (cmake/Stxlib.cmake): stxlib::state, stxlib::boundary,
-# stxlib::algorithms and stxlib::mcp, from stxlib.lock's commit.
+# stxlib::algorithms, stxlib::mcp and stxlib::dbus, from stxlib.lock's commit.
 include(CMakeFindDependencyMacro)
 find_dependency(Threads)
 include(\"\${CMAKE_CURRENT_LIST_DIR}/stxlibTargets.cmake\")

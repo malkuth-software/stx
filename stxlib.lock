@@ -119,6 +119,9 @@
 # 6790bc2: io frees a stream's slot after the record's last touch (sanitizer run race).
 # c0e7628 is STXlib checkpoint 2026-12-12-forms-containers (with its CI fixes): 5d0f3fe (bounded collections, XML and JSON
 # document operations, the Windows libc++ 23 exception bridge) with harness d1cfc29.
+# 9ebc345 adds stx_dbus (stxlib::dbus: the D-Bus wire, SASL EXTERNAL, the bus
+# conversation over io) and Linux abstract sockets in connect_local, on ad2214a
+# (stxlib#32). Local until the integrator pushes it (gui-study item 34).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "e4efcf2be9c09a98b35cecb79f5259acb6c2e733"
+commit = "9ebc34596521b58aca656e210f18cfd9e16da3c7"
