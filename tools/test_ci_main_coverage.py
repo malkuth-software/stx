@@ -312,6 +312,20 @@ def first_line(step: str) -> str:
 STX_WORKFLOWS: tuple[tuple[str, str], ...] = (('stx-packages', 'packages'), ('stx-skia', 'skia'),
                                               ('stx-vorbis', 'vorbis'))
 SKIP: str = "if: ${{ !cancelled() && needs.coverage.outputs.covered != 'true' }}"
+# The full row list of a matrix the CI freeze (org variable CI_FREEZE=1)
+# switches: the || branch of
+# include: ${{ fromJSON(vars.CI_FREEZE == '1' && '[...]' || '[...]') }}.
+FREEZE_ROWS: re.Pattern[str] = re.compile(r"fromJSON\(vars\.CI_FREEZE == '1'.*?\|\| '(\[.*?\])'\) \}\}", re.DOTALL)
+
+
+def matrix_runners(workflow: str) -> list[str]:
+    """The runners the matrix rows list: block rows, or the freeze switch's full row list."""
+    runners: list[str] = re.findall(r'^          - runner: (\S+)$', workflow, re.MULTILINE)
+    switched: re.Match[str] | None = FREEZE_ROWS.search(workflow)
+    if not runners and switched is not None:
+        rows: list[dict[str, Any]] = json.loads(switched.group(1))
+        runners = [str(row['runner']) for row in rows]
+    return runners
 
 
 class WorkflowTests(unittest.TestCase):
@@ -345,7 +359,7 @@ class WorkflowTests(unittest.TestCase):
         for kind, prefix in STX_WORKFLOWS:
             workflow: str = (WORKFLOWS / (kind + '.yml')).read_text(encoding='utf-8')
             coverage: str = job_text(workflow, 'coverage')
-            runners: list[str] = re.findall(r'^          - runner: (\S+)$', workflow, re.MULTILINE)
+            runners: list[str] = matrix_runners(workflow)
             self.assertGreater(len(runners), 2, kind)
             runner: str
             for runner in runners:
