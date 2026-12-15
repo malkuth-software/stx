@@ -4,7 +4,8 @@
 // the adaptive mesher (flat cells, tolerance, no cracks, holes), grids,
 // lines and markers against surfaces, picking and its Newton refinement,
 // iso-lines, refusals that keep the previous frame, and clipping to the
-// near plane and the picture.
+// near plane and the picture, and back-face culling that never changes a
+// closed solid's picture.
 
 #include <stx_raster3d/camera.hpp>
 #include <stx_raster3d/executor.hpp>
@@ -830,6 +831,105 @@ void test_clipping() {
 
 } // namespace
 
+// A closed solid: a latitude-longitude sphere of `radius`
+// about `centre`, every triangle wound counter-clockwise seen from outside.
+void append_sphere(r3::Mesh& mesh, r3::Vec3 centre, double radius, std::uint32_t part) {
+    constexpr std::size_t rings = 12U;
+    constexpr std::size_t segments = 18U;
+    std::vector<r3::MeshVertex> vertices;
+    for (std::size_t ring = 0U; ring <= rings; ++ring) {
+        const double polar = 3.141592653589793 * static_cast<double>(ring) / static_cast<double>(rings);
+        for (std::size_t segment = 0U; segment <= segments; ++segment) {
+            const double around = 2.0 * 3.141592653589793 * static_cast<double>(segment) / static_cast<double>(segments);
+            const r3::Vec3 normal{std::sin(polar) * std::cos(around), std::sin(polar) * std::sin(around), std::cos(polar)};
+            r3::MeshVertex vertex;
+            vertex.position = centre + normal * radius;
+            vertex.normal = normal;
+            vertices.push_back(vertex);
+        }
+    }
+    std::vector<std::uint32_t> indices;
+    for (std::size_t ring = 0U; ring < rings; ++ring) {
+        for (std::size_t segment = 0U; segment < segments; ++segment) {
+            const std::uint32_t a = static_cast<std::uint32_t>(ring * (segments + 1U) + segment);
+            const std::uint32_t b = a + 1U;
+            const std::uint32_t c = static_cast<std::uint32_t>(a + segments + 1U);
+            const std::uint32_t d = c + 1U;
+            // From outside (normal out), a -> c -> b and b -> c -> d run
+            // counter-clockwise.
+            if (ring != 0U) {
+                indices.push_back(a);
+                indices.push_back(c);
+                indices.push_back(b);
+            }
+            if (ring + 1U != rings) {
+                indices.push_back(b);
+                indices.push_back(c);
+                indices.push_back(d);
+            }
+        }
+    }
+    require(mesh.append_triangles(vertices, indices, part) == r3::Status::ok, "the sphere is appended");
+}
+
+// Culling back faces leaves a closed solid's picture as it was, under both
+// projections and from any side, and removes about half its triangles: a
+// wrong winding sign, a projection-dependent test or a test after clipping
+// shows as changed bytes or as a count far from half.
+void test_back_face_culling() {
+    const r3::Allocator system = r3::system_allocator();
+    r3::Mesh mesh(system);
+    append_sphere(mesh, r3::Vec3{0.0, 0.0, 0.0}, 1.0, 0U);
+    append_sphere(mesh, r3::Vec3{1.6, 0.4, 0.2}, 0.6, 0U);
+    std::array<r3::Material, 1> materials{};
+    materials[0].lighting.mode = r3::LightingMode::headlight;
+    materials[0].lighting.specular = 0.4f;
+    const std::array<r3::Projection, 2> projections{r3::Projection::perspective, r3::Projection::orthographic};
+    const std::array<double, 4> azimuths{0.0, 75.0, 190.0, 300.0};
+    const std::array<double, 4> elevations{10.0, -40.0, 65.0, 0.0};
+    for (const r3::Projection projection : projections) {
+        for (std::size_t side = 0U; side < azimuths.size(); ++side) {
+            // Close enough (perspective) that the larger sphere's triangles
+            // differ widely in facing across it.
+            const r3::Camera camera =
+                r3::orbit_camera(r3::Vec3{0.5, 0.0, 0.0}, 3.2, elevations[side], azimuths[side], 0.0, projection);
+            r3::View view;
+            require(r3::make_view(camera, 96U, 80U, view) == r3::Status::ok, "the culling view");
+            r3::Scene scene;
+            scene.mesh = &mesh;
+            scene.background = r3::Color{1.0f, 1.0f, 1.0f, 1.0f};
+            materials[0].cull_back_faces = false;
+            scene.materials = materials;
+            r3::Renderer whole(system);
+            require(whole.render(scene, view, 2U, r3::inline_executor()) == r3::Status::ok, "drawn without culling");
+            materials[0].cull_back_faces = true;
+            r3::Renderer culled(system);
+            require(culled.render(scene, view, 2U, r3::inline_executor()) == r3::Status::ok, "drawn with culling");
+            const std::span<const std::uint8_t> a = whole.picture();
+            const std::span<const std::uint8_t> b = culled.picture();
+            require(a.size() == b.size(), "same size");
+            // Exact but for silhouette samples whose edge-on triangles round
+            // to a different side in fixed point: a few pixels at most, where
+            // a wrong test changes the whole solid.
+            std::size_t differing = 0U;
+            for (std::size_t k = 0U; k < a.size(); k += 4U) {
+                const bool differs = a[k] != b[k] || a[k + 1U] != b[k + 1U] || a[k + 2U] != b[k + 2U] || a[k + 3U] != b[k + 3U];
+                differing += differs ? 1U : 0U;
+            }
+            require(differing * 200U <= a.size() / 4U, "culling back faces leaves a closed solid's picture as it was");
+            const r3::RenderStatistics& statistics = culled.statistics();
+            require(whole.statistics().triangles_culled == 0U, "nothing is culled with culling off");
+            const std::size_t triangles = mesh.triangle_count();
+            require(statistics.triangles_culled * 10U >= triangles * 3U && statistics.triangles_culled * 10U <= triangles * 7U,
+                    "about half a closed solid's triangles are back faces");
+            require(statistics.triangles_drawn + statistics.triangles_clipped + statistics.triangles_skipped +
+                            statistics.triangles_culled ==
+                        triangles,
+                    "every triangle is counted once");
+        }
+    }
+}
+
 int main() {
     test_buffer();
     test_camera();
@@ -844,6 +944,7 @@ int main() {
     test_iso_lines();
     test_refusals();
     test_clipping();
+    test_back_face_culling();
     std::puts("stx_raster3d: all tests passed");
     return 0;
 }

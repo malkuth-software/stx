@@ -3,14 +3,18 @@
 #include "style.hpp"
 
 #include <algorithm>
+#include <cmath>
 
 namespace stx_svg::detail {
 
 namespace {
 
-constexpr std::array<std::string_view, 40> presentation_names{
+constexpr std::array<std::string_view, 53> presentation_names{
     "font-family", "font-size", "font-weight", "font-style", "letter-spacing", "word-spacing",
-    "text-anchor", "direction", "xml:space", "white-space",
+    "text-anchor", "direction", "xml:space", "white-space", "font", "baseline-shift",
+    "dominant-baseline", "alignment-baseline", "text-decoration", "text-align", "display-align",
+    "line-increment", "writing-mode", "glyph-orientation-vertical", "glyph-orientation-horizontal",
+    "unicode-bidi", "kerning",
     "clip-path",        "clip-rule",        "color",           "display",           "fill",
     "fill-opacity",     "fill-rule",        "filter",          "marker-end",        "marker-mid",
     "marker-start",     "mask",             "mix-blend-mode",  "opacity",           "solid-color",
@@ -19,12 +23,15 @@ constexpr std::array<std::string_view, 40> presentation_names{
     "stroke-width",     "vector-effect",    "visibility",      "isolation",         "marker"};
 
 // Attribute names are case sensitive. Index the closed vocabulary at
-// compile time. The equality check is still required for arbitrary XML.
-using PresentationIndex = std::array<std::uint8_t, 256>;
+// compile time (512 buckets and the multiplier 23 hold these 53 names
+// apart; complete() proves it). The equality check is still required for
+// arbitrary XML.
+inline constexpr std::size_t presentation_buckets = 512U;
+using PresentationIndex = std::array<std::uint8_t, presentation_buckets>;
 constexpr std::size_t bucket(std::string_view name) noexcept {
     std::size_t key = name.size();
     for (char c : name) {
-        key = ((key * 97U) ^ static_cast<unsigned char>(c)) & 255U;
+        key = ((key * 23U) ^ static_cast<unsigned char>(c)) & (presentation_buckets - 1U);
     }
     return key;
 }
@@ -278,6 +285,352 @@ void add_matches(const std::span<const Rule> rules, const RuleBucket bucket, con
     }
 }
 
+struct SizeKeyword final {
+    std::string_view name;
+    float pixels;
+};
+
+// CSS 2.1's absolute sizes for a 16px medium.
+constexpr std::array<SizeKeyword, 7> size_keywords{{
+    {"xx-small", 9.0F}, {"x-small", 10.0F}, {"small", 13.0F}, {"medium", 16.0F},
+    {"large", 18.0F}, {"x-large", 24.0F}, {"xx-large", 32.0F},
+}};
+
+// font-size: a length (em, ex and percentages of the parent's size), an
+// absolute keyword, or larger and smaller (a step of 1.2).
+bool read_font_size(const std::string_view value, const float parent_size, float& size) noexcept {
+    for (const SizeKeyword& keyword : size_keywords) {
+        if (value == keyword.name) {
+            size = keyword.pixels;
+            return true;
+        }
+    }
+    if (value == "larger" || value == "smaller") {
+        const float stepped = value == "larger" ? parent_size * 1.2F : parent_size / 1.2F;
+        size = stepped;
+        return true;
+    }
+    Length length{};
+    if (!parse_length(value, length)) return false;
+    const double em = static_cast<double>(parent_size);
+    bool relative = false;
+    const double pixels = length.unit == Unit::em ? length.value * em :
+        length.unit == Unit::ex ? length.value * em * 0.5 :
+        length.unit == Unit::percent ? length.value * em / 100.0 :
+        resolve_length(length, parent_size, parent_size, Axis::x, relative);
+    if (!(pixels >= 0.0 && pixels <= 16384.0)) return false;
+    size = static_cast<float>(pixels);
+    return true;
+}
+
+// font-weight: a number from 1 to 1000, normal, bold, or bolder and
+// lighter than the parent's (CSS Fonts 3's table).
+bool read_font_weight(const std::string_view value, const std::uint16_t parent_weight,
+                      std::uint16_t& weight) noexcept {
+    double number = 0.0;
+    if (value == "normal") {
+        weight = 400U;
+    } else if (value == "bold") {
+        weight = 700U;
+    } else if (value == "bolder") {
+        const unsigned int bolder = parent_weight < 350U ? 400U : parent_weight < 550U ? 700U : 900U;
+        weight = static_cast<std::uint16_t>(bolder);
+    } else if (value == "lighter") {
+        const unsigned int lighter = parent_weight < 550U ? 100U : parent_weight < 750U ? 400U : 700U;
+        weight = static_cast<std::uint16_t>(lighter);
+    } else if (parse_number(value, number) && number >= 1.0 && number <= 1000.0) {
+        weight = static_cast<std::uint16_t>(number);
+    } else {
+        return false;
+    }
+    return true;
+}
+
+bool read_font_style(const std::string_view value, bool& italic) noexcept {
+    if (value != "normal" && value != "italic" && value != "oblique") return false;
+    italic = value != "normal";
+    return true;
+}
+
+struct BaselineKeyword final {
+    std::string_view name;
+    TextBaseline baseline;
+};
+
+// dominant-baseline and alignment-baseline (SVG 1.1 10.9.2, with CSS
+// Inline 3's names); auto, baseline and the SVG 1.1 table keywords are the
+// alphabetic baseline.
+constexpr std::array<BaselineKeyword, 17> baseline_keywords{{
+    {"auto", TextBaseline::alphabetic}, {"baseline", TextBaseline::alphabetic},
+    {"alphabetic", TextBaseline::alphabetic}, {"use-script", TextBaseline::alphabetic},
+    {"no-change", TextBaseline::alphabetic}, {"reset-size", TextBaseline::alphabetic},
+    {"middle", TextBaseline::middle}, {"central", TextBaseline::central},
+    {"hanging", TextBaseline::hanging}, {"mathematical", TextBaseline::mathematical},
+    {"ideographic", TextBaseline::ideographic}, {"text-before-edge", TextBaseline::text_top},
+    {"before-edge", TextBaseline::text_top}, {"text-top", TextBaseline::text_top},
+    {"text-after-edge", TextBaseline::text_bottom}, {"after-edge", TextBaseline::text_bottom},
+    {"text-bottom", TextBaseline::text_bottom},
+}};
+
+bool read_baseline(const std::string_view value, TextBaseline& baseline) noexcept {
+    for (const BaselineKeyword& keyword : baseline_keywords) {
+        if (value == keyword.name) {
+            baseline = keyword.baseline;
+            return true;
+        }
+    }
+    return false;
+}
+
+// text-decoration: none, or any of underline, overline and line-through
+// (blink is read and not drawn). Decorations reach descendants and add
+// up; a descendant cannot take one away (CSS 2.1 16.3.1).
+bool read_decoration(const std::string_view value, std::uint8_t& bits) noexcept {
+    bits = 0U;
+    if (value == "none") return true;
+    std::size_t at = 0U;
+    while (at < value.size()) {
+        while (at < value.size() && is_space(value[at])) ++at;
+        if (at >= value.size()) break;
+        std::size_t end = at;
+        while (end < value.size() && !is_space(value[end])) ++end;
+        const std::string_view word = value.substr(at, end - at);
+        if (word == "underline") {
+            bits = static_cast<std::uint8_t>(bits | text_underline);
+        } else if (word == "overline") {
+            bits = static_cast<std::uint8_t>(bits | text_overline);
+        } else if (word == "line-through") {
+            bits = static_cast<std::uint8_t>(bits | text_line_through);
+        } else if (word != "blink") {
+            return false;
+        }
+        at = end;
+    }
+    return true;
+}
+
+// The font shorthand: [style] [variant] [weight] size[/line-height]
+// family. What it leaves out returns to its initial value. A bare number
+// is a weight (a size has a unit).
+bool read_font_shorthand(const std::string_view value, const Style& parent, InheritedStyle& in) noexcept {
+    bool italic = false;
+    std::uint16_t weight = 400U;
+    std::size_t at = 0U;
+    while (at < value.size()) {
+        while (at < value.size() && is_space(value[at])) ++at;
+        std::size_t end = at;
+        while (end < value.size() && !is_space(value[end])) ++end;
+        const std::string_view word = value.substr(at, end - at);
+        if (word.empty()) return false;
+        at = end;
+        double number = 0.0;
+        if (word == "normal" || word == "small-caps" || read_font_style(word, italic)) continue;
+        if (word == "bold" || word == "bolder" || word == "lighter" || parse_number(word, number)) {
+            if (!read_font_weight(word, parent.in.text.weight, weight)) return false;
+            continue;
+        }
+        const std::size_t slash = word.find('/');
+        const std::string_view size_word = slash == std::string_view::npos ? word : word.substr(0U, slash);
+        float size = in.text.size;
+        if (!read_font_size(size_word, parent.in.text.size, size)) return false;
+        const std::string_view family = trimmed(value.substr(end));
+        if (family.empty()) return false;
+        in.text.size = size;
+        in.text.family = family;
+        in.text.italic = italic;
+        in.text.weight = weight;
+        return true;
+    }
+    return false;
+}
+
+// A glyph orientation: 0, 90, 180 or 270 degrees (deg or no unit), or
+// auto (-1) where `automatic` allows it.
+bool read_orientation(const std::string_view value, const bool automatic, std::int16_t& orientation) noexcept {
+    if (value == "auto") {
+        if (automatic) orientation = -1;
+        return automatic;
+    }
+    std::string_view number = value;
+    if (number.size() > 3U && number.substr(number.size() - 3U) == "deg") number = number.substr(0U, number.size() - 3U);
+    double angle = 0.0;
+    if (!parse_number(number, angle)) return false;
+    const double turned = std::fmod(std::fmod(angle, 360.0) + 360.0, 360.0);
+    if (turned != 0.0 && turned != 90.0 && turned != 180.0 && turned != 270.0) return false;
+    orientation = static_cast<std::int16_t>(turned);
+    return true;
+}
+
+// The text properties; false for any other name. `valid` false for a value
+// that does not parse.
+bool apply_text_declaration(Style& style, const Style& parent, const std::string_view name,
+                            const std::string_view value, const bool inherit, bool& valid) noexcept {
+    InheritedStyle& in = style.in;
+    if (name == "font-family") {
+        in.text.family = inherit ? parent.in.text.family : value;
+    } else if (name == "font-size") {
+        valid = inherit ? (in.text.size = parent.in.text.size, true) :
+                          read_font_size(value, parent.in.text.size, in.text.size);
+    } else if (name == "letter-spacing" || name == "word-spacing") {
+        const bool letters = name == "letter-spacing";
+        float& field = letters ? in.text.spacing : in.text.word_spacing;
+        if (inherit) {
+            field = letters ? parent.in.text.spacing : parent.in.text.word_spacing;
+        } else if (value == "normal") {
+            field = 0.0F;
+        } else {
+            Length length{};
+            valid = parse_length(value, length);
+            if (valid) {
+                const double em = static_cast<double>(in.text.size);
+                bool relative = false;
+                const double pixels = length.unit == Unit::em ? length.value * em :
+                    length.unit == Unit::ex ? length.value * em * 0.5 :
+                    resolve_length(length, in.text.size, in.text.size, Axis::x, relative);
+                valid = pixels >= -16384.0 && pixels <= 16384.0;
+                if (valid) { field = static_cast<float>(pixels); }
+            }
+        }
+    } else if (name == "font-weight") {
+        valid = inherit ? (in.text.weight = parent.in.text.weight, true) :
+                          read_font_weight(value, parent.in.text.weight, in.text.weight);
+    } else if (name == "font-style") {
+        valid = inherit ? (in.text.italic = parent.in.text.italic, true) : read_font_style(value, in.text.italic);
+    } else if (name == "font") {
+        if (inherit) {
+            in.text.family = parent.in.text.family;
+            in.text.size = parent.in.text.size;
+            in.text.weight = parent.in.text.weight;
+            in.text.italic = parent.in.text.italic;
+        } else {
+            valid = read_font_shorthand(value, parent, in);
+        }
+    } else if (name == "text-anchor") {
+        valid = inherit || value == "start" || value == "middle" || value == "end";
+        if (valid) {
+            in.anchor = inherit ? parent.in.anchor : value == "middle" ? 0.5F : value == "end" ? 1.0F : 0.0F;
+        }
+    } else if (name == "text-align") {
+        valid = inherit || value == "start" || value == "center" || value == "end";
+        if (valid) {
+            in.text_align = inherit ? parent.in.text_align : value == "center" ? 0.5F : value == "end" ? 1.0F : 0.0F;
+        }
+    } else if (name == "display-align") {
+        valid = inherit || value == "auto" || value == "before" || value == "center" || value == "after";
+        if (valid) {
+            in.display_align = inherit ? parent.in.display_align : value == "center" ? 0.5F :
+                                                                   value == "after" ? 1.0F : 0.0F;
+        }
+    } else if (name == "line-increment") {
+        double increment = 0.0;
+        if (inherit) {
+            in.line_increment = parent.in.line_increment;
+        } else if (value == "auto") {
+            in.line_increment = 0.0F;
+        } else if (parse_number(value, increment) && increment >= 0.0 && increment <= 16384.0) {
+            in.line_increment = static_cast<float>(increment);
+        } else {
+            valid = false;
+        }
+    } else if (name == "direction") {
+        valid = inherit || value == "ltr" || value == "rtl";
+        if (valid) { in.text.rtl = inherit ? parent.in.text.rtl : value == "rtl"; }
+    } else if (name == "writing-mode") {
+        // lr-tb and lr run left to right, rl-tb and rl right to left (as
+        // direction: rtl), tb-rl and tb down.
+        valid = inherit || value == "lr-tb" || value == "lr" || value == "rl-tb" || value == "rl" ||
+                value == "tb-rl" || value == "tb" || value == "horizontal-tb" || value == "vertical-rl" ||
+                value == "vertical-lr";
+        if (valid && inherit) {
+            in.text.vertical = parent.in.text.vertical;
+        } else if (valid) {
+            in.text.vertical = value == "tb-rl" || value == "tb" || value == "vertical-rl" || value == "vertical-lr";
+            if (value == "rl-tb" || value == "rl") in.text.rtl = true;
+        }
+    } else if (name == "glyph-orientation-vertical") {
+        valid = inherit ? (in.text.vertical_orientation = parent.in.text.vertical_orientation, true) :
+                          read_orientation(value, true, in.text.vertical_orientation);
+    } else if (name == "glyph-orientation-horizontal") {
+        valid = inherit ? (in.text.horizontal_orientation = parent.in.text.horizontal_orientation, true) :
+                          read_orientation(value, false, in.text.horizontal_orientation);
+    } else if (name == "unicode-bidi") {
+        // Not inherited: the element's own embedding (0 normal, then
+        // embed, bidi-override, isolate, isolate-override, plaintext).
+        valid = inherit || value == "normal" || value == "embed" || value == "bidi-override" ||
+                value == "isolate" || value == "isolate-override" || value == "plaintext";
+        if (valid) {
+            const unsigned int kind = inherit ? parent.own.unicode_bidi : value == "embed" ? 1U :
+                                      value == "bidi-override" ? 2U : value == "isolate" ? 3U :
+                                      value == "isolate-override" ? 4U : value == "plaintext" ? 5U : 0U;
+            style.own.unicode_bidi = static_cast<std::uint8_t>(kind);
+        }
+    } else if (name == "kerning") {
+        Length length{};
+        if (inherit) {
+            in.text.kerning = parent.in.text.kerning;
+            in.kerning = parent.in.kerning;
+        } else if (value == "auto") {
+            in.text.kerning = true;
+            in.kerning = 0.0F;
+        } else if (parse_length(value, length) && length.unit != Unit::percent) {
+            const double em = static_cast<double>(in.text.size);
+            bool relative = false;
+            const double pixels = length.unit == Unit::em ? length.value * em :
+                length.unit == Unit::ex ? length.value * em * 0.5 :
+                resolve_length(length, in.text.size, in.text.size, Axis::x, relative);
+            valid = pixels >= -16384.0 && pixels <= 16384.0;
+            if (valid) {
+                in.text.kerning = false;
+                in.kerning = static_cast<float>(pixels);
+            }
+        } else {
+            valid = false;
+        }
+    } else if (name == "xml:space" || name == "white-space") {
+        in.preserve = inherit ? parent.in.preserve : value == "preserve" || value == "pre";
+    } else if (name == "baseline-shift") {
+        // Up is positive; each element shifts from its parent's baseline.
+        const float base = parent.in.text.baseline_shift;
+        const double em = static_cast<double>(in.text.size);
+        Length length{};
+        if (inherit || value == "baseline") {
+            in.text.baseline_shift = base;
+        } else if (value == "sub") {
+            in.text.baseline_shift = base - static_cast<float>(em * 0.2);
+        } else if (value == "super") {
+            in.text.baseline_shift = base + static_cast<float>(em / 3.0);
+        } else if (parse_length(value, length)) {
+            bool relative = false;
+            // A percentage is of the line height, the font size in SVG.
+            const double shift = length.unit == Unit::em ? length.value * em :
+                length.unit == Unit::ex ? length.value * em * 0.5 :
+                length.unit == Unit::percent ? length.value * em / 100.0 :
+                resolve_length(length, in.text.size, in.text.size, Axis::y, relative);
+            valid = shift >= -16384.0 && shift <= 16384.0;
+            if (valid) { in.text.baseline_shift = base + static_cast<float>(shift); }
+        } else {
+            valid = false;
+        }
+    } else if (name == "dominant-baseline") {
+        valid = inherit ? (in.text.alignment = parent.in.text.alignment, true) :
+                          read_baseline(value, in.text.alignment);
+    } else if (name == "alignment-baseline") {
+        TextBaseline baseline = TextBaseline::alphabetic;
+        valid = inherit || read_baseline(value, baseline);
+        if (valid) {
+            style.own.has_alignment = !inherit;
+            style.own.alignment = baseline;
+        }
+    } else if (name == "text-decoration") {
+        std::uint8_t bits = 0U;
+        valid = inherit || read_decoration(value, bits);
+        if (valid) { in.text.decoration = static_cast<std::uint8_t>(parent.in.text.decoration | bits); }
+    } else {
+        return false;
+    }
+    return true;
+}
+
 } // namespace
 
 void count_skipped(Diagnostics& diagnostics, const Skipped kind) noexcept {
@@ -306,50 +659,8 @@ void apply_declaration(Style& style, const Style& parent, const std::string_view
     InheritedStyle& in = style.in;
     OwnStyle& own = style.own;
     bool valid = true;
-    if (name == "font-family") {
-        in.text.family = inherit ? parent.in.text.family : value;
-    } else if (name == "font-size" || name == "letter-spacing" || name == "word-spacing") {
-        const bool size = name == "font-size";
-        float& field = size ? in.text.size : name == "letter-spacing" ? in.text.spacing : in.text.word_spacing;
-        if (inherit) {
-            field = size ? parent.in.text.size : name == "letter-spacing" ? parent.in.text.spacing :
-                                                                           parent.in.text.word_spacing;
-        } else if (!size && value == "normal") {
-            field = 0.0F;
-        } else {
-            Length length{};
-            valid = parse_length(value, length);
-            if (valid) {
-                const float em = size ? parent.in.text.size : in.text.size;
-                bool relative = false;
-                const double pixels = length.unit == Unit::em ? length.value * em :
-                    length.unit == Unit::ex ? length.value * em * 0.5 :
-                    resolve_length(length, em, em, Axis::x, relative);
-                valid = pixels >= (size ? 0.0 : -16384.0) && pixels <= 16384.0;
-                if (valid) { field = static_cast<float>(pixels); }
-            }
-        }
-    } else if (name == "font-weight") {
-        double weight = 0;
-        if (inherit) { in.text.weight = parent.in.text.weight; }
-        else if (value == "bold") { in.text.weight = 700; }
-        else if (value == "normal") { in.text.weight = 400; }
-        else if (parse_number(value, weight) && weight >= 1 && weight <= 1000) {
-            in.text.weight = static_cast<std::uint16_t>(weight);
-        } else { valid = false; }
-    } else if (name == "font-style") {
-        valid = inherit || value == "normal" || value == "italic" || value == "oblique";
-        if (valid) { in.text.italic = inherit ? parent.in.text.italic : value != "normal"; }
-    } else if (name == "text-anchor") {
-        valid = inherit || value == "start" || value == "middle" || value == "end";
-        if (valid) {
-            in.text.anchor = inherit ? parent.in.text.anchor : value == "middle" ? 0.5F : value == "end" ? 1.0F : 0.0F;
-        }
-    } else if (name == "direction") {
-        valid = inherit || value == "ltr" || value == "rtl";
-        if (valid) { in.text.rtl = inherit ? parent.in.text.rtl : value == "rtl"; }
-    } else if (name == "xml:space" || name == "white-space") {
-        in.text.preserve = inherit ? parent.in.text.preserve : value == "preserve" || value == "pre";
+    if (apply_text_declaration(style, parent, name, value, inherit, valid)) {
+        // A text property (below).
     } else if (name == "fill" || name == "stroke") {
         PaintSpec& paint = name == "fill" ? in.fill : in.stroke;
         const PaintSpec& inherited = name == "fill" ? parent.in.fill : parent.in.stroke;

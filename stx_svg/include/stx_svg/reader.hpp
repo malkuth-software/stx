@@ -9,9 +9,11 @@
 // linear and radial gradients with href inheritance; solidColor; clipPath;
 // presentation attributes, the style attribute and <style> rules with
 // simple selectors (type, .class, #id, *, and compounds of them);
-// currentColor and var() paints, which become slots. Text, images,
-// patterns, markers, masks and filters are skipped and counted (Q5 of
-// DESIGN_OUTPUT_FIRST.md); animation and script are ignored by decision.
+// currentColor and var() paints, which become slots; text, tspan,
+// textPath, textArea and tbreak, outlined through a TextSource (below) or,
+// without one, skipped and counted. Images, patterns, markers and filters
+// are skipped and counted (Q5 of DESIGN_OUTPUT_FIRST.md); animation and
+// script are ignored by decision.
 //
 // The XML underneath is stxlib::xml's flat document (lenient mode), read
 // into a caller block: the reader walks its node array without recursion.
@@ -47,46 +49,128 @@ class Document;
 
 namespace stx_svg {
 
-// The reader owns positioning and the SVG cascade. The host supplies
-// shaping and font selection. Returned outlines use baseline-relative SVG
-// coordinates (positive y down) and are borrowed until the next call.
-// Both walks must see the same metrics. No font or source text is retained
-// in a drawing, and no new drawing-pack records are required.
+// Text. The reader owns the SVG side of text: the cascade of its
+// properties, white space (xml:space), the character positions of the x, y,
+// dx, dy and rotate lists across nested elements, text chunks and their
+// anchors, textLength, the runs of a textPath and the pen after it, the
+// lines of a textArea (breaking at UAX #14 opportunities from
+// stxlib::textlayout, measured through the provider), vertical text
+// (writing-mode tb), the visual order of a chunk's or a line's runs of one
+// bidi level (UAX #9 rule L2 over the levels the provider gives, with
+// unicode-bidi's embeddings, overrides and isolates as explicit formatting
+// characters), and SVG fonts (font, glyph, missing-glyph, hkern, vkern),
+// which the reader places itself. The host supplies the rest through
+// TextSource: the bidi levels of a paragraph, font selection and fallback
+// (by language too), and shaping. A run reaches the provider as UTF-8
+// after white-space handling, with the style below; the provider returns
+// its outline in run-relative SVG coordinates (positive y down) and how
+// far it moved the pen. Outlines are borrowed until the next call. The
+// reader asks for the same runs, with the same styles, in each of its
+// walks (two to five, by what the document holds), so a provider must
+// answer a run the same way every time. No font or source text is
+// retained in a drawing, and no new drawing-pack records are required.
+
+// One character's moves and turn: the dx and dy before it, and its
+// rotation in degrees when `rotated`. The reader applies the first
+// character's dx and dy to the run's origin itself, so entry 0 carries
+// only its rotation. In vertical text dy is along the line and dx across.
 struct TextPosition final {
     float x{};
     float y{};
     float rotation{};
-    bool absolute_x{};
-    bool absolute_y{};
     bool rotated{};
 };
 
+// The baseline the run's glyphs stand on at its origin
+// (dominant-baseline, alignment-baseline): the provider moves them by the
+// face's metric for it.
+enum class TextBaseline : std::uint8_t {
+    alphabetic = 0,
+    middle = 1,
+    central = 2,
+    hanging = 3,
+    mathematical = 4,
+    ideographic = 5,
+    text_top = 6,
+    text_bottom = 7,
+};
+
+// The lines drawn with a run (text-decoration), as bits of
+// TextStyle::decoration.
+inline constexpr std::uint8_t text_underline = 1U;
+inline constexpr std::uint8_t text_overline = 2U;
+inline constexpr std::uint8_t text_line_through = 4U;
+
 struct TextStyle final {
+    // One entry a character of the run, from its first to the last that
+    // moves or turns; empty when none does. Borrowed while shaping.
     std::span<const TextPosition> positions{};
     std::string_view family{"sans-serif"};
     float size{16.0F};
+    // Added after every character (letter-spacing, and textLength's share
+    // with lengthAdjust="spacing").
     float spacing{};
+    // Added after every space (word-spacing).
     float word_spacing{};
-    float anchor{};
+    // The horizontal scale of glyphs and advances (textLength with
+    // lengthAdjust="spacingAndGlyphs"); 1 otherwise.
+    float scale{1.0F};
+    // How far the baseline is raised (baseline-shift, accumulated through
+    // nested elements), in user units.
+    float baseline_shift{};
     std::uint16_t weight{400};
     bool italic{};
+    // The run's direction (direction: rtl, or the bidi level the reader
+    // resolved). `ordered`: the reader has resolved the run's bidi (its
+    // characters are one level), so the provider shapes it as one run in
+    // that direction without an analysis of its own.
     bool rtl{};
-    bool preserve{};
-    bool leading_space{};
-    float rotation{};
-    float target_length{};
-    bool stretch{};
-    // The baseline of one textPath run, resolved in its local system.
-    std::string_view baseline{};
-    Map baseline_map{};
+    bool ordered{};
+    // writing-mode tb: the line runs down, glyphs centred on a vertical
+    // central baseline at the run's origin, the run's advance along y.
+    // glyph-orientation-vertical as degrees (0, 90, 180, 270), or -1 for
+    // auto (upright for full-width and ideographic characters, turned 90
+    // degrees otherwise); glyph-orientation-horizontal as degrees.
+    bool vertical{};
+    std::int16_t vertical_orientation{-1};
+    std::int16_t horizontal_orientation{};
+    // The text's language (xml:lang or lang, a BCP 47 tag; empty for
+    // none): shaping takes its language system, and fallback prefers the
+    // faces drawn for it.
+    std::string_view language{};
+    // kerning: auto applies the face's kerning; a length turns it off (and
+    // is added to spacing).
+    bool kerning{true};
+    TextBaseline alignment{TextBaseline::alphabetic};
+    std::uint8_t decoration{};
+    // A textPath run: the path data its glyphs follow (empty for straight
+    // text) and that path's own transform; where the textPath starts on it
+    // (startOffset, a fraction of its length when offset_fraction); and how
+    // far along from there this run's pen stands (earlier runs, x on the
+    // path, and the chunk's anchor), which may be negative.
+    std::string_view path{};
+    Map path_map{};
     float start_offset{};
     bool offset_fraction{};
+    float path_advance{};
 };
 
 struct TextOutline final {
     std::span<const Verb> verbs{};
     std::span<const Point> points{};
+    // How far the run moves the pen: along the line (glyph advances,
+    // spacing and the dx of characters after the first, times scale) and
+    // across it (the dy of characters after the first; in vertical text,
+    // their dx).
     float advance{};
+    float rise{};
+    // The primary face's ascent and descent at the run's size, both
+    // positive: the line height a textArea gives the run.
+    float ascent{};
+    float descent{};
+    // The run's decoration lines as boxes in the run's own coordinates;
+    // the reader draws them as one more path with the run's paint.
+    std::span<const Box> lines{};
 };
 
 class TextSource {
@@ -94,9 +178,23 @@ public:
     virtual ~TextSource() = default;
     [[nodiscard]] virtual bool outline(std::string_view utf8, const TextStyle& style,
                                        TextOutline& result) noexcept = 0;
+    // The embedding level (UAX #9) of each byte of `utf8`, a text chunk or
+    // a textArea's text with base direction `rtl`, its explicit formatting
+    // characters included (levels.size() == utf8.size()). The default
+    // gives every byte the base level: no reordering.
+    [[nodiscard]] virtual bool levels(std::string_view utf8, bool rtl, std::span<std::uint8_t> levels) noexcept {
+        const std::uint8_t base = rtl ? 1U : 0U;
+        static_cast<void>(utf8);
+        for (std::uint8_t& level : levels) level = base;
+        return true;
+    }
+    // A run the reader lays out and draws itself in one of the drawing's
+    // SVG fonts (it never reaches outline()), so a provider that reports
+    // whether a drawing has text counts it. The default does nothing.
+    virtual void font_run(std::string_view utf8) noexcept { static_cast<void>(utf8); }
 };
 
-// Borrowed for both walks. An empty element selects the complete document;
+// Borrowed for every walk. An empty element selects the complete document;
 // otherwise it is an id without the '#', or an element path from the root
 // when it starts with '/': XPath's child steps, a name and its 1-based
 // position among the siblings of that name ("/svg/g[2]/path", the position 1
@@ -205,8 +303,28 @@ struct Census final {
     std::size_t frames{0U};
     std::size_t path_verbs{0U};
     std::size_t path_points{0U};
+    // Text: chunk widths, character places and the runs' scratch, the
+    // textLength records, and the textArea segments with the line-break
+    // classes of their runs.
     std::size_t chunks{};
     std::size_t positions{};
+    std::size_t text_bytes{};
+    std::size_t lengths{};
+    std::size_t segments{};
+    bool areas{};
+    // Bidi: whether any text may need it (a byte past ASCII, direction,
+    // unicode-bidi or writing-mode); the runs and their pieces of one level,
+    // and the bytes of the longest paragraph text with its formatting
+    // characters.
+    bool bidi{};
+    std::size_t parts{};
+    std::size_t pieces{};
+    std::size_t bidi_bytes{};
+    // SVG fonts: font elements, their glyphs (missing-glyph included) and
+    // kerning pairs.
+    std::size_t fonts{};
+    std::size_t glyphs{};
+    std::size_t kerns{};
 };
 
 struct ReaderTables;

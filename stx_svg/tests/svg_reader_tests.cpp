@@ -8,6 +8,8 @@
 #include "stx_svg/pack.hpp"
 #include "stx_svg/reader.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -455,8 +457,591 @@ void test_selection_is_independent_of_the_rest() {
     }
 }
 
+// Square letters for the text layout tests: each character 0.5 em wide
+// and tall, after its dx and dy, spacing after each, glyphs scaled; the
+// face's ascent 0.75 em and descent 0.25 em; one line under a decorated
+// run. Every style it is asked with is kept (its borrowed text copied).
+// Its bidi: an upper-case letter is right to left, a lower-case one left
+// to right; inside an RLO or RLE (to the next PDF) every character is
+// right to left; a space between two letters of one level takes it.
+struct GridLetters final : stx_svg::TextSource {
+    std::vector<stx_svg::Verb> verbs{};
+    std::vector<stx_svg::Point> points{};
+    std::vector<stx_svg::Box> lines{};
+    std::vector<std::string> texts{};
+    std::vector<stx_svg::TextStyle> styles{};
+    std::vector<std::string> families{};
+    std::vector<std::string> languages{};
+    std::vector<std::string> paths{};
+    std::size_t font_runs{};
+    void font_run(std::string_view text) noexcept override {
+        static_cast<void>(text);
+        ++font_runs;
+    }
+    bool levels(std::string_view text, const bool rtl, std::span<std::uint8_t> levels) noexcept override {
+        const std::uint8_t base = rtl ? 1U : 0U;
+        bool overridden = false;
+        for (std::size_t at = 0U; at < text.size(); ++at) {
+            const std::string_view rest = text.substr(at);
+            if (rest.starts_with("\xE2\x80\xAE") || rest.starts_with("\xE2\x80\xAB")) overridden = true;
+            if (rest.starts_with("\xE2\x80\xAC")) overridden = false;
+            const char letter = text[at];
+            std::uint8_t level = base;
+            if (overridden) {
+                level = 1U;
+            } else if (letter >= 'A' && letter <= 'Z') {
+                level = 1U;
+            } else if (letter >= 'a' && letter <= 'z') {
+                level = rtl ? std::uint8_t{2U} : std::uint8_t{0U};
+            }
+            levels[at] = level;
+        }
+        // A space between two letters of one level takes it (rule N1).
+        for (std::size_t at = 0U; at < text.size(); ++at) {
+            if (text[at] != ' ' || overridden) continue;
+            std::size_t before = at;
+            while (before > 0U && text[before - 1U] == ' ') --before;
+            std::size_t after = at;
+            while (after < text.size() && text[after] == ' ') ++after;
+            if (before > 0U && after < text.size() && levels[before - 1U] == levels[after]) {
+                levels[at] = levels[after];
+            }
+        }
+        return true;
+    }
+    bool outline(std::string_view text, const stx_svg::TextStyle& style,
+                 stx_svg::TextOutline& result) noexcept override {
+        texts.emplace_back(text);
+        families.emplace_back(style.family);
+        languages.emplace_back(style.language);
+        paths.emplace_back(style.path);
+        stx_svg::TextStyle kept = style;
+        kept.positions = {};
+        kept.family = {};
+        kept.language = {};
+        kept.path = {};
+        styles.push_back(kept);
+        verbs.clear();
+        points.clear();
+        lines.clear();
+        const float width = 0.5F * style.size;
+        float x = 0.0F;
+        float y = 0.0F;
+        std::size_t index = 0U;
+        for (std::size_t at = 0U; at < text.size(); ++at) {
+            if ((static_cast<unsigned char>(text[at]) & 0xC0U) == 0x80U) continue;
+            if (index < style.positions.size()) {
+                x += style.positions[index].x;
+                y += style.positions[index].y;
+            }
+            if (text[at] != ' ') {
+                verbs.insert(verbs.end(), {stx_svg::Verb::move, stx_svg::Verb::line, stx_svg::Verb::line,
+                                           stx_svg::Verb::line, stx_svg::Verb::close});
+                const float right = x + width * style.scale;
+                points.insert(points.end(), {{x, y - width}, {right, y - width}, {right, y}, {x, y}});
+            }
+            x += width * style.scale + style.spacing;
+            if (text[at] == ' ') x += style.word_spacing;
+            ++index;
+        }
+        result = stx_svg::TextOutline{};
+        result.verbs = verbs;
+        result.points = points;
+        result.advance = x;
+        result.rise = y;
+        result.ascent = 0.75F * style.size;
+        result.descent = 0.25F * style.size;
+        if (style.decoration != 0U) {
+            lines.push_back(stx_svg::Box{0.0F, 1.0F, x, 2.0F});
+            result.lines = lines;
+        }
+        return true;
+    }
+};
+
+struct Placed final {
+    float x;
+    float y;
+};
+
+// Where each draw of `xml`'s drawing stands (its map's translation).
+std::vector<Placed> placed_draws(const std::string_view xml, GridLetters& letters) {
+    const stx_svg::OwnedDrawing owned =
+        stx_svg::read_drawing(std::span<const char>(xml.data(), xml.size()), {}, {&letters, {}});
+    CHECK(owned.succeeded());
+    std::vector<Placed> placed{};
+    if (!owned.succeeded()) return placed;
+    const stx_svg::Drawing& drawing = owned.drawing();
+    for (const stx_svg::Draw& draw : drawing.draws()) {
+        if (draw.kind != stx_svg::DrawKind::fill) continue;
+        placed.push_back(Placed{drawing.maps()[draw.map].e, drawing.maps()[draw.map].f});
+    }
+    return placed;
+}
+
+bool near(const float value, const float wanted) {
+    const bool close = std::fabs(value - wanted) < 0.01F;
+    return close;
+}
+
+bool places_are(const std::string_view xml, const std::vector<Placed>& wanted) {
+    GridLetters letters;
+    const std::vector<Placed> placed = placed_draws(xml, letters);
+    bool same = placed.size() == wanted.size();
+    for (std::size_t index = 0U; same && index < placed.size(); ++index) {
+        same = near(placed[index].x, wanted[index].x) && near(placed[index].y, wanted[index].y);
+    }
+    if (!same) {
+        std::fprintf(stderr, "svg_reader_tests: %.*s placed", static_cast<int>(xml.size()), xml.data());
+        for (const Placed& at : placed) std::fprintf(stderr, " (%g, %g)", at.x, at.y);
+        std::fprintf(stderr, "\n");
+    }
+    return same;
+}
+
+// The class: the reader's side of text (positions across elements,
+// chunks and anchors, textLength over runs, textPath runs, textArea lines,
+// white space, the text properties' cascade) placed by the rules, with a
+// provider whose glyphs are squares. Sizes are 16 unless set: a letter is
+// 8 wide, a line 16 high with its baseline 12 down.
+void test_text_layout() {
+    // Lists reach into tspans, and a nearer list wins.
+    CHECK(places_are("<svg><text x='10 20 30' y='5'>a<tspan>bc</tspan></text></svg>",
+                     {{10, 5}, {20, 5}, {30, 5}}));
+    CHECK(places_are("<svg><text x='0 100 200'><tspan x='50'>ab</tspan>c</text></svg>",
+                     {{50, 0}, {100, 0}, {200, 0}}));
+    // A space between elements belongs before the next one's characters.
+    CHECK(places_are("<svg><text><tspan x='10'>a</tspan> <tspan x='50'>b</tspan></text></svg>",
+                     {{10, 0}, {50, 0}}));
+    // Each absolute position begins a chunk, anchored on its own.
+    CHECK(places_are("<svg><text x='10 50' text-anchor='end'>ab</text></svg>", {{2, 0}, {42, 0}}));
+    CHECK(places_are("<svg><text x='50' text-anchor='middle'>ab<tspan dx='4'>cd</tspan></text></svg>",
+                     {{32, 0}, {52, 0}}));
+    // textLength over two runs: spacing shared after all but the last
+    // character, or glyphs stretched.
+    CHECK(places_are("<svg><text textLength='100'>ab<tspan>cd</tspan></text></svg>", {{0, 0}, {61.333F, 0}}));
+    CHECK(places_are("<svg><text textLength='64' lengthAdjust='spacingAndGlyphs'>ab<tspan>cd</tspan></text></svg>",
+                     {{0, 0}, {32, 0}}));
+    // dy moves the rest of the text element down.
+    CHECK(places_are("<svg><text y='10'>a<tspan dy='5'>b</tspan>c</text></svg>", {{0, 10}, {8, 15}, {16, 15}}));
+    // textArea: words fill lines, spaces at a break go, tbreak forces one.
+    CHECK(places_are("<svg><textArea width='40'>aaaa bb cc</textArea></svg>", {{0, 12}, {0, 28}, {24, 28}}));
+    CHECK(places_are("<svg><textArea width='100' text-align='center'>ab<tbreak/>c</textArea></svg>",
+                     {{42, 12}, {46, 28}}));
+    CHECK(places_are("<svg><textArea x='5' y='5' width='16' height='20'>aa bb</textArea></svg>", {{5, 17}}));
+    CHECK(places_are("<svg><textArea width='100' height='100' display-align='after'>a</textArea></svg>",
+                     {{0, 96}}));
+    CHECK(places_are("<svg><textArea width='24'>a<tspan font-size='32'>b</tspan> c</textArea></svg>",
+                     {{0, 24}, {8, 24}, {0, 44}}));
+    // A decorated run draws its line as a second path.
+    CHECK(places_are("<svg><text text-decoration='underline'>ab</text></svg>", {{0, 0}, {0, 0}}));
+
+    // White space (SVG 1.1 10.15) and the text properties as the provider
+    // sees them.
+    GridLetters letters;
+    (void)placed_draws("<svg><text>  a \n  b  </text><text>a\nb</text>"
+                       "<text xml:space='preserve'> a\tb </text></svg>",
+                       letters);
+    CHECK(std::find(letters.texts.begin(), letters.texts.end(), "a b") != letters.texts.end());
+    CHECK(std::find(letters.texts.begin(), letters.texts.end(), "ab") != letters.texts.end());
+    CHECK(std::find(letters.texts.begin(), letters.texts.end(), " a b ") != letters.texts.end());
+    GridLetters styled;
+    (void)placed_draws("<svg><text style='font: italic bold 12px serif' baseline-shift='super' "
+                       "dominant-baseline='hanging' letter-spacing='2' text-decoration='overline'>a"
+                       "<tspan alignment-baseline='middle' baseline-shift='-3' font-weight='lighter' "
+                       "text-decoration='line-through' font-size='larger'>b</tspan></text></svg>",
+                       styled);
+    CHECK(!styled.styles.empty());
+    if (styled.styles.size() >= 2U) {
+        const stx_svg::TextStyle& a = styled.styles[styled.styles.size() - 2U];
+        const stx_svg::TextStyle& b = styled.styles.back();
+        CHECK(a.italic && a.weight == 700 && a.size == 12.0F && styled.families[styled.families.size() - 2U] == "serif");
+        // baseline-shift's em is the size when it is read: the attribute
+        // comes before the style attribute's font (SVG 1.1 6.4).
+        CHECK(near(a.baseline_shift, 16.0F / 3.0F) && a.alignment == stx_svg::TextBaseline::hanging);
+        CHECK(a.spacing == 2.0F && a.decoration == stx_svg::text_overline);
+        CHECK(near(b.baseline_shift, 16.0F / 3.0F - 3.0F) && b.alignment == stx_svg::TextBaseline::middle);
+        CHECK(b.weight == 400 && near(b.size, 14.4F));
+        CHECK(b.decoration == (stx_svg::text_overline | stx_svg::text_line_through));
+    }
+    // A textPath's runs continue along the path from where the last one
+    // ended, the chunk anchored as a whole.
+    GridLetters along;
+    (void)placed_draws("<svg><defs><path id='p' d='M0 0 H200'/></defs><text text-anchor='middle'>"
+                       "<textPath href='#p' startOffset='5'>ab<tspan>cd</tspan></textPath></text></svg>",
+                       along);
+    CHECK(along.styles.size() >= 2U);
+    if (along.styles.size() >= 2U) {
+        const stx_svg::TextStyle& first = along.styles[along.styles.size() - 2U];
+        const stx_svg::TextStyle& second = along.styles.back();
+        CHECK(along.paths[along.paths.size() - 2U] == "M0 0 H200" && first.start_offset == 5.0F &&
+              !first.offset_fraction);
+        CHECK(near(first.path_advance, -16.0F) && near(second.path_advance, 0.0F));
+    }
+}
+
+// Each fill draw's path box, in its own coordinates.
+std::vector<stx_svg::Box> draw_boxes(const std::string_view xml, GridLetters& letters) {
+    const stx_svg::OwnedDrawing owned =
+        stx_svg::read_drawing(std::span<const char>(xml.data(), xml.size()), {}, {&letters, {}});
+    CHECK(owned.succeeded());
+    std::vector<stx_svg::Box> boxes{};
+    if (!owned.succeeded()) return boxes;
+    const stx_svg::Drawing& drawing = owned.drawing();
+    for (const stx_svg::Draw& draw : drawing.draws()) {
+        if (draw.kind == stx_svg::DrawKind::fill) boxes.push_back(drawing.paths()[draw.path].box);
+    }
+    return boxes;
+}
+
+// The class: an SVG font's glyphs follow the same geometry as a
+// provider's: along a textPath at their distance on it, facing its
+// direction; turned about the em box's centre by the glyph orientations,
+// in horizontal and vertical text. Em 0.01 at size 10: "a" is 6 wide, its
+// box 5 by 5 from its origin; the em box 10 high, its centre 3 above the
+// baseline.
+void test_text_svg_font_geometry() {
+    static constexpr std::string_view font =
+        "<defs><path id='h' d='M10 20 L110 20'/><path id='v' d='M50 10 L50 110'/>"
+        "<font horiz-adv-x='600'><font-face font-family='T' units-per-em='1000'/>"
+        "<glyph unicode='a' d='M0 0h500v500h-500z'/></font></defs>";
+    const std::string open = std::string("<svg>") + std::string(font);
+    GridLetters along;
+    const std::vector<stx_svg::Box> straight =
+        draw_boxes(open + "<text font-family='T' font-size='10'><textPath href='#h'>aa</textPath></text></svg>", along);
+    CHECK(along.texts.empty() && straight.size() == 2U);
+    if (straight.size() == 2U) {
+        CHECK(near(straight[0].left, 10.0F) && near(straight[0].right, 15.0F) && near(straight[0].top, 15.0F) &&
+              near(straight[0].bottom, 20.0F));
+        CHECK(near(straight[1].left, 16.0F) && near(straight[1].right, 21.0F));
+    }
+    // Down the path the glyphs turn a quarter clockwise: their tops face
+    // right of the path.
+    GridLetters falling;
+    const std::vector<stx_svg::Box> turned =
+        draw_boxes(open + "<text font-family='T' font-size='10'><textPath href='#v'>a</textPath></text></svg>",
+                   falling);
+    CHECK(turned.size() == 1U);
+    if (turned.size() == 1U) {
+        CHECK(near(turned[0].left, 50.0F) && near(turned[0].right, 55.0F) && near(turned[0].top, 10.0F) &&
+              near(turned[0].bottom, 15.0F));
+    }
+    // glyph-orientation-horizontal 180: the glyph turned about (3, -3).
+    GridLetters over;
+    const std::vector<stx_svg::Box> upside =
+        draw_boxes(open + "<text font-family='T' font-size='10' glyph-orientation-horizontal='180'>a</text></svg>",
+                   over);
+    CHECK(upside.size() == 1U);
+    if (upside.size() == 1U) {
+        CHECK(near(upside[0].left, 1.0F) && near(upside[0].right, 6.0F) && near(upside[0].top, -6.0F) &&
+              near(upside[0].bottom, -1.0F));
+    }
+    // Vertical, auto: a Latin glyph turns 90 degrees, its em box centred
+    // on the column; with 0 it stands upright from its vertical origin.
+    GridLetters column;
+    const std::vector<stx_svg::Box> sideways =
+        draw_boxes(open + "<text font-family='T' font-size='10' writing-mode='tb'>a"
+                          "<tspan glyph-orientation-vertical='0'>a</tspan></text></svg>",
+                   column);
+    CHECK(sideways.size() == 2U);
+    if (sideways.size() == 2U) {
+        CHECK(near(sideways[0].left, -3.0F) && near(sideways[0].right, 2.0F) && near(sideways[0].top, 0.0F) &&
+              near(sideways[0].bottom, 5.0F));
+        CHECK(near(sideways[1].right - sideways[1].left, 5.0F));
+    }
+}
+
+// The class: arabic-form follows the Unicode joining types over the
+// Arabic blocks. Dual-joining letters (U+0628, and U+0750 from Arabic
+// Supplement) take initial, medial and terminal forms between joining
+// neighbours; a right-joining letter (alef) joins only the letter before
+// it; transparent marks (fatha) are skipped; presentation forms (U+FE91)
+// do not join. Joining crosses element boundaries inside a chunk (a
+// letter styled mid-word, a mark in its own tspan) and stops at a new
+// chunk. Each glyph is 0.1 wide and its advance says its form.
+void test_text_arabic_forms() {
+    static constexpr std::string_view font =
+        "<svg><defs><font><font-face font-family='A' units-per-em='1000'/>"
+        "<missing-glyph horiz-adv-x='0'/>"
+        "<glyph unicode='\xD8\xA8' arabic-form='isolated' horiz-adv-x='100' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xD8\xA8' arabic-form='initial' horiz-adv-x='200' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xD8\xA8' arabic-form='medial' horiz-adv-x='300' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xD8\xA8' arabic-form='terminal' horiz-adv-x='400' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xD8\xA7' arabic-form='isolated' horiz-adv-x='500' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xD8\xA7' arabic-form='terminal' horiz-adv-x='600' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xDD\x90' arabic-form='initial' horiz-adv-x='700' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xDD\x90' arabic-form='terminal' horiz-adv-x='800' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xEF\xBA\x91' horiz-adv-x='900' d='M0 0h10v10z'/>"
+        "<glyph unicode='\xD9\x8E' horiz-adv-x='0' d='M0 0h10v10z'/>"
+        "</font></defs><text font-family='A' font-size='10'>";
+    struct FormCase final {
+        std::string_view text;
+        std::vector<float> lefts;
+    };
+    const std::vector<FormCase> cases{
+        {"\xD8\xA8\xD8\xA8\xD8\xA8", {0.0F, 2.0F, 5.0F}},
+        {"\xD8\xA7\xD8\xA8", {0.0F, 5.0F}},
+        {"\xD8\xA8\xD8\xA7", {0.0F, 2.0F}},
+        {"\xD8\xA8\xD9\x8E\xD8\xA8", {0.0F, 2.0F, 2.0F}},
+        {"\xDD\x90\xDD\x90", {0.0F, 7.0F}},
+        {"\xEF\xBA\x91\xD8\xA8", {0.0F, 9.0F}},
+        {"\xD8\xA8<tspan fill='red'>\xD8\xA8</tspan>\xD8\xA8", {0.0F, 2.0F, 5.0F}},
+        {"\xD8\xA8<tspan>\xD9\x8E</tspan>\xD8\xA8", {0.0F, 2.0F, 2.0F}},
+        {"<tspan>\xD8\xA8</tspan>\xD8\xA7", {0.0F, 2.0F}},
+        {"\xD8\xA8<tspan x='50'>\xD8\xA8</tspan>", {0.0F, 50.0F}},
+    };
+    for (const FormCase& entry : cases) {
+        GridLetters letters;
+        const std::string xml = std::string(font) + std::string(entry.text) + "</text></svg>";
+        const stx_svg::OwnedDrawing owned =
+            stx_svg::read_drawing(std::span<const char>(xml.data(), xml.size()), {}, {&letters, {}});
+        CHECK(owned.succeeded());
+        if (!owned.succeeded()) continue;
+        // Each glyph's left edge in the text's user space.
+        std::vector<float> lefts{};
+        const stx_svg::Drawing& drawing = owned.drawing();
+        for (const stx_svg::Draw& draw : drawing.draws()) {
+            if (draw.kind != stx_svg::DrawKind::fill) continue;
+            lefts.push_back(drawing.paths()[draw.path].box.left + drawing.maps()[draw.map].e);
+        }
+        bool same = lefts.size() == entry.lefts.size();
+        for (std::size_t index = 0U; same && index < lefts.size(); ++index) {
+            same = near(lefts[index], entry.lefts[index]);
+        }
+        if (!same) {
+            std::fprintf(stderr, "svg_reader_tests: arabic forms of %s:", xml.c_str());
+            for (const float left : lefts) std::fprintf(stderr, " %g", static_cast<double>(left));
+            std::fprintf(stderr, "\n");
+        }
+        CHECK(same);
+    }
+}
+
+// The class: the rest of text, each rule placed by its own numbers with
+// the square letters. Bidi: a chunk's runs and pieces of one level in
+// visual order (UAX #9 L2) across elements, right-to-left chunks from
+// their right edge, unicode-bidi overrides, textArea lines in visual order
+// and aligned from their right edge; the pen after a textPath; vertical
+// text; the language, kerning and orientation a run is shaped with; and
+// SVG fonts (glyph choice, ligature order, advances, kerning,
+// missing-glyph), which the provider never sees.
+void test_text_rest() {
+    // Upper case is right to left: "CD" and "EF" swap places.
+    CHECK(places_are("<svg><text direction='ltr'>ab<tspan>CD</tspan>EF</text></svg>",
+                     {{0, 0}, {32, 0}, {16, 0}}));
+    // A right-to-left chunk: its start at its right edge (x 100).
+    CHECK(places_are("<svg><text x='100' direction='rtl'>ab<tspan>CD</tspan></text></svg>", {{84, 0}, {68, 0}}));
+    CHECK(places_are("<svg><text x='100' direction='rtl' text-anchor='end'>ab<tspan>CD</tspan></text></svg>",
+                     {{116, 0}, {100, 0}}));
+    // bidi-override: the overridden runs reverse though lower case.
+    CHECK(places_are("<svg><text>ab<tspan unicode-bidi='bidi-override' direction='rtl'>c<tspan>d</tspan>"
+                     "</tspan></text></svg>",
+                     {{0, 0}, {24, 0}, {16, 0}}));
+    // A textArea line: its words in visual order, a right-to-left area
+    // aligned from its right edge at text-align start.
+    CHECK(places_are("<svg><textArea width='100' direction='rtl'>ab</textArea></svg>", {{84, 12}}));
+    CHECK(places_are("<svg><textArea width='100' direction='rtl' text-align='end'>ab</textArea></svg>",
+                     {{0, 12}}));
+    CHECK(places_are("<svg><textArea width='100' direction='ltr'>ab CD EF</textArea></svg>",
+                     {{0, 12}, {48, 12}, {24, 12}}));
+    // The pen after a textPath is at its path's end.
+    CHECK(places_are("<svg><defs><path id='p' d='M10 20 L50 20'/></defs><text><textPath href='#p'>a</textPath>"
+                     "b</text></svg>",
+                     {{0, 0}, {50, 20}}));
+    CHECK(places_are("<svg><defs><path id='q' d='M10 20 L50 20 L50 60 Z' transform='translate(5 0)'/></defs>"
+                     "<text><textPath href='#q'>a</textPath>b</text></svg>",
+                     {{0, 0}, {15, 20}}));
+    // Vertical text runs down, anchored along y.
+    CHECK(places_are("<svg><text x='10' y='20' writing-mode='tb'>ab<tspan>cd</tspan></text></svg>",
+                     {{10, 20}, {10, 36}}));
+    CHECK(places_are("<svg><text x='10' y='20' writing-mode='tb' text-anchor='middle'>ab<tspan dy='4' dx='2'>cd"
+                     "</tspan></text></svg>",
+                     {{10, 2}, {12, 22}}));
+    GridLetters shaped;
+    (void)placed_draws("<svg><text direction='ltr' xml:lang='ko' kerning='2' writing-mode='tb' "
+                       "glyph-orientation-vertical='90'>ab<tspan lang='ja' glyph-orientation-vertical='auto'>CD"
+                       "</tspan></text><text glyph-orientation-horizontal='180'>x</text></svg>",
+                       shaped);
+    CHECK(shaped.styles.size() >= 3U);
+    if (shaped.styles.size() >= 3U) {
+        const std::size_t last = shaped.styles.size() - 1U;
+        CHECK(shaped.languages[last - 2U] == "ko" && shaped.languages[last - 1U] == "ja");
+        CHECK(!shaped.styles[last - 2U].kerning && near(shaped.styles[last - 2U].spacing, 2.0F));
+        CHECK(shaped.styles[last - 2U].vertical && shaped.styles[last - 2U].vertical_orientation == 90);
+        CHECK(shaped.styles[last - 1U].vertical_orientation == -1);
+        CHECK(shaped.styles[last - 1U].ordered && shaped.styles[last - 1U].rtl);
+        CHECK(!shaped.styles[last].vertical && shaped.styles[last].horizontal_orientation == 180);
+    }
+    // An SVG font: em 0.01 at size 10. "a" is 6 wide, kerned 1 closer to
+    // another "a"; "fi" is one glyph (listed before "f"), 5 wide by the
+    // font's horiz-adv-x; "z" takes the missing-glyph, 3 wide.
+    GridLetters fonted;
+    const std::vector<stx_svg::Box> boxes = draw_boxes(
+        "<svg><defs><font horiz-adv-x='500'><font-face font-family='Test Font' units-per-em='1000'/>"
+        "<missing-glyph horiz-adv-x='300' d='M0 0h300v300h-300z'/>"
+        "<glyph unicode='a' horiz-adv-x='600' d='M0 0h500v500h-500z'/>"
+        "<glyph unicode='fi' d='M0 0h400v400z'/><glyph unicode='f' d='M0 0h100v100z'/>"
+        "<hkern u1='a' u2='U+0061' k='100'/></font></defs>"
+        "<text font-family=\"'Test Font', serif\" font-size='10'>aafiz</text></svg>",
+        fonted);
+    CHECK(fonted.texts.empty() && fonted.font_runs != 0U);
+    CHECK(boxes.size() == 4U);
+    if (boxes.size() == 4U) {
+        CHECK(near(boxes[0].left, 0.0F) && near(boxes[0].right, 5.0F) && near(boxes[0].top, -5.0F));
+        CHECK(near(boxes[1].left, 5.0F) && near(boxes[1].right, 10.0F));
+        CHECK(near(boxes[2].left, 11.0F) && near(boxes[2].right, 15.0F) && near(boxes[2].top, -4.0F));
+        CHECK(near(boxes[3].left, 16.0F) && near(boxes[3].right, 19.0F) && near(boxes[3].top, -3.0F));
+    }
+    // A generic family first keeps the provider.
+    GridLetters generic;
+    (void)draw_boxes("<svg><defs><font><font-face font-family='Test'/><glyph unicode='a' d='M0 0h1v1z'/></font>"
+                     "</defs><text font-family='serif, Test'>a</text></svg>",
+                     generic);
+    CHECK(!generic.texts.empty());
+    test_text_svg_font_geometry();
+    test_text_arabic_forms();
+    // Vertical text in a textArea: its lines are columns from the right
+    // edge (a column as wide as the line's ascent and descent, the em
+    // centred), each line running down from the top.
+    CHECK(places_are("<svg><textArea writing-mode='tb' width='100' height='30'>ab cd</textArea></svg>",
+                     {{92, 0}, {76, 0}}));
+    // Vertical text on a path: the provider is asked for vertical runs
+    // that follow the path.
+    GridLetters down;
+    (void)placed_draws("<svg><defs><path id='p' d='M10 10 L10 100'/></defs><text writing-mode='tb'>"
+                       "<textPath href='#p'>ab</textPath></text></svg>",
+                       down);
+    CHECK(!down.styles.empty() && down.styles.back().vertical && !down.paths.back().empty());
+}
+
+// The class: the reader asks for every run in each of its walks, places
+// it from the measuring walks' results, and the writing walk agrees with
+// the counting walk (a disagreement is ReadError::internal). Every text
+// feature, alone and together, under a use: each reads, twice to the same
+// bytes.
+void test_text_walks_agree() {
+    static constexpr std::string_view documents[]{
+        "<svg><text x='1 2 3' dy='1 2' rotate='5 10'>abcdef<tspan x='40' dx='1 1'>gh</tspan> ij</text></svg>",
+        "<svg><text text-anchor='middle' x='60'>a<tspan x='30 40' text-anchor='end'>bc</tspan>d</text></svg>",
+        "<svg><text textLength='90'>ab <tspan textLength='20' lengthAdjust='spacingAndGlyphs'>cd</tspan></text>"
+        "</svg>",
+        "<svg><defs><path id='p' d='M0 10 C40 0 80 20 120 10'/></defs><text font-size='9'>"
+        "<textPath href='#p' startOffset='50%' text-anchor='middle'>ab<tspan dy='2'>cd</tspan> e"
+        "</textPath>f</text></svg>",
+        "<svg><textArea x='2' y='2' width='30' height='40' text-align='end' display-align='center' "
+        "line-increment='10'>one two<tbreak/>three <tspan font-size='20'>four</tspan> five six</textArea>"
+        "</svg>",
+        "<svg><textArea width='auto'>no wrap at all</textArea><text>x</text></svg>",
+        "<svg><text text-decoration='underline overline' baseline-shift='sub' dominant-baseline='central'>"
+        "a<a><tspan alignment-baseline='hanging'>b</tspan></a></text></svg>",
+        "<svg><defs><text id='t' x='5 15' textLength='50'>ab<tspan>cd</tspan></text>"
+        "<textArea id='w' width='20'>aa bb cc</textArea></defs><use href='#t'/><use href='#t' y='20'/>"
+        "<use href='#w' x='40'/><use href='#w' x='80'/></svg>",
+        "<svg><text xml:space='preserve'>  a  <tspan xml:space='default'>  b  </tspan>  </text></svg>",
+        "<svg><text font-size='0'>hidden</text><text x='1 2'>a<tspan font-size='0'>b</tspan>c</text></svg>",
+        "<svg><text x='50' direction='rtl' text-anchor='middle'>ab<tspan unicode-bidi='embed' direction='ltr'>CD"
+        "<tspan unicode-bidi='isolate-override'>ef</tspan></tspan>GH<tspan x='10 20' dy='3'>ij</tspan></text>"
+        "</svg>",
+        "<svg><textArea width='30' direction='rtl' text-align='center'>ab CD ef<tbreak/>GH "
+        "<tspan unicode-bidi='plaintext'>ij KL</tspan></textArea></svg>",
+        "<svg><defs><path id='p' d='M0 0 C10 10 20 0 30 10'/></defs><text direction='rtl'>"
+        "<textPath href='#p'>AB<tspan>cd</tspan></textPath>ef<textPath href='#p'>G</textPath></text></svg>",
+        "<svg><text x='5 6' y='5' writing-mode='tb' glyph-orientation-vertical='0' textLength='40' "
+        "text-decoration='underline'>ab<tspan rotate='30' dx='1'>cd</tspan></text></svg>",
+        "<svg><defs><font id='f' horiz-adv-x='400' vert-adv-y='900'><font-face font-family='F' "
+        "units-per-em='1000' ascent='700' descent='-300' underline-position='-50'/>"
+        "<missing-glyph d='M0 0h10v10z'/><glyph unicode='a' arabic-form='isolated' d='M0 0h20v20z'/>"
+        "<glyph unicode='\xD8\xA8' arabic-form='initial' d='M0 0h30v30z'/><glyph unicode='b' lang='en' "
+        "orientation='h' d='M0 0h40v40z'/><hkern g1='x' g2='y' k='5'/><vkern u1='a' u2='a' k='3'/></font>"
+        "</defs><text font-family='F' xml:lang='en-GB' text-decoration='underline overline'>ab\xD8\xA8\xD8\xA8"
+        "</text><text font-family='F' writing-mode='tb' direction='rtl'>aab</text><use href='#t'/>"
+        "<text id='t' font-family='F' textLength='30' lengthAdjust='spacingAndGlyphs'>ba</text></svg>",
+    };
+    for (const std::string_view document : documents) {
+        GridLetters first;
+        GridLetters second;
+        const std::span<const char> bytes(document.data(), document.size());
+        const stx_svg::OwnedDrawing one = stx_svg::read_drawing(bytes, {}, {&first, {}});
+        const stx_svg::OwnedDrawing two = stx_svg::read_drawing(bytes, {}, {&second, {}});
+        CHECK(one.succeeded() && two.succeeded());
+        if (!one.succeeded() || !two.succeeded()) {
+            std::fprintf(stderr, "svg_reader_tests: %s on %.*s\n",
+                         std::string(stx_svg::read_error_name(one.failure().error)).c_str(),
+                         static_cast<int>(document.size()), document.data());
+            continue;
+        }
+        CHECK(!one.drawing().draws().empty());
+        const std::span<const std::byte> left = one.drawing().bytes();
+        const std::span<const std::byte> right = two.drawing().bytes();
+        CHECK(left.size() == right.size() && std::memcmp(left.data(), right.data(), left.size()) == 0);
+        CHECK(first.texts == second.texts);
+    }
+}
+
+// The class, for text: a text item's drawing (a tspan, a textPath, a
+// textArea, a whole text) depends on the text element holding it, never
+// on the text elsewhere, whose chunks, textLength records and textArea
+// segments are counted in the same tables.
+void test_text_selection_is_independent() {
+    static constexpr std::string_view groups[3][2] = {
+        {"<g id='one' transform='translate(0 10)'><text id='t1' x='10 20' textLength='80'>ab"
+         "<tspan id='s1' dx='3' rotate='15'>cd</tspan></text>",
+         "</g>"},
+        {"<g id='two' transform='translate(0 40)'><text text-anchor='middle'><textPath id='tp' href='#p'>ef"
+         "<tspan id='s2' dy='2'>gh</tspan></textPath></text>",
+         "</g>"},
+        {"<g id='three' transform='translate(0 70)'><textArea id='ta' width='30' text-align='center'>ij kl"
+         "<tspan id='s3' font-size='20'> mn</tspan><tbreak/>op</textArea>",
+         "</g>"},
+    };
+    constexpr std::string_view extra =
+        "<text x='1 2 3' textLength='9' text-anchor='end'>xyz<tspan x='4'>w</tspan></text>"
+        "<textArea width='5'>p q<tbreak/>r</textArea>"
+        "<text><textPath href='#p'>s<tspan>t</tspan></textPath></text>"
+        "<text direction='rtl' unicode-bidi='bidi-override'>AB<tspan>cd</tspan></text>"
+        "<textArea width='9' direction='rtl'>E f</textArea><text writing-mode='tb'>g</text>";
+    struct Item final {
+        std::string_view id;
+        int group;
+    };
+    static constexpr Item items[]{{"one", 0}, {"t1", 0}, {"s1", 0}, {"two", 1}, {"tp", 1},
+                                  {"s2", 1},  {"three", 2}, {"ta", 2}, {"s3", 2}};
+    for (const Item& item : items) {
+        std::string plain = "<svg><defs><path id='p' d='M0 0 H300'/></defs>";
+        std::string edited = plain;
+        for (int group = 0; group < 3; ++group) {
+            plain += groups[group][0];
+            plain += groups[group][1];
+            edited += groups[group][0];
+            if (group != item.group) edited += extra;
+            edited += groups[group][1];
+        }
+        plain += "</svg>";
+        edited += "</svg>";
+        GridLetters alone_letters;
+        GridLetters edited_letters;
+        const stx_svg::OwnedDrawing alone = stx_svg::read_drawing(std::span<const char>(plain.data(), plain.size()),
+                                                                  {}, {&alone_letters, item.id});
+        const stx_svg::OwnedDrawing beside = stx_svg::read_drawing(
+            std::span<const char>(edited.data(), edited.size()), {}, {&edited_letters, item.id});
+        CHECK(alone.succeeded() && beside.succeeded());
+        if (!alone.succeeded() || !beside.succeeded()) continue;
+        CHECK(!alone.drawing().draws().empty());
+        const std::span<const std::byte> left = alone.drawing().bytes();
+        const std::span<const std::byte> right = beside.drawing().bytes();
+        const bool same = left.size() == right.size() && std::memcmp(left.data(), right.data(), left.size()) == 0;
+        CHECK(same);
+        if (!same) std::fprintf(stderr, "svg_reader_tests: %.*s depends on the rest\n",
+                                static_cast<int>(item.id.size()), item.id.data());
+    }
+}
+
 int main() {
     test_text_and_selection();
+    test_text_layout();
+    test_text_rest();
+    test_text_walks_agree();
+    test_text_selection_is_independent();
     test_selection_is_independent_of_the_rest();
     test_masks();
     test_shapes();

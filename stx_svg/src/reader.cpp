@@ -7,12 +7,16 @@
 #include "values.hpp"
 
 #include "stxlib/path_data.hpp"
+#include "stxlib/text.hpp"
 #include "stxlib/text_view.hpp"
+#include "stxlib/textlayout.hpp"
+#include "stxlib/unicode_properties.hpp"
 #include "stxlib/view.hpp"
 #include "stxlib/xml.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <new>
 #include <type_traits>
@@ -65,7 +69,7 @@ struct TagName final {
     Tag tag;
 };
 
-constexpr std::array<TagName, 44> tag_names{{
+constexpr std::array<TagName, 55> tag_names{{
     {"svg", Tag::svg},
     {"g", Tag::g},
     {"defs", Tag::defs},
@@ -94,8 +98,20 @@ constexpr std::array<TagName, 44> tag_names{{
     {"textPath", Tag::text},
     {"textArea", Tag::text},
     {"tbreak", Tag::text},
-    {"font", Tag::text},
-    {"font-face", Tag::text},
+    {"altGlyph", Tag::text},
+    // SVG fonts: read by inspect() into the font tables, never walked.
+    {"font", Tag::quiet},
+    {"font-face", Tag::quiet},
+    {"font-face-src", Tag::quiet},
+    {"font-face-uri", Tag::quiet},
+    {"font-face-name", Tag::quiet},
+    {"font-face-format", Tag::quiet},
+    {"glyph", Tag::quiet},
+    {"missing-glyph", Tag::quiet},
+    {"hkern", Tag::quiet},
+    {"vkern", Tag::quiet},
+    {"altGlyphDef", Tag::quiet},
+    {"glyphRef", Tag::quiet},
     {"image", Tag::image},
     {"pattern", Tag::pattern},
     {"marker", Tag::marker},
@@ -121,6 +137,43 @@ Tag classify(std::string_view name) noexcept {
     // Filter primitives sit inside a filter, which is skipped whole.
     if (name.find(':') != std::string_view::npos) return Tag::quiet;
     return Tag::unknown;
+}
+
+// The text elements, told apart by name (all are Tag::text).
+enum class TextKind : std::uint8_t {
+    none = 0,
+    text,
+    tspan,
+    text_path,
+    text_area,
+    tbreak,
+};
+
+// The parts of an SVG font the census counts.
+enum class FontPart : std::uint8_t {
+    none = 0,
+    font,
+    glyph,
+    kern,
+};
+
+TextKind text_kind(std::string_view name) noexcept {
+    if (name.substr(0U, 4U) == "svg:") name = name.substr(4U);
+    TextKind kind = TextKind::none;
+    if (name == "text") {
+        kind = TextKind::text;
+    } else if (name == "tspan" || name == "altGlyph") {
+        // altGlyph draws its own characters: the glyph it names is an
+        // alternative a reader may ignore (SVG 1.1 10.14).
+        kind = TextKind::tspan;
+    } else if (name == "textPath") {
+        kind = TextKind::text_path;
+    } else if (name == "textArea") {
+        kind = TextKind::text_area;
+    } else if (name == "tbreak") {
+        kind = TextKind::tbreak;
+    }
+    return kind;
 }
 
 bool is_shape(const Tag tag) noexcept {
@@ -211,6 +264,185 @@ struct WalkFrame final {
     bool switch_taken{false};
     bool selected{false};
     bool text_content{false};
+    // Text content (Walker::open_text): the element's first character in
+    // its text element, the textPath its runs follow (no_index for none),
+    // its textLength record (no_index for none) with the length and
+    // lengthAdjust, and for a textArea its box (a width or height of 0 is
+    // auto) and its first segment.
+    std::uint32_t first_character{0U};
+    std::uint32_t text_path{no_index};
+    std::uint32_t length_record{no_index};
+    float target_length{0.0F};
+    bool stretch{false};
+    bool area{false};
+    float area_x{0.0F};
+    float area_y{0.0F};
+    float area_width{0.0F};
+    float area_height{0.0F};
+    std::uint32_t first_segment{0U};
+    // The element begins text (text or textArea).
+    bool text_root{false};
+};
+
+// One character's place in its text element: the x, y, dx, dy and rotate
+// lists of the element holding it and of its ancestors, the nearest list
+// that reaches the character first (SVG 1.1 10.5). `set` holds a place_
+// bit for each that one did.
+struct CharacterPlace final {
+    float x{0.0F};
+    float y{0.0F};
+    float dx{0.0F};
+    float dy{0.0F};
+    float rotation{0.0F};
+    std::uint8_t set{0U};
+};
+
+inline constexpr std::uint8_t place_x = 1U;
+inline constexpr std::uint8_t place_y = 2U;
+inline constexpr std::uint8_t place_dx = 4U;
+inline constexpr std::uint8_t place_dy = 8U;
+inline constexpr std::uint8_t place_rotate = 16U;
+
+// What the lengths walk measures for one textLength element: its natural
+// advance and its characters.
+struct LengthEntry final {
+    float natural{0.0F};
+    std::uint32_t characters{0U};
+};
+
+// One piece of a textArea's text, in order: a word up to a break
+// opportunity (UAX #14), one space, or a tbreak. The widths walk measures
+// it and, when its textArea closes, gives it a line and a place (x, y:
+// the baseline origin in the textArea's user space); segment_shown marks
+// what fits.
+struct Segment final {
+    float width{0.0F};
+    float ascent{0.0F};
+    float descent{0.0F};
+    float x{0.0F};
+    float y{0.0F};
+    std::uint32_t line{0U};
+    // Its run of bidi pieces (Part), no_index for none.
+    std::uint32_t part{no_index};
+    std::uint8_t flags{0U};
+};
+
+// One call's text in a paragraph (a chunk's run, a textArea's segment):
+// where the levels walk put it in the paragraph text (no_index when it did
+// not fit, and the run is laid out as one piece at the pen), and its
+// pieces of one bidi level.
+struct Part final {
+    std::uint32_t buffer{no_index};
+    std::uint32_t bytes{0U};
+    std::uint32_t characters{0U};
+    std::uint32_t first_piece{0U};
+    std::uint32_t pieces{0U};
+    // The Arabic joining type of the nearest non-transparent character
+    // before and after the part in its paragraph (0, none, at its ends),
+    // so a run's first and last letters join across element boundaries.
+    std::uint8_t join_before{0U};
+    std::uint8_t join_after{0U};
+};
+
+// Characters of one bidi level within a part: its bytes and characters
+// from the part's start, its width (the widths walk), and where it begins
+// along its chunk (from the chunk's start) or its textArea line (in the
+// textArea's user space), in visual order.
+struct Piece final {
+    std::uint32_t byte{0U};
+    std::uint32_t bytes{0U};
+    std::uint32_t character{0U};
+    std::uint32_t characters{0U};
+    float width{0.0F};
+    float offset{0.0F};
+    std::uint8_t level{0U};
+};
+
+// An SVG font (SVG 1.1 20): its font-face's family and metrics in font
+// units (y up), its default advances, its glyphs [first_glyph,
+// first_glyph + glyph_count) in document order and its missing-glyph, and
+// its kerning pairs.
+struct SvgFont final {
+    std::uint32_t node{no_index};
+    std::string_view family{};
+    float units{1000.0F};
+    float ascent{800.0F};
+    float descent{200.0F};
+    float horizontal_advance{0.0F};
+    float vertical_advance{1000.0F};
+    float vertical_origin_x{0.0F};
+    float vertical_origin_y{800.0F};
+    float underline_position{-100.0F};
+    float underline_thickness{50.0F};
+    float strike_position{300.0F};
+    float strike_thickness{50.0F};
+    float overline_position{800.0F};
+    float overline_thickness{50.0F};
+    std::uint32_t missing{no_index};
+    std::uint32_t first_glyph{0U};
+    std::uint32_t glyph_count{0U};
+    std::uint32_t first_kern{0U};
+    std::uint32_t kern_count{0U};
+};
+
+// arabic-form: 0 for none (any form), then isolated, initial, medial,
+// terminal. orientation: 0 for none, 1 h, 2 v.
+struct SvgGlyph final {
+    std::uint32_t node{no_index};
+    std::string_view unicode{};
+    std::string_view name{};
+    std::string_view language{};
+    float horizontal_advance{0.0F};
+    float vertical_advance{1000.0F};
+    float vertical_origin_x{0.0F};
+    float vertical_origin_y{800.0F};
+    std::uint8_t form{0U};
+    std::uint8_t orientation{0U};
+};
+
+struct SvgKern final {
+    std::string_view u1{};
+    std::string_view u2{};
+    std::string_view g1{};
+    std::string_view g2{};
+    float k{0.0F};
+    bool vertical{false};
+};
+
+// Where an SVG font's glyph goes: its origin, its turn, the user units of
+// a font unit (along the line, `along` times the glyph scale) and the
+// glyph's own origin in font units (its vertical origin in vertical text).
+struct GlyphPlace final {
+    float x{0.0F};
+    float y{0.0F};
+    float cosine{1.0F};
+    float sine{0.0F};
+    float along{1.0F};
+    float em{1.0F};
+    float origin_x{0.0F};
+    float origin_y{0.0F};
+};
+
+inline constexpr std::uint8_t segment_space = 1U;
+inline constexpr std::uint8_t segment_break = 2U;
+inline constexpr std::uint8_t segment_forced = 4U;
+inline constexpr std::uint8_t segment_shown = 8U;
+
+// The walks over a document, in order. A document with text and a
+// provider takes the first three before the counting walk: levels (only
+// when text may need bidi) collects each chunk's and textArea's text, asks
+// the provider for its bidi levels and cuts its runs into pieces of one
+// level; lengths (only with a textLength) measures each textLength
+// element's natural advance; widths measures each text chunk's advance,
+// its pieces and each textArea's segments, puts the pieces in visual
+// order and lays out the textAreas' lines. The counting and the writing
+// walks then place every run from those measures, so the two agree.
+enum class Pass : std::uint8_t {
+    levels = 0,
+    lengths = 1,
+    widths = 2,
+    count = 3,
+    write = 4,
 };
 
 struct SlotKey final {
@@ -239,6 +471,25 @@ struct ReaderTables final {
     std::span<Tag> tags{};
     std::span<float> advances{};
     std::span<TextPosition> positions{};
+    std::span<CharacterPlace> places{};
+    std::span<LengthEntry> lengths{};
+    std::span<Segment> segments{};
+    // One run's text after white-space handling, and for a textArea's run
+    // the line-break opportunity after each of its bytes.
+    std::span<char> scratch{};
+    std::span<stxlib::textlayout::LineBreak> breaks{};
+    // Bidi: the runs and their pieces, one paragraph's text with its
+    // formatting characters and its levels, and the pieces of one chunk or
+    // line in visual order.
+    std::span<Part> parts{};
+    std::span<Piece> pieces{};
+    std::span<char> bidi_text{};
+    std::span<std::uint8_t> bidi_levels{};
+    std::span<std::uint32_t> order{};
+    // SVG fonts.
+    std::span<SvgFont> fonts{};
+    std::span<SvgGlyph> glyphs{};
+    std::span<SvgKern> kerns{};
     std::span<IdEntry> ids{};
     std::span<Rule> rules{};
     std::span<PathEntry> paths{};
@@ -418,10 +669,10 @@ Map translation(const float x, const float y) noexcept {
 // The walk: one function, counting (inspect) or writing (write).
 class Walker final {
 public:
-    Walker(const xml::Document& document, ReaderTables& tables, const Limits& limits, const bool counting,
+    Walker(const xml::Document& document, ReaderTables& tables, const Limits& limits, const Pass pass,
            std::span<std::byte> block, const Counts& capacity, ReadOptions options) noexcept
-        : nodes_(document), tables_(tables), limits_(limits), counting_(counting), block_(block),
-          capacity_(capacity), options_(options) {
+        : nodes_(document), tables_(tables), limits_(limits), counting_(pass != Pass::write), block_(block),
+          capacity_(capacity), options_(options), pass_(pass) {
         const std::uint64_t draws = limits.draws;
         table_limits_[static_cast<std::size_t>(Table::verbs)] = limits.verbs;
         table_limits_[static_cast<std::size_t>(Table::points)] = limits.points;
@@ -442,7 +693,7 @@ public:
         table_limits_[static_cast<std::size_t>(Table::names)] = limits.name_bytes;
         table_limits_[static_cast<std::size_t>(Table::masks)] = limits.draws;
         table_limits_[static_cast<std::size_t>(Table::mask_draws)] = limits.draws;
-        if (!counting) {
+        if (!counting_) {
             std::size_t offset = rounded8(sizeof(DrawingHeader));
             for (std::size_t index = 0U; index < table_count; ++index) {
                 offsets_[index] = offset;
@@ -642,6 +893,9 @@ private:
                 classes = value;
             } else if (name == "style") {
                 inline_style = value;
+            } else if (name == "xml:lang" || name == "lang") {
+                // Inherited; an empty value is no language.
+                style.in.text.language = trimmed(value);
             } else if (is_presentation_attribute(name)) {
                 apply_declaration(style, parent, name, value, diagnostics_);
             }
@@ -899,9 +1153,59 @@ private:
     void visit(std::uint32_t node) noexcept;
     void visit_use(std::uint32_t node, const Style& style, const Map& map) noexcept;
     void visit_viewport(std::uint32_t node, Tag tag, const Style& style, const Map& map) noexcept;
-    bool positions(const WalkFrame& frame, TextStyle& text) noexcept;
-    void position_text(std::uint32_t node, const WalkFrame& frame) noexcept;
+    // Text (the definitions after visit_viewport).
+    enum class Places : std::uint8_t {
+        none = 0,
+        placed = 1,
+        refused = 2,
+    };
+    void open_text(std::uint32_t node, TextKind kind, const WalkFrame& parent, WalkFrame& frame) noexcept;
+    std::string_view collapsed(std::string_view raw, bool preserve) noexcept;
+    Places resolve_places(std::uint32_t count, std::uint32_t& reach) noexcept;
+    bool place_list(const WalkFrame& holder, std::size_t key, std::string_view values, std::uint32_t count) noexcept;
+    void run_positions(std::uint32_t first, std::uint32_t end, bool keep_first, TextStyle& text) noexcept;
+    bool path_style(std::uint32_t path_node, const WalkFrame& frame, TextStyle& text) noexcept;
     void text_node(std::uint32_t node, const WalkFrame& frame) noexcept;
+    void line_run(std::string_view value, const WalkFrame& frame, std::uint32_t first, std::uint32_t end,
+                  std::uint32_t reach) noexcept;
+    void record_length(float advance, std::uint32_t first, std::uint32_t end) noexcept;
+    void area_run(std::string_view value, const WalkFrame& frame) noexcept;
+    void area_segment(std::string_view piece, const WalkFrame& frame, std::uint8_t flags) noexcept;
+    void area_break(const WalkFrame& parent) noexcept;
+    void finish_area(const WalkFrame& area) noexcept;
+    void close_text(const WalkFrame& frame) noexcept;
+    void begin_chunk(const WalkFrame& frame) noexcept;
+    void open_paragraph() noexcept;
+    void finish_chunk() noexcept;
+    void push_embedding(const WalkFrame& frame, bool opening) noexcept;
+    void append_paragraph(std::string_view text) noexcept;
+    void collect_part(std::uint32_t part, std::string_view value, std::uint32_t characters) noexcept;
+    void split_parts() noexcept;
+    void visual_order(std::size_t count, float start) noexcept;
+    void line_piece(std::string_view value, const WalkFrame& frame, std::uint32_t first, std::uint32_t reach,
+                    Piece& piece, float head, bool ordered) noexcept;
+    [[nodiscard]] float chunk_start(bool vertical) const noexcept;
+    void end_text_path(const WalkFrame& frame) noexcept;
+    bool shape_run(std::string_view value, const TextStyle& text, TextOutline& outline) noexcept;
+    void draw_run(const WalkFrame& frame, const TextOutline& outline, const Map& map, std::string_view value,
+                  const TextStyle& text) noexcept;
+    [[nodiscard]] std::uint32_t font_for(const TextStyle& text) const noexcept;
+    [[nodiscard]] std::uint32_t svg_glyph(const SvgFont& font, std::string_view value, std::size_t at,
+                                          const TextStyle& text, std::size_t& used) const noexcept;
+    [[nodiscard]] float svg_kerning(const SvgFont& font, std::uint32_t left, std::uint32_t right,
+                                    bool vertical) const noexcept;
+    bool svg_font_run(std::string_view value, const TextStyle& text, TextOutline& outline, const WalkFrame* frame,
+                      const Map& map, float total) noexcept;
+    void join_context(Part& part, std::string_view paragraph) const noexcept;
+    void set_join(std::string_view text, std::uint32_t part) noexcept;
+    bool path_point(const TextStyle& text, double distance, Point& point, Point& tangent,
+                    double& length) noexcept;
+    void draw_svg_glyph(const WalkFrame& frame, const SvgGlyph& glyph, const GlyphPlace& place,
+                        const Map& map) noexcept;
+    [[nodiscard]] Style text_paint(const WalkFrame& frame) const noexcept;
+    [[nodiscard]] TextStyle run_style(const WalkFrame& frame) const noexcept;
+    [[nodiscard]] const WalkFrame* text_holder(bool area) const noexcept;
+    void draw_outline(const WalkFrame& frame, const TextOutline& outline, const Map& map) noexcept;
     void draw_shape(std::uint32_t node, Tag tag, const Style& style, const Map& map,
                     const PathEntry* text_path = nullptr) noexcept;
     bool read_root() noexcept;
@@ -930,13 +1234,47 @@ private:
     bool have_last_map_{false};
     ReadOptions options_{};
     std::uint32_t selected_{no_index};
+    Pass pass_{Pass::count};
+    // Text: the bytes outlined (a use chain must not shape unbounded
+    // copies); the chunks begun, the current one and its anchor, and
+    // whether the next character begins one; the pen; the characters of
+    // the open text element so far; whether one of them was not white
+    // space, and a space waits for the next (xml:space="default"); the
+    // textLength records and textArea segments begun.
     std::size_t text_bytes_{};
     std::size_t chunks_{};
     std::size_t current_chunk_{};
     float anchor_{};
+    bool chunk_due_{};
     Point pen_{};
+    std::uint32_t characters_{};
     bool preceding_{};
     bool space_{};
+    std::size_t lengths_{};
+    std::size_t segments_{};
+    // Bidi and lines: the runs and pieces begun; the open paragraph (a
+    // chunk or a textArea): whether one is open, its first run, its origin,
+    // its base direction and the bytes of its text; the open text
+    // element's direction and writing mode.
+    std::size_t parts_{};
+    std::size_t pieces_{};
+    bool chunk_open_{};
+    std::size_t chunk_first_part_{};
+    Point chunk_origin_{};
+    bool chunk_rtl_{};
+    std::size_t bidi_used_{};
+    bool text_rtl_{};
+    bool text_vertical_{};
+    // The SVG font of the run being placed (no_index for the provider's),
+    // and its decoration lines.
+    std::uint32_t run_font_{no_index};
+    std::array<Box, 3> font_lines_{};
+    // The run an SVG font run's characters join within: its text, the
+    // shaped piece's byte in it, and the joining outside it (Part).
+    std::string_view join_text_{};
+    std::size_t join_offset_{0U};
+    std::uint8_t join_before_{0U};
+    std::uint8_t join_after_{0U};
 };
 
 Box box_of(const std::span<const Point> points) noexcept {
@@ -1674,221 +2012,1686 @@ void Walker::visit_viewport(const std::uint32_t node, const Tag tag, const Style
     (*frame).use_depth = parent.use_depth;
 }
 
-// Text nodes stay in the XML sibling walk. A tspan changes the inherited
-// style without resetting the enclosing text's pen. Resolve the origin in
-// user space before applying the container's transform.
-void Walker::position_text(const std::uint32_t node, const WalkFrame& frame) noexcept {
-    const bool root = nodes_.name(node) == "text" || nodes_.name(node) == "svg:text";
-    bool absolute = root || nodes_.name(node) == "textPath" || nodes_.name(node) == "svg:textPath";
-    if (root) {
-        pen_ = {};
+// Text (SVG 1.1 chapter 10, SVG Tiny 1.2 chapter 10). Text nodes stay in
+// the XML sibling walk: a text element's frame opens the pen, and its
+// runs, which are the text nodes of it and of its tspans, textPaths and
+// anchors, move the pen in document order. Each run is cut where a
+// character has an absolute position (a new text chunk) and outlined by
+// the provider; a textArea's runs are cut into words and spaces instead,
+// measured in the widths walk and placed on lines when the textArea
+// closes.
+
+// The innermost open text element that is a textArea (`area`) or has a
+// textLength record; null when there is none.
+const WalkFrame* Walker::text_holder(const bool area) const noexcept {
+    for (std::size_t at = top_; at > 0U; --at) {
+        const WalkFrame& holder = tables_.frames[at - 1U];
+        if (!holder.text_content) break;
+        if (area ? holder.area : holder.length_record != no_index) return &holder;
+    }
+    return nullptr;
+}
+
+// The style a run hands the provider: its element's text properties, with
+// that element's own alignment-baseline.
+TextStyle Walker::run_style(const WalkFrame& frame) const noexcept {
+    TextStyle text = frame.style.in.text;
+    if (frame.style.own.has_alignment) text.alignment = frame.style.own.alignment;
+    text.spacing += frame.style.in.kerning;
+    return text;
+}
+
+// A text-content frame opens: text and textArea begin a text element
+// (the pen at the origin, a chunk due, no characters yet); every element
+// records its first character, so that its position lists find theirs.
+// A space still waiting for a character belongs to the text before this
+// element, so this element's first character comes after it.
+void Walker::open_text(const std::uint32_t node, const TextKind kind, const WalkFrame& parent,
+                       WalkFrame& frame) noexcept {
+    frame.text_path = parent.text_content ? parent.text_path : no_index;
+    if (kind == TextKind::text || kind == TextKind::text_area) {
+        finish_chunk();
+        pen_ = Point{};
+        chunk_due_ = true;
+        characters_ = 0U;
         preceding_ = false;
         space_ = false;
+        frame.text_root = true;
+        text_rtl_ = frame.style.in.text.rtl;
+        text_vertical_ = frame.style.in.text.vertical;
+    } else if (pass_ == Pass::levels && chunk_open_ && !chunk_due_) {
+        // An element inside an open paragraph adds its embedding there.
+        push_embedding(frame, true);
     }
-    constexpr std::array<std::string_view, 4> keys{"x", "y", "dx", "dy"};
-    for (std::size_t i = 0; i < keys.size(); ++i) {
-        bool found = false;
-        const std::string_view value = nodes_.attribute(node, keys[i], found);
-        if (!found) { continue; }
-        Length unit{};
-        const std::string_view list = trimmed(value);
-        if (!parse_length(list.substr(0, list.find_first_of(", \t\r\n")), unit)) {
-            skip(Skipped::invalid_value);
-            continue;
-        }
-        if (i < 2U) { absolute = true; }
-        const bool x = i % 2U == 0U;
-        bool relative = false;
-        const double em = frame.style.in.text.size;
-        const double length = unit.unit == Unit::em ? unit.value * em :
-            unit.unit == Unit::ex ? unit.value * em * 0.5 :
-            resolve_length(unit, frame.viewport_width, frame.viewport_height, x ? Axis::x : Axis::y, relative);
-        float& position = x ? pen_.x : pen_.y;
-        position = static_cast<float>(length + (i < 2 ? 0.0 : position));
-        if (i == 2 && !absolute && counting_ && chunks_) {
-            tables_.advances[current_chunk_] += static_cast<float>(length);
-        }
+    const bool carried = space_ && preceding_ && !frame.style.in.preserve;
+    frame.first_character = characters_ + (carried ? 1U : 0U);
+    if (kind == TextKind::text_area) {
+        frame.area = true;
+        frame.first_segment = static_cast<std::uint32_t>(segments_);
+        frame.area_x = length(node, "x", Axis::x, 0.0F, parent.viewport_width, parent.viewport_height);
+        frame.area_y = length(node, "y", Axis::y, 0.0F, parent.viewport_width, parent.viewport_height);
+        const bool auto_width = trimmed(nodes_.attribute(node, "width")) == "auto";
+        const bool auto_height = trimmed(nodes_.attribute(node, "height")) == "auto";
+        frame.area_width = auto_width ? 0.0F :
+            length(node, "width", Axis::x, 0.0F, parent.viewport_width, parent.viewport_height);
+        frame.area_height = auto_height ? 0.0F :
+            length(node, "height", Axis::y, 0.0F, parent.viewport_width, parent.viewport_height);
+        if (!(frame.area_width > 0.0F)) frame.area_width = 0.0F;
+        if (!(frame.area_height > 0.0F)) frame.area_height = 0.0F;
+        // The textArea's text is one bidi paragraph.
+        chunk_due_ = false;
+        open_paragraph();
+        return;
     }
-    if (absolute) {
-        if (chunks_ >= tables_.advances.size()) {
-            fail(ReadError::visits_exceeded);
+    if (kind == TextKind::text_path) {
+        // The pen's x is now the distance along the path from startOffset.
+        frame.text_path = node;
+        pen_ = Point{};
+        chunk_due_ = true;
+    }
+    bool sized = false;
+    (void)nodes_.attribute(node, "textLength", sized);
+    if (sized && kind != TextKind::none) {
+        if (lengths_ >= tables_.lengths.size()) {
+            fail(ReadError::draws_exceeded);
             return;
         }
-        current_chunk_ = chunks_++;
-        anchor_ = frame.style.in.text.anchor;
+        frame.length_record = static_cast<std::uint32_t>(lengths_);
+        ++lengths_;
+        frame.target_length =
+            length(node, "textLength", Axis::x, 0.0F, parent.viewport_width, parent.viewport_height);
+        frame.stretch = trimmed(nodes_.attribute(node, "lengthAdjust")) == "spacingAndGlyphs";
     }
 }
 
-// Coordinate lists on a single run are indexed by Unicode character,
-// not by byte. The first coordinate was consumed by position_text.
-// Entries are resolved once for the run and borrowed only while shaping.
-bool Walker::positions(const WalkFrame& frame, TextStyle& text) noexcept {
-    constexpr std::array<std::string_view, 5> keys{"x", "y", "dx", "dy", "rotate"};
-    std::size_t used = 0;
-    for (std::size_t axis = 0; axis < keys.size(); ++axis) {
-        std::string_view values = trimmed(nodes_.attribute(frame.node, keys[axis]));
-        if (values.empty()) { continue; }
-        const std::size_t first = values.find_first_of(", \t\r\n");
-        if (first == std::string_view::npos) {
-            if (axis == 4U) {
-                double angle = 0;
-                if (!parse_number(values, angle) || std::abs(angle) > 360000) { return false; }
-                text.rotation = static_cast<float>(angle);
-            }
+// SVG 1.1 10.15. xml:space="default": line feeds go, tabs are spaces,
+// spaces before the element's first character and after its last go, and
+// a row of spaces is one. A space is held until a character follows it,
+// perhaps in a later run. "preserve": line feeds and tabs are spaces, and
+// every space stays. The result lives in the scratch table until the next
+// run.
+std::string_view Walker::collapsed(const std::string_view raw, const bool preserve) noexcept {
+    if (raw.size() + 1U > tables_.scratch.size()) {
+        fail(ReadError::internal);
+        return std::string_view();
+    }
+    char* const out = tables_.scratch.data();
+    std::size_t used = 0U;
+    for (const char character : raw) {
+        if (preserve) {
+            const bool blank = character == '\n' || character == '\r' || character == '\t';
+            out[used] = blank ? ' ' : character;
+            ++used;
+            preceding_ = true;
             continue;
         }
-        if (!text.baseline.empty() || text.target_length || text.rtl ||
-            nodes_.next_sibling(nodes_.first_child(frame.node)) != 0U) { return false; }
-        std::size_t index = 0;
-        while (!values.empty()) {
-            if (index >= tables_.positions.size()) { return false; }
-            if (index == used) { tables_.positions[used++] = TextPosition{}; }
-            TextPosition& entry = tables_.positions[index];
-            const std::size_t end = values.find_first_of(", \t\r\n");
-            const std::string_view token = values.substr(0, end);
-            if (axis == 4U) {
-                double angle = 0;
-                if (!parse_number(token, angle) || std::abs(angle) > 360000) { return false; }
-                entry.rotation = static_cast<float>(angle);
-                entry.rotated = true;
-            } else if (index != 0) {
-                Length unit{};
-                if (!parse_length(token, unit)) { return false; }
-                bool relative = false;
-                const double length = unit.unit == Unit::em ? unit.value * text.size :
-                    unit.unit == Unit::ex ? unit.value * text.size * 0.5 :
-                    resolve_length(unit, frame.viewport_width, frame.viewport_height,
-                                   axis % 2 == 0 ? Axis::x : Axis::y, relative);
-                if (!std::isfinite(length) || std::abs(length) > 1.0e9) { return false; }
-                const float value = static_cast<float>(length);
-                if (axis == 0) {
-                    entry.absolute_x = true;
-                    entry.x = value - pen_.x;
-                } else if (axis == 1) {
-                    entry.absolute_y = true;
-                    entry.y = value - pen_.y;
-                } else if (axis == 2) {
-                    entry.x += value;
-                } else {
-                    entry.y += value;
-                }
-            }
-            ++index;
-            if (end == std::string_view::npos) { break; }
-            values = trimmed(values.substr(end));
-            if (values.starts_with(',')) {
-                values = trimmed(values.substr(1));
-                if (values.empty()) { return false; }
-            }
+        if (character == '\n' || character == '\r') continue;
+        if (character == ' ' || character == '\t') {
+            if (preceding_) space_ = true;
+            continue;
+        }
+        if (space_) {
+            out[used] = ' ';
+            ++used;
+            space_ = false;
+        }
+        out[used] = character;
+        ++used;
+        preceding_ = true;
+    }
+    if (preserve) space_ = false;
+    const std::string_view value(out, used);
+    return value;
+}
+
+std::uint32_t character_count(const std::string_view value) noexcept {
+    std::uint32_t count = 0U;
+    for (const char byte : value) {
+        if ((static_cast<unsigned char>(byte) & 0xC0U) != 0x80U) ++count;
+    }
+    return count;
+}
+
+// The byte after the character that starts at `at`.
+std::size_t next_character(const std::string_view value, std::size_t at) noexcept {
+    ++at;
+    while (at < value.size() && (static_cast<unsigned char>(value[at]) & 0xC0U) == 0x80U) ++at;
+    return at;
+}
+
+constexpr std::array<std::string_view, 5> place_keys{"x", "y", "dx", "dy", "rotate"};
+
+// How many values a position list holds.
+std::size_t list_count(const std::string_view values) noexcept {
+    std::size_t count = 0U;
+    bool inside = false;
+    for (const char character : values) {
+        const bool separator = character == ',' || character == ' ' || character == '\t' || character == '\r' ||
+                               character == '\n';
+        if (!separator && !inside) ++count;
+        inside = !separator;
+    }
+    return count;
+}
+
+// The places of the run's characters, [characters_, characters_ + count)
+// of the text element: none when no open element has a position list.
+// `reach` is how many of them a list can reach (a rotate list reaches
+// all); only those are placed, so a long run with short lists needs no
+// more room than the lists do.
+Walker::Places Walker::resolve_places(const std::uint32_t count, std::uint32_t& reach) noexcept {
+    reach = 0U;
+    for (std::size_t at = top_; at > 0U; --at) {
+        const WalkFrame& holder = tables_.frames[at - 1U];
+        if (!holder.text_content) break;
+        const std::int64_t offset = static_cast<std::int64_t>(characters_) -
+                                    static_cast<std::int64_t>(holder.first_character);
+        for (std::size_t key = 0U; key < place_keys.size(); ++key) {
+            const std::string_view list = trimmed(nodes_.attribute(holder.node, place_keys[key]));
+            if (list.empty()) continue;
+            const std::int64_t values = static_cast<std::int64_t>(list_count(list));
+            const std::int64_t reached = key == 4U ? static_cast<std::int64_t>(count) : values - offset;
+            const std::int64_t bounded = reached < static_cast<std::int64_t>(count) ? reached :
+                                                                                     static_cast<std::int64_t>(count);
+            if (bounded > static_cast<std::int64_t>(reach)) reach = static_cast<std::uint32_t>(bounded);
         }
     }
+    if (reach == 0U) return Places::none;
+    if (reach > tables_.places.size() || reach > tables_.positions.size()) return Places::refused;
+    for (std::uint32_t index = 0U; index < reach; ++index) tables_.places[index] = CharacterPlace{};
+    for (std::size_t key = 0U; key < place_keys.size(); ++key) {
+        for (std::size_t at = top_; at > 0U; --at) {
+            const WalkFrame& holder = tables_.frames[at - 1U];
+            if (!holder.text_content) break;
+            const std::string_view list = trimmed(nodes_.attribute(holder.node, place_keys[key]));
+            if (list.empty()) continue;
+            if (!place_list(holder, key, list, reach)) return Places::refused;
+        }
+    }
+    return Places::placed;
+}
+
+// One element's list for one key: its entry i is the place of the
+// element's character i. A character already placed by a nearer element
+// keeps that place. rotate's last value holds for the element's
+// characters past its list.
+bool Walker::place_list(const WalkFrame& holder, const std::size_t key, std::string_view values,
+                        const std::uint32_t count) noexcept {
+    const std::uint8_t bit = static_cast<std::uint8_t>(1U << key);
+    // The list entry of the run's first character (negative when that
+    // character is a space carried from before the element).
+    const std::int64_t offset = static_cast<std::int64_t>(characters_) -
+                                static_cast<std::int64_t>(holder.first_character);
+    std::int64_t index = 0;
+    float last = 0.0F;
+    bool any = false;
+    while (!values.empty()) {
+        const std::int64_t character = index - offset;
+        if (character >= static_cast<std::int64_t>(count)) break;
+        const std::size_t end = values.find_first_of(", \t\r\n");
+        const std::string_view token = values.substr(0, end);
+        float value = 0.0F;
+        if (key == 4U) {
+            double angle = 0.0;
+            if (!parse_number(token, angle) || std::abs(angle) > 360000.0) return false;
+            value = static_cast<float>(angle);
+        } else {
+            Length unit{};
+            if (!parse_length(token, unit)) return false;
+            const double em = static_cast<double>(holder.style.in.text.size);
+            bool relative = false;
+            const double resolved_length = unit.unit == Unit::em ? unit.value * em :
+                unit.unit == Unit::ex ? unit.value * em * 0.5 :
+                resolve_length(unit, holder.viewport_width, holder.viewport_height,
+                               key % 2U == 0U ? Axis::x : Axis::y, relative);
+            if (!std::isfinite(resolved_length) || std::abs(resolved_length) > 1.0e9) return false;
+            value = static_cast<float>(resolved_length);
+        }
+        last = value;
+        any = true;
+        if (character >= 0) {
+            CharacterPlace& place = tables_.places[static_cast<std::size_t>(character)];
+            if ((place.set & bit) == 0U) {
+                place.set = static_cast<std::uint8_t>(place.set | bit);
+                if (key == 0U) place.x = value;
+                if (key == 1U) place.y = value;
+                if (key == 2U) place.dx = value;
+                if (key == 3U) place.dy = value;
+                if (key == 4U) place.rotation = value;
+            }
+        }
+        ++index;
+        if (end == std::string_view::npos) break;
+        values = trimmed(values.substr(end));
+        if (values.starts_with(',')) {
+            values = trimmed(values.substr(1));
+            if (values.empty()) return false;
+        }
+    }
+    if (key == 4U && any) {
+        const std::int64_t first = index - offset > 0 ? index - offset : 0;
+        for (std::int64_t character = first; character < static_cast<std::int64_t>(count); ++character) {
+            CharacterPlace& place = tables_.places[static_cast<std::size_t>(character)];
+            if ((place.set & bit) != 0U) continue;
+            place.set = static_cast<std::uint8_t>(place.set | bit);
+            place.rotation = last;
+        }
+    }
+    return true;
+}
+
+// The provider's positions for characters [first, end) of the run. The
+// first character's dx and dy move the run's origin (the reader's), but
+// not on a path, where the provider places every glyph.
+void Walker::run_positions(const std::uint32_t first, const std::uint32_t end, const bool keep_first,
+                           TextStyle& text) noexcept {
+    std::size_t used = 0U;
+    for (std::uint32_t index = first; index < end; ++index) {
+        const CharacterPlace& place = tables_.places[index];
+        TextPosition& entry = tables_.positions[index - first];
+        entry = TextPosition{};
+        bool moves = false;
+        if (index != first || keep_first) {
+            if ((place.set & place_dx) != 0U) entry.x = place.dx;
+            if ((place.set & place_dy) != 0U) entry.y = place.dy;
+            moves = (place.set & (place_dx | place_dy)) != 0U;
+        }
+        if ((place.set & place_rotate) != 0U) {
+            entry.rotation = place.rotation;
+            entry.rotated = true;
+            moves = true;
+        }
+        if (moves) used = index - first + 1U;
+    }
     text.positions = tables_.positions.first(used);
+}
+
+// The path a textPath's runs follow: the path element it references, or
+// its own path attribute (SVG 2), with where on it the text starts.
+bool Walker::path_style(const std::uint32_t path_node, const WalkFrame& frame, TextStyle& text) noexcept {
+    std::string_view id{};
+    const std::uint32_t target = parse_href(nodes_.href(path_node), id) ? find_id(id) : no_index;
+    if (target != no_index && tables_.tags[target] == Tag::path) {
+        text.path = nodes_.attribute(target, "d");
+        text.path_map = transform_of(target, "transform");
+    } else {
+        text.path = nodes_.attribute(path_node, "path");
+    }
+    if (text.path.empty()) {
+        skip(Skipped::invalid_reference);
+        return false;
+    }
+    if (text.path.size() > limits_.input_bytes - text_bytes_) {
+        fail(ReadError::input_too_large);
+        return false;
+    }
+    text_bytes_ += text.path.size();
+    Length offset{};
+    const std::string_view start = nodes_.attribute(path_node, "startOffset");
+    if (!start.empty() && !parse_length(start, offset)) skip(Skipped::invalid_value);
+    text.offset_fraction = offset.unit == Unit::percent;
+    text.start_offset = text.offset_fraction ? static_cast<float>(offset.value / 100.0) :
+        length(path_node, "startOffset", Axis::x, 0.0F, frame.viewport_width, frame.viewport_height);
     return true;
 }
 
 void Walker::text_node(const std::uint32_t node, const WalkFrame& frame) noexcept {
-    if (options_.text == nullptr || frame.style.in.text.size == 0.0F) { return; }
+    if (options_.text == nullptr) return;
     const std::string_view raw = nodes_.text(node);
-    // A use chain must not shape unbounded copies of the same input.
     if (raw.size() > limits_.input_bytes - text_bytes_) {
         fail(ReadError::input_too_large);
         return;
     }
     text_bytes_ += raw.size();
-    TextStyle text = frame.style.in.text;
-    if (nodes_.name(frame.node) == "textPath" || nodes_.name(frame.node) == "svg:textPath") {
-        // Do not silently lay unsupported mixed path content out straight.
-        if (nodes_.first_child(frame.node) != node || nodes_.next_sibling(node) != 0U) {
-            skip(Skipped::text);
-            return;
-        }
-        std::string_view id{};
-        const std::uint32_t target = parse_href(nodes_.href(frame.node), id) ? find_id(id) : no_index;
-        if (target != no_index && tables_.tags[target] == Tag::path) {
-            text.baseline = nodes_.attribute(target, "d");
-            text.baseline_map = transform_of(target, "transform");
-        } else {
-            text.baseline = nodes_.attribute(frame.node, "path");
-        }
-        if (text.baseline.empty()) {
-            skip(Skipped::invalid_reference);
-            skip(Skipped::text);
-            return;
-        }
-        if (text.baseline.size() > limits_.input_bytes - text_bytes_) {
-            fail(ReadError::input_too_large);
-            return;
-        }
-        text_bytes_ += text.baseline.size();
-        Length offset{};
-        const std::string_view start = nodes_.attribute(frame.node, "startOffset");
-        if (!start.empty() && !parse_length(start, offset)) { skip(Skipped::invalid_value); }
-        text.offset_fraction = offset.unit == Unit::percent;
-        text.start_offset = text.offset_fraction ? static_cast<float>(offset.value / 100.0) :
-            length(frame.node, "startOffset", Axis::x, 0, frame.viewport_width, frame.viewport_height);
-    }
-    bool sized = false;
-    (void)nodes_.attribute(frame.node, "textLength", sized);
-    if (sized && nodes_.first_child(frame.node) == node && nodes_.next_sibling(node) == 0U) {
-        text.target_length = length(frame.node, "textLength", Axis::x, 0, frame.viewport_width, frame.viewport_height);
-        text.stretch = nodes_.attribute(frame.node, "lengthAdjust") == "spacingAndGlyphs";
-    } else if (sized) {
-        skip(Skipped::invalid_value);
-    }
-    if (!positions(frame, text)) {
-        skip(Skipped::invalid_value);
-        skip(Skipped::text);
+    const std::string_view value = collapsed(raw, frame.style.in.preserve);
+    if (value.empty()) return;
+    if (text_holder(true) != nullptr) {
+        area_run(value, frame);
         return;
     }
-    std::string_view value = raw;
-    if (!text.preserve) {
-        value = trimmed(raw);
-        if (value.empty()) {
-            space_ = preceding_ && (!raw.empty() || space_);
-            return;
+    const std::uint32_t count = character_count(value);
+    std::uint32_t reach = 0U;
+    const Places places = resolve_places(count, reach);
+    if (places == Places::refused) {
+        skip(Skipped::invalid_value);
+        skip(Skipped::text);
+        characters_ += count;
+        return;
+    }
+    // A new chunk at each character with an absolute position.
+    std::uint32_t first = 0U;
+    std::size_t first_byte = 0U;
+    while (first < count && error_ == ReadError::none) {
+        std::uint32_t end = first + 1U;
+        std::size_t end_byte = next_character(value, first_byte);
+        while (end < reach && (tables_.places[end].set & (place_x | place_y)) == 0U) {
+            end_byte = next_character(value, end_byte);
+            ++end;
         }
-        text.leading_space = preceding_ && (space_ || value.data() != raw.data());
-        space_ = value.data() + value.size() != raw.data() + raw.size();
+        if (end >= reach) {
+            end = count;
+            end_byte = value.size();
+        }
+        line_run(value.substr(first_byte, end_byte - first_byte), frame, first, end, reach);
+        first = end;
+        first_byte = end_byte;
+    }
+    characters_ += count;
+}
+
+// The lengths walk: the run's advance and characters count toward every
+// open textLength element holding them.
+void Walker::record_length(const float advance, const std::uint32_t first, const std::uint32_t end) noexcept {
+    for (std::size_t at = top_; at > 0U; --at) {
+        const WalkFrame& holder = tables_.frames[at - 1U];
+        if (!holder.text_content) break;
+        if (holder.length_record == no_index) continue;
+        LengthEntry& entry = tables_.lengths[holder.length_record];
+        entry.natural += advance;
+        const std::uint32_t start = characters_ + first;
+        const std::uint32_t own = start < holder.first_character ? holder.first_character : start;
+        if (characters_ + end > own) entry.characters += characters_ + end - own;
+    }
+}
+
+// A chunk begins (an absolute position, a new text element or a textPath
+// and the text after it): the one before is finished, and this one's
+// anchor recorded with its paragraph.
+void Walker::begin_chunk(const WalkFrame& frame) noexcept {
+    finish_chunk();
+    if (chunks_ >= tables_.advances.size()) {
+        fail(ReadError::visits_exceeded);
+        return;
+    }
+    current_chunk_ = chunks_;
+    ++chunks_;
+    anchor_ = frame.style.in.anchor;
+    chunk_due_ = false;
+    open_paragraph();
+}
+
+// A paragraph opens (a chunk, or a textArea's text): its origin, its first
+// run and its base direction. In the levels walk its text starts afresh
+// with the embeddings of the elements open around it, outermost first.
+void Walker::open_paragraph() noexcept {
+    chunk_open_ = true;
+    chunk_origin_ = pen_;
+    chunk_first_part_ = parts_;
+    chunk_rtl_ = text_rtl_;
+    bidi_used_ = 0U;
+    if (pass_ != Pass::levels) return;
+    std::size_t outer = top_;
+    while (outer > 0U && tables_.frames[outer - 1U].text_content) --outer;
+    for (std::size_t at = outer; at < top_; ++at) push_embedding(tables_.frames[at], true);
+}
+
+// The paragraph ends: the levels walk cuts its runs into pieces; the
+// widths walk, for a chunk, puts them in visual order.
+void Walker::finish_chunk() noexcept {
+    if (!chunk_open_) return;
+    chunk_open_ = false;
+    if (pass_ == Pass::levels) {
+        split_parts();
+        return;
+    }
+    if (pass_ != Pass::widths) return;
+    std::size_t count = 0U;
+    for (std::size_t index = chunk_first_part_; index < parts_ && index < tables_.parts.size(); ++index) {
+        const Part& part = tables_.parts[index];
+        for (std::uint32_t piece = 0U; piece < part.pieces && count < tables_.order.size(); ++piece) {
+            tables_.order[count] = part.first_piece + piece;
+            ++count;
+        }
+    }
+    visual_order(count, 0.0F);
+}
+
+// A text-content element closes: its embedding ends (levels walk), a
+// textPath's text is finished and the pen goes to its path's end, and a
+// text element's or a textArea's paragraph ends.
+void Walker::close_text(const WalkFrame& frame) noexcept {
+    if (pass_ == Pass::levels && chunk_open_) push_embedding(frame, false);
+    if (frame.text_path == frame.node) end_text_path(frame);
+    if (!frame.text_root) return;
+    if (frame.area) {
+        if (chunk_open_ && pass_ == Pass::levels) split_parts();
+        chunk_open_ = false;
+        finish_area(frame);
+        return;
+    }
+    finish_chunk();
+}
+
+// The explicit formatting characters (UAX #9) of an element's
+// unicode-bidi in its direction, as it opens or closes.
+void Walker::push_embedding(const WalkFrame& frame, const bool opening) noexcept {
+    const std::uint8_t kind = frame.style.own.unicode_bidi;
+    const bool rtl = frame.style.in.text.rtl;
+    std::string_view codes{};
+    if (opening) {
+        switch (kind) {
+        case 1U: codes = rtl ? "\xE2\x80\xAB" : "\xE2\x80\xAA"; break;
+        case 2U: codes = rtl ? "\xE2\x80\xAE" : "\xE2\x80\xAD"; break;
+        case 3U: codes = rtl ? "\xE2\x81\xA7" : "\xE2\x81\xA6"; break;
+        case 4U: codes = rtl ? "\xE2\x81\xA7\xE2\x80\xAE" : "\xE2\x81\xA6\xE2\x80\xAD"; break;
+        case 5U: codes = "\xE2\x81\xA8"; break;
+        default: break;
+        }
     } else {
-        space_ = false;
+        switch (kind) {
+        case 1U:
+        case 2U: codes = "\xE2\x80\xAC"; break;
+        case 3U:
+        case 5U: codes = "\xE2\x81\xA9"; break;
+        case 4U: codes = "\xE2\x80\xAC\xE2\x81\xA9"; break;
+        default: break;
+        }
     }
-    preceding_ = true;
-    TextOutline outline{};
-    if (!(*options_.text).outline(value, text, outline) || !std::isfinite(outline.advance)) {
+    append_paragraph(codes);
+}
+
+void Walker::append_paragraph(const std::string_view text) noexcept {
+    if (text.empty() || text.size() > tables_.bidi_text.size() - bidi_used_) return;
+    std::memcpy(tables_.bidi_text.data() + bidi_used_, text.data(), text.size());
+    bidi_used_ += text.size();
+}
+
+// The levels walk: a run's text joins its paragraph (when it fits).
+void Walker::collect_part(const std::uint32_t part, const std::string_view value,
+                          const std::uint32_t characters) noexcept {
+    if (part == no_index) return;
+    Part& entry = tables_.parts[part];
+    entry = Part{};
+    entry.bytes = static_cast<std::uint32_t>(value.size());
+    entry.characters = characters;
+    if (!chunk_open_ || value.size() > tables_.bidi_text.size() - bidi_used_) return;
+    entry.buffer = static_cast<std::uint32_t>(bidi_used_);
+    append_paragraph(value);
+}
+
+// The levels walk ends a paragraph: the provider gives its levels, and
+// each of its runs is cut where the level changes. A run whose pieces do
+// not fit is laid out whole at the pen, as is every run of a paragraph
+// that is left to right throughout.
+void Walker::split_parts() noexcept {
+    if (bidi_used_ == 0U || options_.text == nullptr) return;
+    const std::string_view text(tables_.bidi_text.data(), bidi_used_);
+    const std::span<std::uint8_t> levels = tables_.bidi_levels.first(bidi_used_);
+    if (!(*options_.text).levels(text, chunk_rtl_, levels)) {
+        for (std::uint8_t& level : levels) level = static_cast<std::uint8_t>(chunk_rtl_ ? 1U : 0U);
+    }
+    // A paragraph left to right throughout is laid out at the pen, as a
+    // document without bidi lays it out: its drawing does not depend on
+    // whether other text needed the levels walk.
+    for (std::size_t index = chunk_first_part_; index < parts_ && index < tables_.parts.size(); ++index) {
+        join_context(tables_.parts[index], text);
+    }
+    bool reordered = false;
+    for (const std::uint8_t level : levels) reordered = reordered || level != 0U;
+    if (!reordered) return;
+    for (std::size_t index = chunk_first_part_; index < parts_ && index < tables_.parts.size(); ++index) {
+        Part& part = tables_.parts[index];
+        if (part.buffer == no_index) continue;
+        const std::string_view own = text.substr(part.buffer, part.bytes);
+        part.first_piece = static_cast<std::uint32_t>(pieces_);
+        bool fits = true;
+        std::size_t byte = 0U;
+        std::uint32_t character = 0U;
+        while (byte < own.size()) {
+            if (pieces_ >= tables_.pieces.size()) {
+                fits = false;
+                break;
+            }
+            Piece& piece = tables_.pieces[pieces_];
+            ++pieces_;
+            piece = Piece{};
+            piece.byte = static_cast<std::uint32_t>(byte);
+            piece.character = character;
+            piece.level = levels[part.buffer + byte];
+            while (byte < own.size() && levels[part.buffer + byte] == piece.level) {
+                byte = next_character(own, byte);
+                ++character;
+            }
+            piece.bytes = static_cast<std::uint32_t>(byte) - piece.byte;
+            piece.characters = character - piece.character;
+        }
+        if (!fits) {
+            pieces_ = part.first_piece;
+            part.buffer = no_index;
+            continue;
+        }
+        part.pieces = static_cast<std::uint32_t>(pieces_) - part.first_piece;
+    }
+}
+
+// UAX #9 rule L2 over the pieces order[0, count), given in logical order:
+// from the highest level down to the lowest odd one, each row of pieces at
+// that level or above is reversed. Then each piece's offset is where it
+// begins, the first at `start`.
+void Walker::visual_order(const std::size_t count, const float start) noexcept {
+    const std::span<std::uint32_t> order = tables_.order.first(count);
+    unsigned int highest = 0U;
+    unsigned int lowest_odd = 255U;
+    for (const std::uint32_t index : order) {
+        const unsigned int level = tables_.pieces[index].level;
+        if (level > highest) highest = level;
+        if ((level & 1U) != 0U && level < lowest_odd) lowest_odd = level;
+    }
+    for (unsigned int level = highest; level >= lowest_odd && level > 0U; --level) {
+        std::size_t at = 0U;
+        while (at < count) {
+            if (tables_.pieces[order[at]].level < level) {
+                ++at;
+                continue;
+            }
+            std::size_t end = at;
+            while (end < count && tables_.pieces[order[end]].level >= level) ++end;
+            std::reverse(order.begin() + static_cast<std::ptrdiff_t>(at),
+                         order.begin() + static_cast<std::ptrdiff_t>(end));
+            at = end;
+        }
+    }
+    float x = start;
+    for (const std::uint32_t index : order) {
+        Piece& piece = tables_.pieces[index];
+        piece.offset = x;
+        x += piece.width;
+    }
+}
+
+// The current chunk's start along its line (its left, or its top in
+// vertical text): its origin less the anchor's share of the width the
+// widths walk measured. Right to left, text-anchor start puts the chunk's
+// right edge at the origin.
+float Walker::chunk_start(const bool vertical) const noexcept {
+    const float width = tables_.advances[current_chunk_];
+    const float origin = vertical ? chunk_origin_.y : chunk_origin_.x;
+    const float share = chunk_rtl_ ? 1.0F - anchor_ : anchor_;
+    const float start = origin - share * width;
+    return start;
+}
+
+// Characters [first, end) of the run, one chunk's part of it. Characters
+// past `reach` have no place of their own. The first character's dx and
+// dy move the pen (along the line they widen the chunk, before the run's
+// first piece); then each piece of one bidi level is placed, or the run
+// whole when it has none.
+void Walker::line_run(const std::string_view value, const WalkFrame& frame, const std::uint32_t first,
+                      const std::uint32_t end, const std::uint32_t reach) noexcept {
+    const bool on_path = frame.text_path != no_index;
+    const bool vertical = text_vertical_;
+    float head = 0.0F;
+    if (first < reach) {
+        const CharacterPlace& place = tables_.places[first];
+        if ((place.set & place_x) != 0U) pen_.x = place.x;
+        if ((place.set & place_y) != 0U) pen_.y = place.y;
+        if ((place.set & (place_x | place_y)) != 0U) chunk_due_ = true;
+        if (!on_path) {
+            const float dx = (place.set & place_dx) != 0U ? place.dx : 0.0F;
+            const float dy = (place.set & place_dy) != 0U ? place.dy : 0.0F;
+            head = vertical ? dy : dx;
+            if (vertical) {
+                pen_.x += dx;
+            } else {
+                pen_.y += dy;
+            }
+        }
+    }
+    if (chunk_due_) begin_chunk(frame);
+    if (error_ != ReadError::none) return;
+    const std::uint32_t part = parts_ < tables_.parts.size() ? static_cast<std::uint32_t>(parts_) : no_index;
+    ++parts_;
+    if (pass_ == Pass::levels) {
+        collect_part(part, value, end - first);
+        return;
+    }
+    set_join(value, part);
+    if (part == no_index || tables_.parts[part].pieces == 0U) {
+        Piece whole{};
+        whole.bytes = static_cast<std::uint32_t>(value.size());
+        whole.characters = end - first;
+        line_piece(value, frame, first, reach, whole, head, false);
+        return;
+    }
+    const Part& entry = tables_.parts[part];
+    for (std::uint32_t index = 0U; index < entry.pieces && error_ == ReadError::none; ++index) {
+        Piece& piece = tables_.pieces[entry.first_piece + index];
+        join_offset_ = piece.byte;
+        line_piece(value.substr(piece.byte, piece.bytes), frame, first, reach, piece, index == 0U ? head : 0.0F,
+                   true);
+    }
+}
+
+// One piece of a run: measured in the widths walk, placed in the counting
+// and writing walks at its visual place in the chunk (`ordered`) or, for a
+// run laid out whole, at the pen.
+void Walker::line_piece(const std::string_view value, const WalkFrame& frame, const std::uint32_t first,
+                        const std::uint32_t reach, Piece& piece, const float head, const bool ordered) noexcept {
+    TextStyle text = run_style(frame);
+    const bool on_path = frame.text_path != no_index;
+    // On a path the pen's x is the distance along it and its y the move
+    // across it, in vertical text too.
+    const bool vertical = text_vertical_;
+    const bool down = vertical && !on_path;
+    text.vertical = vertical;
+    const std::uint32_t begin = first + piece.character;
+    const std::uint32_t finish = begin + piece.characters;
+    if (begin < reach) run_positions(begin, finish < reach ? finish : reach, on_path || piece.character != 0U, text);
+    if (ordered) {
+        text.rtl = (piece.level & 1U) != 0U;
+        text.ordered = true;
+    }
+    float& along = down ? pen_.y : pen_.x;
+    float& across = down ? pen_.x : pen_.y;
+    if (!(text.size > 0.0F)) {
+        if (!ordered) along += head;
+        return;
+    }
+    // textLength: the nearest element with one stretches its glyphs or
+    // shares out the difference after each of its characters but its last.
+    const WalkFrame* const sized = text_holder(false);
+    // The lengths walk measures only what a textLength holds.
+    if (pass_ == Pass::lengths && sized == nullptr) return;
+    float extra = 0.0F;
+    bool holds_last = false;
+    if (sized != nullptr && pass_ != Pass::lengths) {
+        const LengthEntry& entry = tables_.lengths[(*sized).length_record];
+        const float target = (*sized).target_length;
+        if ((*sized).stretch) {
+            const float ratio = entry.natural > 0.0F ? target / entry.natural : 1.0F;
+            if (std::isfinite(ratio) && ratio > 0.0F) text.scale = ratio;
+        } else if (entry.characters > 1U) {
+            extra = (target - entry.natural) / static_cast<float>(entry.characters - 1U);
+            if (!std::isfinite(extra)) extra = 0.0F;
+            text.spacing += extra;
+            holds_last = characters_ + finish == (*sized).first_character + entry.characters;
+        }
+    }
+    if (on_path && !path_style(frame.text_path, frame, text)) {
         skip(Skipped::text);
         return;
     }
-    // An anchored chunk can span several styled runs. The count walk
-    // accumulates its advance, including following tspans. Apply one
-    // common translation to the whole chunk on the writing walk.
-    if (chunks_ == 0) { skip(Skipped::text); return; }
-    float& width = tables_.advances[current_chunk_];
-    if (counting_) { width += outline.advance; }
-    const float shift = counting_ ? 0.0F : width * anchor_;
-    const float x = text.rtl ? pen_.x - outline.advance + shift : pen_.x - shift;
-    pen_.x += text.rtl ? -outline.advance : outline.advance;
-    if (!frame.selected || !frame.style.in.visible || outline.verbs.empty()) { return; }
-    if (outline.verbs.size() > limits_.verbs || outline.points.size() > limits_.points) {
-        fail(outline.verbs.size() > limits_.verbs ? ReadError::verbs_exceeded : ReadError::points_exceeded);
+    // The chunk's anchor and visual order, from the widths walk's measures.
+    const bool measured = pass_ == Pass::count || pass_ == Pass::write;
+    const float shift = measured ? anchor_ * tables_.advances[current_chunk_] : 0.0F;
+    float start = 0.0F;
+    if (ordered) {
+        start = (measured ? chunk_start(down) + piece.offset : 0.0F) + head;
+    } else {
+        along += head;
+        start = text.rtl ? along + shift : along - shift;
+    }
+    if (on_path) {
+        text.path_advance = start;
+        // Across the path: down (horizontal) or right (vertical).
+        text.baseline_shift += vertical ? pen_.y : -pen_.y;
+    }
+    TextOutline outline{};
+    if (!shape_run(value, text, outline)) {
+        skip(Skipped::text);
         return;
     }
-    const std::uint32_t verbs = static_cast<std::uint32_t>(outline.verbs.size());
-    const std::uint32_t points = static_cast<std::uint32_t>(outline.points.size());
-    const std::uint32_t first = reserve(Table::verbs, verbs);
-    const std::uint32_t start = reserve(Table::points, points);
-    if (error_ != ReadError::none) { return; }
-    put_verbs(first, outline.verbs);
-    put_points(start, outline.points);
+    const float advance = holds_last ? outline.advance - extra : outline.advance;
+    if (pass_ == Pass::widths) {
+        tables_.advances[current_chunk_] += head + advance;
+        piece.width = head + advance;
+    }
+    if (pass_ == Pass::lengths) record_length(advance, begin, finish);
+    if (!ordered && text.rtl && !on_path) start = along - advance + shift;
+    const float line = across;
+    if (ordered) {
+        along += chunk_rtl_ ? -(head + advance) : head + advance;
+    } else {
+        along += text.rtl ? -advance : advance;
+    }
+    across += outline.rise;
+    if (!measured || !frame.selected || !frame.style.in.visible) return;
+    const Map placed = on_path ? frame.map
+                               : multiply(frame.map, down ? translation(line, start) : translation(start, line));
+    draw_run(frame, outline, placed, value, text);
+}
+
+// After a textPath the pen stands at the end of its path (in the text's
+// user space), where a new chunk begins.
+void Walker::end_text_path(const WalkFrame& frame) noexcept {
+    finish_chunk();
+    chunk_due_ = true;
+    std::string_view id{};
+    const std::uint32_t target = parse_href(nodes_.href(frame.node), id) ? find_id(id) : no_index;
+    if (target == no_index || tables_.tags[target] != Tag::path) return;
+    const std::string_view data = nodes_.attribute(target, "d");
+    const stxlib::MutableView<stxlib::path_data::Verb> verbs(tables_.scratch_verbs.data(), tables_.scratch_verbs.size());
+    const stxlib::MutableView<stxlib::path_data::Point> points(tables_.scratch_points.data(),
+                                                             tables_.scratch_points.size());
+    const stxlib::path_data::Result read =
+        stxlib::path_data::read(stxlib::View<char>(data.data(), data.size()), verbs, points);
+    if (read.verb_count == 0U || read.point_count == 0U) return;
+    // The last point drawn; after a close, its subpath's start.
+    std::size_t point = 0U;
+    std::size_t start = 0U;
+    std::size_t last = 0U;
+    for (std::size_t index = 0U; index < read.verb_count; ++index) {
+        const stxlib::path_data::Verb verb = tables_.scratch_verbs[index];
+        const std::uint32_t taken = stxlib::path_data::points_of(verb);
+        if (verb == stxlib::path_data::Verb::close) {
+            last = start;
+            continue;
+        }
+        point += taken;
+        if (point == 0U || point > read.point_count) return;
+        last = point - 1U;
+        if (verb == stxlib::path_data::Verb::move) start = last;
+    }
+    const stxlib::path_data::Point& end = tables_.scratch_points[last];
+    const Map map = transform_of(target, "transform");
+    const float x = static_cast<float>(end.x);
+    const float y = static_cast<float>(end.y);
+    pen_ = Point{map.a * x + map.c * y + map.e, map.b * x + map.d * y + map.f};
+}
+
+// A run's outline: the provider's, or an SVG font's (the reader's own).
+bool Walker::shape_run(const std::string_view value, const TextStyle& text, TextOutline& outline) noexcept {
+    run_font_ = font_for(text);
+    if (run_font_ != no_index) {
+        (*options_.text).font_run(value);
+        const bool laid = svg_font_run(value, text, outline, nullptr, Map{}, 0.0F);
+        return laid;
+    }
+    const bool shaped = (*options_.text).outline(value, text, outline) && std::isfinite(outline.advance) &&
+                        std::isfinite(outline.rise);
+    return shaped;
+}
+
+// Draws the run shape_run last measured.
+void Walker::draw_run(const WalkFrame& frame, const TextOutline& outline, const Map& map,
+                      const std::string_view value, const TextStyle& text) noexcept {
+    if (run_font_ == no_index) {
+        draw_outline(frame, outline, map);
+        return;
+    }
+    TextOutline drawn{};
+    const float total = outline.advance;
+    if (!svg_font_run(value, text, drawn, &frame, map, total)) {
+        skip(Skipped::text);
+        return;
+    }
+    TextOutline lines{};
+    lines.lines = drawn.lines;
+    draw_outline(frame, lines, map);
+}
+
+namespace {
+
+bool same_name(const std::string_view left, const std::string_view right) noexcept {
+    if (left.size() != right.size()) return false;
+    for (std::size_t index = 0U; index < left.size(); ++index) {
+        char a = left[index];
+        char b = right[index];
+        if (a >= 'A' && a <= 'Z') a = static_cast<char>(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = static_cast<char>(b - 'A' + 'a');
+        if (a != b) return false;
+    }
+    return true;
+}
+
+// One family name of a list, unquoted.
+std::string_view family_name(std::string_view name) noexcept {
+    name = trimmed(name);
+    if (name.size() >= 2U && (name.front() == '\'' || name.front() == '"') && name.back() == name.front()) {
+        name = name.substr(1U, name.size() - 2U);
+    }
+    return name;
+}
+
+bool generic_family(const std::string_view name) noexcept {
+    const bool generic = same_name(name, "serif") || same_name(name, "sans-serif") ||
+                         same_name(name, "monospace") || same_name(name, "cursive") ||
+                         same_name(name, "fantasy") || same_name(name, "system-ui");
+    return generic;
+}
+
+// The first scalar of UTF-8 `text` and its bytes; 0xFFFD for a bad byte.
+std::uint32_t first_scalar(const std::string_view text, std::size_t& bytes) noexcept {
+    bytes = 0U;
+    if (text.empty()) return 0U;
+    const unsigned int lead = static_cast<unsigned char>(text[0]);
+    std::size_t length = lead < 0x80U ? 1U : lead >= 0xF0U ? 4U : lead >= 0xE0U ? 3U : lead >= 0xC0U ? 2U : 1U;
+    if (length > text.size()) length = 1U;
+    std::uint32_t scalar = length == 1U ? lead : length == 2U ? (lead & 0x1FU) : length == 3U ? (lead & 0x0FU) :
+                                                                                               (lead & 0x07U);
+    for (std::size_t index = 1U; index < length; ++index) {
+        scalar = (scalar << 6U) | (static_cast<unsigned char>(text[index]) & 0x3FU);
+    }
+    bytes = length;
+    if (length == 1U && lead >= 0x80U) scalar = 0xFFFDU;
+    return scalar;
+}
+
+// Arabic joining types (Unicode's ArabicShaping.txt; STXlib holds no
+// table of them): transparent from STXlib's general category (Mn, Me and
+// Cf, less the prepended concatenation marks), join-causing for the
+// joiner and tatweel, and for the letters of the Arabic blocks right-
+// joining by the list below, non-joining for the few listed, dual-joining
+// otherwise. Presentation forms (U+FB50 to U+FDFF, U+FE70 to U+FEFF) are
+// already shaped: non-joining.
+enum class Joining : std::uint8_t {
+    none = 0,
+    right,
+    left,
+    dual,
+    causing,
+    transparent,
+};
+
+struct JoiningRange final {
+    std::uint32_t first;
+    std::uint32_t last;
+};
+
+constexpr std::array<JoiningRange, 24> right_joining{{
+    {0x0622U, 0x0625U}, {0x0627U, 0x0627U}, {0x0629U, 0x0629U}, {0x062FU, 0x0632U}, {0x0648U, 0x0648U},
+    {0x0671U, 0x0673U}, {0x0675U, 0x0677U}, {0x0688U, 0x0699U}, {0x06C0U, 0x06C0U}, {0x06C3U, 0x06CBU},
+    {0x06CDU, 0x06CDU}, {0x06CFU, 0x06CFU}, {0x06D2U, 0x06D3U}, {0x06D5U, 0x06D5U}, {0x06EEU, 0x06EFU},
+    {0x0759U, 0x075BU}, {0x076BU, 0x076CU}, {0x0771U, 0x0771U}, {0x0773U, 0x0774U}, {0x0778U, 0x0779U},
+    {0x08AAU, 0x08ACU}, {0x08AEU, 0x08AEU}, {0x08B1U, 0x08B2U}, {0x08B9U, 0x08B9U},
+}};
+
+constexpr std::array<std::uint32_t, 3> non_joining_letters{0x0621U, 0x0674U, 0x08ADU};
+
+Joining joining_of(const std::uint32_t scalar) noexcept {
+    if (scalar == 0x200DU || scalar == 0x0640U || scalar == 0x07FAU) return Joining::causing;
+    if (scalar == 0x200CU) return Joining::none;
+    const bool prepended = (scalar >= 0x0600U && scalar <= 0x0605U) || scalar == 0x06DDU || scalar == 0x08E2U;
+    const stxlib::text::GeneralCategory category = stxlib::text::general_category(scalar);
+    if (!prepended && (category == stxlib::text::GeneralCategory::nonspacing_mark ||
+                       category == stxlib::text::GeneralCategory::enclosing_mark ||
+                       category == stxlib::text::GeneralCategory::format)) {
+        return Joining::transparent;
+    }
+    const bool arabic = (scalar >= 0x0600U && scalar <= 0x06FFU) || (scalar >= 0x0750U && scalar <= 0x077FU) ||
+                        (scalar >= 0x08A0U && scalar <= 0x08FFU);
+    if (!arabic || prepended || category != stxlib::text::GeneralCategory::other_letter) return Joining::none;
+    for (const std::uint32_t letter : non_joining_letters) {
+        if (letter == scalar) return Joining::none;
+    }
+    for (const JoiningRange& range : right_joining) {
+        if (scalar >= range.first && scalar <= range.last) return Joining::right;
+    }
+    return Joining::dual;
+}
+
+// The joining of the nearest character before byte `at`, or after byte
+// `from`, that is not transparent; `outside` when there is none in `text`.
+Joining joining_before(const std::string_view text, std::size_t at, const Joining outside) noexcept {
+    while (at > 0U) {
+        std::size_t start = at - 1U;
+        while (start > 0U && (static_cast<unsigned char>(text[start]) & 0xC0U) == 0x80U) --start;
+        std::size_t bytes = 0U;
+        const Joining joining = joining_of(first_scalar(text.substr(start), bytes));
+        if (joining != Joining::transparent) return joining;
+        at = start;
+    }
+    return outside;
+}
+
+Joining joining_after(const std::string_view text, std::size_t from, const Joining outside) noexcept {
+    while (from < text.size()) {
+        std::size_t bytes = 0U;
+        const Joining joining = joining_of(first_scalar(text.substr(from), bytes));
+        if (joining != Joining::transparent) return joining;
+        from += bytes == 0U ? 1U : bytes;
+    }
+    return outside;
+}
+
+// The arabic-form of the character at byte `at` (`scalar`, `bytes` long):
+// 0 for one that does not join, else isolated (1), initial (2), medial (3)
+// or terminal (4), by whether it joins the characters on either side
+// (past the ends of `text`, the joining `before_text` and `after_text`).
+std::uint8_t arabic_form_at(const std::string_view text, const std::size_t at, const std::uint32_t scalar,
+                            const std::size_t bytes, const Joining before_text, const Joining after_text) noexcept {
+    const Joining own = joining_of(scalar);
+    if (own == Joining::none || own == Joining::transparent) return 0U;
+    const Joining before = joining_before(text, at, before_text);
+    const Joining after = joining_after(text, at + bytes, after_text);
+    const bool joins_before = (own == Joining::right || own == Joining::dual || own == Joining::causing) &&
+                              (before == Joining::left || before == Joining::dual || before == Joining::causing);
+    const bool joins_after = (own == Joining::left || own == Joining::dual || own == Joining::causing) &&
+                             (after == Joining::right || after == Joining::dual || after == Joining::causing);
+    const unsigned int form = joins_before && joins_after ? 3U : joins_before ? 4U : joins_after ? 2U : 1U;
+    return static_cast<std::uint8_t>(form);
+}
+
+// Whether a glyph's lang list holds the text's language (a prefix at a
+// subtag boundary, as xml:lang matching).
+bool language_fits(std::string_view list, const std::string_view language) noexcept {
+    while (!list.empty()) {
+        const std::size_t comma = list.find(',');
+        const std::string_view entry = trimmed(list.substr(0U, comma));
+        list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1U);
+        if (entry.empty() || entry.size() > language.size()) continue;
+        if (!same_name(language.substr(0U, entry.size()), entry)) continue;
+        if (language.size() == entry.size() || language[entry.size()] == '-') return true;
+    }
+    return false;
+}
+
+std::uint32_t hex_value(const std::string_view digits, const char wildcard) noexcept {
+    std::uint32_t value = 0U;
+    for (const char digit : digits) {
+        unsigned int nibble = 0U;
+        if (digit >= '0' && digit <= '9') {
+            nibble = static_cast<unsigned int>(digit - '0');
+        } else if (digit >= 'a' && digit <= 'f') {
+            nibble = static_cast<unsigned int>(digit - 'a' + 10);
+        } else if (digit >= 'A' && digit <= 'F') {
+            nibble = static_cast<unsigned int>(digit - 'A' + 10);
+        } else if (digit == '?') {
+            nibble = wildcard == '0' ? 0U : 15U;
+        } else {
+            return 0xFFFFFFFFU;
+        }
+        if (value > 0x10FFFFU) return 0xFFFFFFFFU;
+        value = (value << 4U) | nibble;
+    }
+    return value;
+}
+
+// Whether an hkern u1 or u2 list (characters, or U+ ranges with ? as a
+// wildcard digit) holds a glyph's unicode.
+bool unicode_listed(std::string_view list, const std::string_view unicode) noexcept {
+    if (unicode.empty()) return false;
+    std::size_t bytes = 0U;
+    const std::uint32_t scalar = first_scalar(unicode, bytes);
+    const bool single = bytes == unicode.size();
+    while (!list.empty()) {
+        const std::size_t comma = list.find(',');
+        const std::string_view entry = trimmed(list.substr(0U, comma));
+        list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1U);
+        if (entry.size() > 2U && (entry[0] == 'U' || entry[0] == 'u') && entry[1] == '+') {
+            const std::string_view range = entry.substr(2U);
+            const std::size_t dash = range.find('-');
+            const std::string_view low = range.substr(0U, dash);
+            const std::string_view high = dash == std::string_view::npos ? low : range.substr(dash + 1U);
+            const std::uint32_t from = hex_value(low, '0');
+            const std::uint32_t to = hex_value(high, 'f');
+            if (single && from != 0xFFFFFFFFU && to != 0xFFFFFFFFU && scalar >= from && scalar <= to) return true;
+        } else if (entry == unicode) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool name_listed(std::string_view list, const std::string_view name) noexcept {
+    if (name.empty()) return false;
+    while (!list.empty()) {
+        const std::size_t comma = list.find(',');
+        const std::string_view entry = trimmed(list.substr(0U, comma));
+        list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1U);
+        if (entry == name) return true;
+    }
+    return false;
+}
+
+} // namespace
+
+// The SVG font a run takes: the first family of its list that names one,
+// before any generic family.
+std::uint32_t Walker::font_for(const TextStyle& text) const noexcept {
+    if (tables_.fonts.empty()) return no_index;
+    std::string_view names = text.family;
+    while (!names.empty()) {
+        const std::size_t comma = names.find(',');
+        const std::string_view name = family_name(names.substr(0U, comma));
+        names = comma == std::string_view::npos ? std::string_view() : names.substr(comma + 1U);
+        if (name.empty()) continue;
+        if (generic_family(name)) return no_index;
+        for (std::size_t index = 0U; index < tables_.fonts.size(); ++index) {
+            if (same_name(tables_.fonts[index].family, name)) return static_cast<std::uint32_t>(index);
+        }
+    }
+    return no_index;
+}
+
+// The glyph drawing the characters at byte `at` (SVG 1.1 20.5): the first
+// in document order whose unicode the text there begins with, and whose
+// arabic-form, orientation and lang fit when it has them; else the
+// font's missing-glyph (no_index without one). `used` is how many bytes
+// it draws.
+// A part's joining outside it, from its paragraph's text (the levels
+// walk).
+void Walker::join_context(Part& part, const std::string_view paragraph) const noexcept {
+    if (part.buffer == no_index || part.buffer + part.bytes > paragraph.size()) return;
+    part.join_before = static_cast<std::uint8_t>(joining_before(paragraph, part.buffer, Joining::none));
+    part.join_after = static_cast<std::uint8_t>(joining_after(paragraph, part.buffer + part.bytes, Joining::none));
+}
+
+// The run the next SVG font runs join within (its part's outside joining
+// when it has a part), the piece's byte set per piece.
+void Walker::set_join(const std::string_view text, const std::uint32_t part) noexcept {
+    join_text_ = text;
+    join_offset_ = 0U;
+    const bool known = part != no_index && part < tables_.parts.size();
+    join_before_ = known ? tables_.parts[part].join_before : std::uint8_t{0U};
+    join_after_ = known ? tables_.parts[part].join_after : std::uint8_t{0U};
+}
+
+std::uint32_t Walker::svg_glyph(const SvgFont& font, const std::string_view value, const std::size_t at,
+                                const TextStyle& text, std::size_t& used) const noexcept {
+    std::size_t bytes = 0U;
+    const std::uint32_t scalar = first_scalar(value.substr(at), bytes);
+    // Within the run the shaped piece belongs to, and past it the joining
+    // of the paragraph's neighbouring runs.
+    const bool joined = !join_text_.empty() && join_offset_ + value.size() <= join_text_.size();
+    const std::uint8_t form =
+        joined ? arabic_form_at(join_text_, join_offset_ + at, scalar, bytes, static_cast<Joining>(join_before_),
+                                static_cast<Joining>(join_after_))
+               : arabic_form_at(value, at, scalar, bytes, Joining::none, Joining::none);
+    const std::string_view rest = value.substr(at);
+    for (std::uint32_t index = 0U; index < font.glyph_count; ++index) {
+        const SvgGlyph& glyph = tables_.glyphs[font.first_glyph + index];
+        if (glyph.unicode.empty() || !rest.starts_with(glyph.unicode)) continue;
+        if (glyph.form != 0U && form != 0U && glyph.form != form) continue;
+        if (glyph.form > 1U && form == 0U) continue;
+        if (glyph.orientation != 0U && (glyph.orientation == 2U) != text.vertical) continue;
+        if (!glyph.language.empty() && !language_fits(glyph.language, text.language)) continue;
+        used = glyph.unicode.size();
+        return font.first_glyph + index;
+    }
+    used = bytes == 0U ? 1U : bytes;
+    return font.missing;
+}
+
+// The kerning between two glyphs, in font units (hkern, or vkern in
+// vertical text): the first pair that names both, by unicode or name.
+float Walker::svg_kerning(const SvgFont& font, const std::uint32_t left, const std::uint32_t right,
+                          const bool vertical) const noexcept {
+    if (left == no_index || right == no_index) return 0.0F;
+    const SvgGlyph& first = tables_.glyphs[left];
+    const SvgGlyph& second = tables_.glyphs[right];
+    for (std::uint32_t index = 0U; index < font.kern_count; ++index) {
+        const SvgKern& kern = tables_.kerns[font.first_kern + index];
+        if (kern.vertical != vertical) continue;
+        const bool one = unicode_listed(kern.u1, first.unicode) || name_listed(kern.g1, first.name);
+        const bool two = unicode_listed(kern.u2, second.unicode) || name_listed(kern.g2, second.name);
+        if (one && two) return kern.k;
+    }
+    return 0.0F;
+}
+
+namespace {
+
+// A glyph's turn in degrees, clockwise, as the provider turns its glyphs:
+// glyph-orientation-horizontal on a horizontal line; on a vertical one
+// glyph-orientation-vertical, or for auto upright for full-width and
+// ideographic characters and turned 90 degrees for the rest.
+int glyph_turn(const TextStyle& text, const std::uint32_t scalar) noexcept {
+    if (!text.vertical) return text.horizontal_orientation;
+    if (text.vertical_orientation >= 0) return text.vertical_orientation;
+    const bool wide = (scalar >= 0x1100U && scalar <= 0x115FU) || (scalar >= 0x2E80U && scalar <= 0xA4CFU) ||
+                      (scalar >= 0xAC00U && scalar <= 0xD7A3U) || (scalar >= 0xF900U && scalar <= 0xFAFFU) ||
+                      (scalar >= 0xFE30U && scalar <= 0xFE4FU) || (scalar >= 0xFF00U && scalar <= 0xFF60U) ||
+                      (scalar >= 0xFFE0U && scalar <= 0xFFE6U) || (scalar >= 0x20000U && scalar <= 0x3FFFDU);
+    return wide ? 0 : 90;
+}
+
+} // namespace
+
+// The point and unit direction at `distance` along a textPath run's path
+// (TextStyle::path under its path_map), each curve as 16 chords, and the
+// path's length. False when the distance is off the path.
+bool Walker::path_point(const TextStyle& text, const double distance, Point& point, Point& tangent,
+                        double& length) noexcept {
+    length = 0.0;
+    const stxlib::MutableView<stxlib::path_data::Verb> verbs(tables_.scratch_verbs.data(), tables_.scratch_verbs.size());
+    const stxlib::MutableView<stxlib::path_data::Point> points(tables_.scratch_points.data(),
+                                                             tables_.scratch_points.size());
+    const stxlib::path_data::Result read =
+        stxlib::path_data::read(stxlib::View<char>(text.path.data(), text.path.size()), verbs, points);
+    if (read.problem == stxlib::path_data::Problem::storage_exceeded || read.verb_count == 0U) return false;
+    const Map& map = text.path_map;
+    std::array<double, 8> mapped{};
+    double x = 0.0;
+    double y = 0.0;
+    double start_x = 0.0;
+    double start_y = 0.0;
+    std::size_t used = 0U;
+    bool found = false;
+    for (std::size_t index = 0U; index < read.verb_count; ++index) {
+        const stxlib::path_data::Verb verb = tables_.scratch_verbs[index];
+        const std::size_t taken = stxlib::path_data::points_of(verb);
+        if (used + taken > read.point_count || taken > 3U) break;
+        for (std::size_t at = 0U; at < taken; ++at) {
+            const double px = static_cast<double>(tables_.scratch_points[used + at].x);
+            const double py = static_cast<double>(tables_.scratch_points[used + at].y);
+            mapped[at * 2U] = static_cast<double>(map.a) * px + static_cast<double>(map.c) * py +
+                              static_cast<double>(map.e);
+            mapped[at * 2U + 1U] = static_cast<double>(map.b) * px + static_cast<double>(map.d) * py +
+                                   static_cast<double>(map.f);
+        }
+        used += taken;
+        if (verb == stxlib::path_data::Verb::move) {
+            x = mapped[0];
+            y = mapped[1];
+            start_x = x;
+            start_y = y;
+            continue;
+        }
+        const bool curve = verb == stxlib::path_data::Verb::quadratic || verb == stxlib::path_data::Verb::cubic;
+        const int steps = curve ? 16 : 1;
+        for (int step = 1; step <= steps; ++step) {
+            const double t = static_cast<double>(step) / static_cast<double>(steps);
+            const double u = 1.0 - t;
+            double next_x = start_x;
+            double next_y = start_y;
+            if (verb == stxlib::path_data::Verb::line) {
+                next_x = mapped[0];
+                next_y = mapped[1];
+            } else if (verb == stxlib::path_data::Verb::quadratic) {
+                next_x = u * u * x + 2.0 * u * t * mapped[0] + t * t * mapped[2];
+                next_y = u * u * y + 2.0 * u * t * mapped[1] + t * t * mapped[3];
+            } else if (verb == stxlib::path_data::Verb::cubic) {
+                next_x = u * u * u * x + 3.0 * u * u * t * mapped[0] + 3.0 * u * t * t * mapped[2] +
+                         t * t * t * mapped[4];
+                next_y = u * u * u * y + 3.0 * u * u * t * mapped[1] + 3.0 * u * t * t * mapped[3] +
+                         t * t * t * mapped[5];
+            }
+            const double dx = next_x - x;
+            const double dy = next_y - y;
+            const double chord = std::sqrt(dx * dx + dy * dy);
+            if (!found && chord > 0.0 && distance >= length && distance <= length + chord) {
+                const double share = (distance - length) / chord;
+                point = Point{static_cast<float>(x + dx * share), static_cast<float>(y + dy * share)};
+                tangent = Point{static_cast<float>(dx / chord), static_cast<float>(dy / chord)};
+                found = true;
+            }
+            length += chord;
+            x = next_x;
+            y = next_y;
+        }
+    }
+    return found;
+}
+
+// An SVG font run (SVG 1.1 20): each glyph's advance along the line
+// (horiz-adv-x, or vert-adv-y in vertical text or for a glyph turned
+// across a horizontal line) in user units, kerning, letter- and
+// word-spacing, the positions of its first character and the glyph scale;
+// right to left, the glyphs from the right edge (`total`). With `frame`,
+// each glyph is drawn under `map`: at its origin (upright, or by its
+// vertical origin in vertical text), or turned about its em box's centre
+// (glyph orientations), or on a textPath at its distance along the path,
+// facing the path's direction.
+bool Walker::svg_font_run(const std::string_view value, const TextStyle& text, TextOutline& outline,
+                          const WalkFrame* const frame, const Map& map, const float total) noexcept {
+    const SvgFont& font = tables_.fonts[run_font_];
+    const float em = text.size / font.units;
+    if (!std::isfinite(em) || !(em > 0.0F)) return false;
+    const bool curved = !text.path.empty();
+    const float stretch = text.vertical ? 1.0F : text.scale;
+    const float shift = -text.baseline_shift;
+    double path_start = 0.0;
+    if (curved && frame != nullptr) {
+        Point unused_point{};
+        Point unused_tangent{};
+        double path_length = 0.0;
+        static_cast<void>(path_point(text, -1.0, unused_point, unused_tangent, path_length));
+        path_start = static_cast<double>(text.start_offset) * (text.offset_fraction ? path_length : 1.0) +
+                     static_cast<double>(text.path_advance);
+    }
+    float advance = 0.0F;
+    float across = 0.0F;
+    float rotation = 0.0F;
+    std::uint32_t previous = no_index;
+    std::uint32_t character = 0U;
+    std::size_t at = 0U;
+    while (at < value.size()) {
+        std::size_t used = 0U;
+        const std::uint32_t glyph = svg_glyph(font, value, at, text, used);
+        if (character < text.positions.size()) {
+            const TextPosition& moved = text.positions[character];
+            advance += text.vertical ? moved.y : moved.x;
+            across += text.vertical ? moved.x : moved.y;
+            if (moved.rotated) rotation = moved.rotation;
+        }
+        if (text.kerning) advance -= svg_kerning(font, previous, glyph, text.vertical) * em * stretch;
+        float width = 0.0F;
+        if (glyph != no_index) {
+            const SvgGlyph& entry = tables_.glyphs[glyph];
+            std::size_t scalar_bytes = 0U;
+            const int turn = glyph_turn(text, first_scalar(value.substr(at), scalar_bytes));
+            const bool sideways = turn == 90 || turn == 270;
+            width = ((text.vertical != sideways) ? entry.vertical_advance : entry.horizontal_advance) * em * stretch;
+            if (frame != nullptr) {
+                GlyphPlace place{};
+                place.along = em * stretch;
+                place.em = em;
+                const float along = text.rtl ? total - advance - width : advance;
+                double angle = static_cast<double>(rotation);
+                bool shown = true;
+                if (!curved && turn == 0) {
+                    place.x = text.vertical ? across + text.baseline_shift : along;
+                    place.y = text.vertical ? along : across + shift;
+                    place.origin_x = text.vertical ? entry.vertical_origin_x : 0.0F;
+                    place.origin_y = text.vertical ? entry.vertical_origin_y : 0.0F;
+                } else {
+                    // About the em box's centre.
+                    place.origin_x = entry.horizontal_advance * 0.5F;
+                    place.origin_y = (font.ascent - font.descent) * 0.5F;
+                    const float lift = place.origin_y * em;
+                    angle += static_cast<double>(turn);
+                    if (curved) {
+                        Point on{};
+                        Point tangent{};
+                        double length = 0.0;
+                        shown = path_point(text, path_start + static_cast<double>(along + width * 0.5F), on, tangent,
+                                           length);
+                        const float offset = text.vertical ? across + text.baseline_shift : across + shift - lift;
+                        const float normal_x = text.vertical ? tangent.y : -tangent.y;
+                        const float normal_y = text.vertical ? -tangent.x : tangent.x;
+                        place.x = on.x + normal_x * offset;
+                        place.y = on.y + normal_y * offset;
+                        const double heading = std::atan2(static_cast<double>(tangent.y), static_cast<double>(tangent.x)) *
+                                               180.0 / 3.14159265358979323846;
+                        angle += heading - (text.vertical ? 90.0 : 0.0);
+                    } else if (text.vertical) {
+                        place.x = across + text.baseline_shift;
+                        place.y = along + width * 0.5F;
+                    } else {
+                        place.x = along + width * 0.5F;
+                        place.y = across + shift - lift;
+                    }
+                }
+                const double radians = angle * 3.14159265358979323846 / 180.0;
+                place.cosine = static_cast<float>(std::cos(radians));
+                place.sine = static_cast<float>(std::sin(radians));
+                if (shown) draw_svg_glyph(*frame, entry, place, map);
+            }
+        }
+        advance += width + text.spacing;
+        if (value[at] == ' ') advance += text.word_spacing;
+        previous = glyph;
+        // The glyph's characters, each counted for the positions.
+        const std::size_t next = at + used;
+        while (at < next) {
+            at = next_character(value, at);
+            ++character;
+        }
+    }
+    outline = TextOutline{};
+    outline.advance = advance;
+    outline.rise = across;
+    outline.ascent = font.ascent * em;
+    outline.descent = font.descent * em;
+    std::size_t lines = 0U;
+    const std::array<std::uint8_t, 3> bits{text_underline, text_overline, text_line_through};
+    const std::array<float, 3> heights{font.underline_position, font.overline_position, font.strike_position};
+    const std::array<float, 3> thicknesses{font.underline_thickness, font.overline_thickness, font.strike_thickness};
+    for (std::size_t index = 0U; index < bits.size(); ++index) {
+        if ((text.decoration & bits[index]) == 0U || text.vertical || curved) continue;
+        const float middle = shift - heights[index] * em;
+        const float half = thicknesses[index] * em * 0.5F;
+        font_lines_[lines] = Box{0.0F, middle - half, advance, middle + half};
+        ++lines;
+    }
+    outline.lines = std::span<const Box>(font_lines_.data(), lines);
+    return std::isfinite(advance) && std::isfinite(across);
+}
+
+// One SVG font glyph as a path: its d in font units (y up) about its
+// origin, placed by `place`.
+void Walker::draw_svg_glyph(const WalkFrame& frame, const SvgGlyph& glyph, const GlyphPlace& place,
+                            const Map& map) noexcept {
+    const std::string_view data = nodes_.attribute(glyph.node, "d");
+    if (data.empty() || !frame.selected || !frame.style.in.visible) return;
+    const stxlib::MutableView<stxlib::path_data::Verb> verbs(tables_.scratch_verbs.data(), tables_.scratch_verbs.size());
+    const stxlib::MutableView<stxlib::path_data::Point> points(tables_.scratch_points.data(),
+                                                             tables_.scratch_points.size());
+    const stxlib::path_data::Result read =
+        stxlib::path_data::read(stxlib::View<char>(data.data(), data.size()), verbs, points);
+    if (read.problem == stxlib::path_data::Problem::storage_exceeded) {
+        fail(ReadError::internal);
+        return;
+    }
+    if (!read.succeeded()) skip(Skipped::invalid_path);
+    if (read.verb_count < 2U) return;
+    const std::uint32_t verb_count = static_cast<std::uint32_t>(read.verb_count);
+    const std::uint32_t point_count = static_cast<std::uint32_t>(read.point_count);
+    const std::uint32_t first = reserve(Table::verbs, verb_count);
+    const std::uint32_t start = reserve(Table::points, point_count);
+    if (error_ != ReadError::none) return;
+    Box box{};
+    for (std::uint32_t index = 0U; index < point_count; ++index) {
+        const stxlib::path_data::Point& source = tables_.scratch_points[index];
+        const float u = (static_cast<float>(source.x) - place.origin_x) * place.along;
+        const float v = (place.origin_y - static_cast<float>(source.y)) * place.em;
+        const Point point{place.x + place.cosine * u - place.sine * v, place.y + place.sine * u + place.cosine * v};
+        box = union_box(box, Box{point.x, point.y, point.x, point.y});
+        if (!counting_) *record_at<Point>(Table::points, start + index) = point;
+    }
+    if (!counting_) {
+        for (std::uint32_t index = 0U; index < verb_count; ++index) {
+            *record_at<Verb>(Table::verbs, first + index) = static_cast<Verb>(tables_.scratch_verbs[index]);
+        }
+    }
     PathEntry path{};
-    finish_path(path, first, verbs, start, points, box_of(outline.points));
+    finish_path(path, first, verb_count, start, point_count, box);
+    const Style run = text_paint(frame);
+    have_last_map_ = false;
+    draw_shape(frame.node, Tag::text, run, map, &path);
+    have_last_map_ = false;
+}
+
+// A text run's paint: the element's inherited style (the enclosing
+// container has applied opacity, clip and mask).
+Style Walker::text_paint(const WalkFrame& frame) const noexcept {
+    Style run = inherit_from(frame.style);
+    run.own.non_scaling = frame.style.own.non_scaling;
+    return run;
+}
+
+// A textArea's run, cut into its segments: each space alone, and the
+// text between up to each line-break opportunity (stxlib::textlayout,
+// UAX #14). A run's last word may continue into the next run.
+void Walker::area_run(const std::string_view value, const WalkFrame& frame) noexcept {
+    if (value.size() > tables_.breaks.size()) {
+        fail(ReadError::internal);
+        return;
+    }
+    const stxlib::OperationResult<stxlib::TextView> validated = stxlib::validate_utf8(value.data(), value.size());
+    const stxlib::TextView* const view = validated.value();
+    if (view == nullptr) {
+        skip(Skipped::invalid_value);
+        skip(Skipped::text);
+        return;
+    }
+    const stxlib::MutableView<stxlib::textlayout::LineBreak> breaks(tables_.breaks.data(), value.size());
+    if (stxlib::textlayout::find_line_breaks(breaks, *view).failed()) {
+        skip(Skipped::text);
+        return;
+    }
+    std::size_t start = 0U;
+    while (start < value.size() && error_ == ReadError::none) {
+        const bool space = value[start] == ' ';
+        std::size_t end = start + 1U;
+        bool opportunity = space;
+        if (!space) {
+            while (end < value.size() && value[end] != ' ' &&
+                   breaks[end - 1U] != stxlib::textlayout::LineBreak::allowed &&
+                   breaks[end - 1U] != stxlib::textlayout::LineBreak::mandatory) {
+                ++end;
+            }
+            opportunity = end < value.size() && value[end] != ' ';
+        }
+        std::uint8_t flags = space ? segment_space : static_cast<std::uint8_t>(0U);
+        if (opportunity) flags = static_cast<std::uint8_t>(flags | segment_break);
+        area_segment(value.substr(start, end - start), frame, flags);
+        start = end;
+    }
+}
+
+// One segment: measured in the widths walk, outlined at its place after;
+// its pieces of one bidi level each at its visual place on the line.
+void Walker::area_segment(const std::string_view piece_text, const WalkFrame& frame,
+                          const std::uint8_t flags) noexcept {
+    if (segments_ >= tables_.segments.size()) {
+        fail(ReadError::draws_exceeded);
+        return;
+    }
+    Segment& segment = tables_.segments[segments_];
+    ++segments_;
+    const std::uint32_t part = parts_ < tables_.parts.size() ? static_cast<std::uint32_t>(parts_) : no_index;
+    ++parts_;
+    if (pass_ == Pass::levels) {
+        collect_part(part, piece_text, character_count(piece_text));
+        return;
+    }
+    if (pass_ == Pass::lengths) return;
+    set_join(piece_text, part);
+    TextStyle base = run_style(frame);
+    base.vertical = text_vertical_;
+    const bool ordered = part != no_index && tables_.parts[part].pieces != 0U;
+    if (pass_ == Pass::widths) {
+        segment = Segment{};
+        segment.flags = flags;
+        segment.part = ordered ? part : no_index;
+    }
+    if (!(base.size > 0.0F)) return;
+    if (pass_ != Pass::widths && (segment.flags & segment_shown) == 0U) return;
+    const std::uint32_t count = ordered ? tables_.parts[part].pieces : 1U;
+    for (std::uint32_t index = 0U; index < count && error_ == ReadError::none; ++index) {
+        TextStyle text = base;
+        std::string_view value = piece_text;
+        Piece* piece = nullptr;
+        if (ordered) {
+            piece = &tables_.pieces[tables_.parts[part].first_piece + index];
+            value = piece_text.substr((*piece).byte, (*piece).bytes);
+            join_offset_ = (*piece).byte;
+            text.rtl = ((*piece).level & 1U) != 0U;
+            text.ordered = true;
+        }
+        TextOutline outline{};
+        if (!shape_run(value, text, outline)) {
+            skip(Skipped::text);
+            return;
+        }
+        if (pass_ == Pass::widths) {
+            if (piece != nullptr) (*piece).width = outline.advance;
+            segment.width += outline.advance;
+            if (std::isfinite(outline.ascent)) segment.ascent = std::max(segment.ascent, outline.ascent);
+            if (std::isfinite(outline.descent)) segment.descent = std::max(segment.descent, outline.descent);
+            continue;
+        }
+        if (!frame.selected || !frame.style.in.visible) continue;
+        const bool along_y = piece != nullptr && text_vertical_;
+        const float x = piece != nullptr && !along_y ? (*piece).offset : segment.x;
+        const float y = along_y ? (*piece).offset : segment.y;
+        draw_run(frame, outline, multiply(frame.map, translation(x, y)), value, text);
+    }
+}
+
+// A tbreak: a forced line end, with the line height of its parent's font.
+void Walker::area_break(const WalkFrame& parent) noexcept {
+    if (segments_ >= tables_.segments.size()) {
+        fail(ReadError::draws_exceeded);
+        return;
+    }
+    Segment& segment = tables_.segments[segments_];
+    ++segments_;
+    if (pass_ != Pass::widths) return;
+    segment = Segment{};
+    segment.flags = segment_forced;
+    TextStyle text = run_style(parent);
+    text.vertical = text_vertical_;
+    TextOutline outline{};
+    if (text.size > 0.0F && (*options_.text).outline(std::string_view(), text, outline) &&
+        std::isfinite(outline.ascent) && std::isfinite(outline.descent)) {
+        segment.ascent = outline.ascent;
+        segment.descent = outline.descent;
+    }
+}
+
+// A textArea closes (widths walk): its segments go on lines greedily, a
+// word group (segments with no break opportunity between) on the current
+// line while it fits the width, the spaces before it only when it does;
+// then each line's baseline follows from its ascent and the line
+// increment, lines past the height are not shown, and text-align and
+// display-align place the lines in the box.
+void Walker::finish_area(const WalkFrame& area) noexcept {
+    if (pass_ != Pass::widths || error_ != ReadError::none) return;
+    const std::uint32_t first = area.first_segment;
+    const std::uint32_t end = static_cast<std::uint32_t>(segments_);
+    const bool vertical = area.style.in.text.vertical;
+    // The room along a line.
+    const float width = vertical ? area.area_height : area.area_width;
+    std::uint32_t line = 0U;
+    float x = 0.0F;
+    bool any = false;
+    std::uint32_t spaces = first;
+    std::uint32_t at = first;
+    while (at < end) {
+        Segment& segment = tables_.segments[at];
+        segment.line = line;
+        if ((segment.flags & segment_forced) != 0U) {
+            ++line;
+            x = 0.0F;
+            any = false;
+            ++at;
+            spaces = at;
+            continue;
+        }
+        if ((segment.flags & segment_space) != 0U) {
+            ++at;
+            if (!any) spaces = at;
+            continue;
+        }
+        std::uint32_t after = at;
+        float word = 0.0F;
+        while (after < end && (tables_.segments[after].flags & (segment_space | segment_forced)) == 0U) {
+            word += tables_.segments[after].width;
+            const bool opportunity = (tables_.segments[after].flags & segment_break) != 0U;
+            ++after;
+            if (opportunity) break;
+        }
+        float gap = 0.0F;
+        for (std::uint32_t index = spaces; index < at; ++index) gap += tables_.segments[index].width;
+        if (any && width > 0.0F && x + gap + word > width) {
+            ++line;
+            x = 0.0F;
+            spaces = at;
+        }
+        for (std::uint32_t index = spaces; index < after; ++index) {
+            Segment& placed = tables_.segments[index];
+            placed.line = line;
+            placed.x = x;
+            placed.flags = static_cast<std::uint8_t>(placed.flags | segment_shown);
+            x += placed.width;
+        }
+        any = true;
+        at = after;
+        spaces = after;
+    }
+    // Lines go down a horizontal textArea; in a vertical one (writing-mode
+    // tb) they are columns from its right edge, the em centred on each.
+    float baseline = 0.0F;
+    float bottom = 0.0F;
+    float previous_descent = 0.0F;
+    bool first_line = true;
+    bool fits = true;
+    const float block_room = vertical ? area.area_width : area.area_height;
+    const float block_edge = area.area_x + area.area_width;
+    at = first;
+    while (at < end) {
+        const std::uint32_t current = tables_.segments[at].line;
+        std::uint32_t stop = at;
+        float ascent = 0.0F;
+        float descent = 0.0F;
+        float right = 0.0F;
+        while (stop < end && tables_.segments[stop].line == current) {
+            const Segment& segment = tables_.segments[stop];
+            if ((segment.flags & (segment_shown | segment_forced)) != 0U) {
+                ascent = std::max(ascent, segment.ascent);
+                descent = std::max(descent, segment.descent);
+            }
+            if ((segment.flags & segment_shown) != 0U) right = std::max(right, segment.x + segment.width);
+            ++stop;
+        }
+        if (vertical) {
+            const float half = (ascent + descent) * 0.5F;
+            ascent = half;
+            descent = half;
+        }
+        const float increment = area.style.in.line_increment;
+        baseline = first_line ? ascent : baseline + (increment > 0.0F ? increment : previous_descent + ascent);
+        first_line = false;
+        previous_descent = descent;
+        fits = fits && (!(block_room > 0.0F) || baseline + descent <= block_room + 0.001F);
+        const float free = width > 0.0F ? width - right : -right;
+        // Right to left, start is the right edge.
+        const float align = area.style.in.text.rtl ? 1.0F - area.style.in.text_align : area.style.in.text_align;
+        const float start = (vertical ? area.area_y : area.area_x) + align * free;
+        std::size_t ordered = 0U;
+        for (std::uint32_t index = at; index < stop; ++index) {
+            Segment& segment = tables_.segments[index];
+            if (!fits) segment.flags = static_cast<std::uint8_t>(segment.flags & ~segment_shown);
+            const float along = segment.x + start;
+            segment.x = vertical ? block_edge - baseline : along;
+            segment.y = vertical ? along : area.area_y + baseline;
+            if ((segment.flags & segment_shown) == 0U || segment.part == no_index) continue;
+            const Part& part = tables_.parts[segment.part];
+            for (std::uint32_t piece = 0U; piece < part.pieces && ordered < tables_.order.size(); ++piece) {
+                tables_.order[ordered] = part.first_piece + piece;
+                ++ordered;
+            }
+        }
+        // The line's pieces in visual order (UAX #9 L2), from its start.
+        visual_order(ordered, start);
+        if (fits) bottom = baseline + descent;
+        at = stop;
+    }
+    if (block_room > 0.0F && area.style.in.display_align > 0.0F) {
+        const float shift = (block_room - bottom) * area.style.in.display_align;
+        for (std::uint32_t index = first; index < end; ++index) {
+            Segment& segment = tables_.segments[index];
+            if (vertical) {
+                segment.x -= shift;
+            } else {
+                segment.y += shift;
+            }
+        }
+    }
+}
+
+// A run's outline and its decoration lines, drawn with its style.
+void Walker::draw_outline(const WalkFrame& frame, const TextOutline& outline, const Map& map) noexcept {
     // The enclosing container has already applied opacity, clip and mask.
     Style run = inherit_from(frame.style);
     run.own.non_scaling = frame.style.own.non_scaling;
-    const Map placed = text.baseline.empty() ? multiply(frame.map, translation(x, pen_.y)) : frame.map;
-    // The writing walk can translate a run onto an adjacent run's map.
-    // Keep the count deterministic even when their maps become identical.
+    if (!outline.verbs.empty()) {
+        if (outline.verbs.size() > limits_.verbs || outline.points.size() > limits_.points) {
+            fail(outline.verbs.size() > limits_.verbs ? ReadError::verbs_exceeded : ReadError::points_exceeded);
+            return;
+        }
+        const std::uint32_t verbs = static_cast<std::uint32_t>(outline.verbs.size());
+        const std::uint32_t points = static_cast<std::uint32_t>(outline.points.size());
+        const std::uint32_t first = reserve(Table::verbs, verbs);
+        const std::uint32_t start = reserve(Table::points, points);
+        if (error_ != ReadError::none) return;
+        put_verbs(first, outline.verbs);
+        put_points(start, outline.points);
+        PathEntry path{};
+        finish_path(path, first, verbs, start, points, box_of(outline.points));
+        // The writing walk can translate a run onto an adjacent run's map.
+        // Keep the count deterministic even when their maps become identical.
+        have_last_map_ = false;
+        draw_shape(frame.node, Tag::text, run, map, &path);
+        have_last_map_ = false;
+    }
+    if (outline.lines.empty() || error_ != ReadError::none) return;
+    constexpr std::size_t line_limit = 4096U;
+    if (outline.lines.size() > line_limit) {
+        skip(Skipped::text);
+        return;
+    }
+    const std::uint32_t lines = static_cast<std::uint32_t>(outline.lines.size());
+    const std::uint32_t first = reserve(Table::verbs, lines * 5U);
+    const std::uint32_t start = reserve(Table::points, lines * 4U);
+    if (error_ != ReadError::none) return;
+    Box box{};
+    for (std::uint32_t index = 0U; index < lines; ++index) {
+        const Box& line = outline.lines[index];
+        const std::array<Verb, 5> verbs{Verb::move, Verb::line, Verb::line, Verb::line, Verb::close};
+        const std::array<Point, 4> points{Point{line.left, line.top}, Point{line.right, line.top},
+                                          Point{line.right, line.bottom}, Point{line.left, line.bottom}};
+        put_verbs(first + index * 5U, verbs);
+        put_points(start + index * 4U, points);
+        box = union_box(box, box_of(points));
+    }
+    PathEntry path{};
+    finish_path(path, first, lines * 5U, start, lines * 4U, box);
     have_last_map_ = false;
-    draw_shape(frame.node, Tag::text, run, placed, &path);
+    draw_shape(frame.node, Tag::text, run, map, &path);
     have_last_map_ = false;
 }
 
@@ -1998,14 +3801,26 @@ void Walker::visit(const std::uint32_t node) noexcept {
     case Tag::symbol:
         if (parent.kind != FrameKind::use) return;
         break;
-    case Tag::text:
-        if (!options_.text || (nodes_.name(node) != "text" && nodes_.name(node) != "svg:text" &&
-            !(parent.text_content && (nodes_.name(node) == "tspan" || nodes_.name(node) == "svg:tspan" ||
-                                      nodes_.name(node) == "textPath" || nodes_.name(node) == "svg:textPath")))) {
+    case Tag::text: {
+        // text and textArea begin text content; tspan continues it, as
+        // textPath does outside a textArea and tbreak inside one.
+        const TextKind kind = text_kind(nodes_.name(node));
+        const WalkFrame* const area = parent.text_content ? text_holder(true) : nullptr;
+        const bool begins = !parent.text_content && (kind == TextKind::text || kind == TextKind::text_area);
+        const bool continues = parent.text_content &&
+                               (kind == TextKind::tspan || (kind == TextKind::text_path && area == nullptr &&
+                                                            parent.text_path == no_index) ||
+                                (kind == TextKind::tbreak && area != nullptr));
+        if (options_.text == nullptr || (!begins && !continues)) {
             skip(Skipped::text);
             return;
         }
+        if (kind == TextKind::tbreak) {
+            area_break(parent);
+            return;
+        }
         break;
+    }
     case Tag::image: skip(Skipped::image); return;
     case Tag::pattern:
     case Tag::marker:
@@ -2045,7 +3860,9 @@ void Walker::visit(const std::uint32_t node) noexcept {
             return;
         }
         (*frame).text_content = tag == Tag::text || (tag == Tag::anchor && parent.text_content);
-        if (tag == Tag::text) { position_text(node, *frame); }
+        if ((*frame).text_content) {
+            open_text(node, tag == Tag::text ? text_kind(nodes_.name(node)) : TextKind::none, parent, *frame);
+        }
         (*frame).switch_group = tag == Tag::switch_group;
         (*frame).use_depth = use_depth;
         return;
@@ -2110,6 +3927,140 @@ bool Walker::read_root() noexcept {
     return true;
 }
 
+// Whether CSS text or an attribute name sets a property bidi needs.
+bool mentions_bidi(const std::string_view text) noexcept {
+    const bool mentioned = text.find("direction") != std::string_view::npos ||
+                           text.find("unicode-bidi") != std::string_view::npos ||
+                           text.find("writing-mode") != std::string_view::npos;
+    return mentioned;
+}
+
+FontPart font_part(std::string_view name) noexcept {
+    if (name.substr(0U, 4U) == "svg:") name = name.substr(4U);
+    FontPart part = FontPart::none;
+    if (name == "font") {
+        part = FontPart::font;
+    } else if (name == "glyph" || name == "missing-glyph") {
+        part = FontPart::glyph;
+    } else if (name == "hkern" || name == "vkern") {
+        part = FontPart::kern;
+    }
+    return part;
+}
+
+namespace {
+
+float font_number(const Nodes& nodes, const std::uint32_t node, const std::string_view name,
+                  const float fallback) noexcept {
+    bool found = false;
+    const std::string_view text = trimmed(nodes.attribute(node, name, found));
+    double value = 0.0;
+    if (!found || !parse_number(text, value) || !std::isfinite(value) || std::abs(value) > 1.0e7) return fallback;
+    return static_cast<float>(value);
+}
+
+std::uint8_t arabic_form(const std::string_view value) noexcept {
+    const std::string_view form = trimmed(value);
+    const unsigned int code = form == "isolated" ? 1U : form == "initial" ? 2U : form == "medial" ? 3U :
+                              form == "terminal" ? 4U : 0U;
+    return static_cast<std::uint8_t>(code);
+}
+
+SvgGlyph glyph_of(const Nodes& nodes, const std::uint32_t node, const SvgFont& font) noexcept {
+    SvgGlyph glyph{};
+    glyph.node = node;
+    glyph.unicode = nodes.attribute(node, "unicode");
+    glyph.name = trimmed(nodes.attribute(node, "glyph-name"));
+    glyph.language = trimmed(nodes.attribute(node, "lang"));
+    glyph.horizontal_advance = font_number(nodes, node, "horiz-adv-x", font.horizontal_advance);
+    glyph.vertical_advance = font_number(nodes, node, "vert-adv-y", font.vertical_advance);
+    glyph.vertical_origin_x = font_number(nodes, node, "vert-origin-x", glyph.horizontal_advance * 0.5F);
+    glyph.vertical_origin_y = font_number(nodes, node, "vert-origin-y", font.vertical_origin_y);
+    glyph.form = arabic_form(nodes.attribute(node, "arabic-form"));
+    const std::string_view orientation = trimmed(nodes.attribute(node, "orientation"));
+    glyph.orientation = static_cast<std::uint8_t>(orientation == "h" ? 1U : orientation == "v" ? 2U : 0U);
+    return glyph;
+}
+
+} // namespace
+
+// The SVG fonts (SVG 1.1 20) into the font tables: each font with its
+// font-face (family and metrics), its missing-glyph, its glyphs in
+// document order and its hkern and vkern pairs.
+void read_fonts(const Nodes& nodes, ReaderTables& tables) noexcept {
+    std::size_t fonts = 0U;
+    std::size_t glyphs = 0U;
+    std::size_t kerns = 0U;
+    for (std::uint32_t node = 0U; node < nodes.node_count() && fonts < tables.fonts.size(); ++node) {
+        if (!nodes.element(node) || font_part(nodes.name(node)) != FontPart::font) continue;
+        SvgFont font{};
+        font.node = node;
+        for (std::uint32_t child = nodes.first_child(node); child != 0U; child = nodes.next_sibling(child)) {
+            if (!nodes.element(child)) continue;
+            std::string_view name = nodes.name(child);
+            if (name.substr(0U, 4U) == "svg:") name = name.substr(4U);
+            if (name != "font-face") continue;
+            font.family = trimmed(nodes.attribute(child, "font-family"));
+            if (font.family.size() >= 2U && (font.family.front() == '\'' || font.family.front() == '"') &&
+                font.family.back() == font.family.front()) {
+                font.family = font.family.substr(1U, font.family.size() - 2U);
+            }
+            const float units = font_number(nodes, child, "units-per-em", 1000.0F);
+            font.units = units > 0.0F ? units : 1000.0F;
+            font.ascent = font_number(nodes, child, "ascent", font.units * 0.8F);
+            font.descent = std::abs(font_number(nodes, child, "descent", font.units * 0.2F));
+            font.underline_position = font_number(nodes, child, "underline-position", -font.units * 0.1F);
+            font.underline_thickness = font_number(nodes, child, "underline-thickness", font.units * 0.05F);
+            font.strike_position = font_number(nodes, child, "strikethrough-position", font.units * 0.3F);
+            font.strike_thickness = font_number(nodes, child, "strikethrough-thickness", font.units * 0.05F);
+            font.overline_position = font_number(nodes, child, "overline-position", font.ascent);
+            font.overline_thickness = font_number(nodes, child, "overline-thickness", font.units * 0.05F);
+            break;
+        }
+        font.horizontal_advance = font_number(nodes, node, "horiz-adv-x", 0.0F);
+        font.vertical_advance = font_number(nodes, node, "vert-adv-y", font.units);
+        font.vertical_origin_x = font_number(nodes, node, "vert-origin-x", font.horizontal_advance * 0.5F);
+        font.vertical_origin_y = font_number(nodes, node, "vert-origin-y", font.ascent);
+        // The missing-glyph first, then the glyphs as one range.
+        for (std::uint32_t child = nodes.first_child(node); child != 0U; child = nodes.next_sibling(child)) {
+            if (!nodes.element(child) || glyphs >= tables.glyphs.size()) continue;
+            std::string_view name = nodes.name(child);
+            if (name.substr(0U, 4U) == "svg:") name = name.substr(4U);
+            if (name != "missing-glyph" || font.missing != no_index) continue;
+            tables.glyphs[glyphs] = glyph_of(nodes, child, font);
+            font.missing = static_cast<std::uint32_t>(glyphs);
+            ++glyphs;
+        }
+        font.first_glyph = static_cast<std::uint32_t>(glyphs);
+        font.first_kern = static_cast<std::uint32_t>(kerns);
+        for (std::uint32_t child = nodes.first_child(node); child != 0U; child = nodes.next_sibling(child)) {
+            if (!nodes.element(child)) continue;
+            std::string_view name = nodes.name(child);
+            if (name.substr(0U, 4U) == "svg:") name = name.substr(4U);
+            if (name == "glyph" && glyphs < tables.glyphs.size()) {
+                tables.glyphs[glyphs] = glyph_of(nodes, child, font);
+                ++glyphs;
+            } else if ((name == "hkern" || name == "vkern") && kerns < tables.kerns.size()) {
+                SvgKern& kern = tables.kerns[kerns];
+                kern.u1 = nodes.attribute(child, "u1");
+                kern.u2 = nodes.attribute(child, "u2");
+                kern.g1 = nodes.attribute(child, "g1");
+                kern.g2 = nodes.attribute(child, "g2");
+                kern.k = font_number(nodes, child, "k", 0.0F);
+                kern.vertical = name == "vkern";
+                ++kerns;
+            }
+        }
+        font.glyph_count = static_cast<std::uint32_t>(glyphs) - font.first_glyph;
+        font.kern_count = static_cast<std::uint32_t>(kerns) - font.first_kern;
+        if (!font.family.empty()) {
+            tables.fonts[fonts] = font;
+            ++fonts;
+        }
+    }
+    tables.fonts = tables.fonts.first(fonts);
+}
+
 ReadError Walker::run() noexcept {
     if (!options_.element.empty()) {
         selected_ = options_.element.front() == '/' ? find_path(options_.element) : find_id(options_.element);
@@ -2129,6 +4080,7 @@ ReadError Walker::run() noexcept {
     while (top_ > 0U && error_ == ReadError::none) {
         WalkFrame& frame = tables_.frames[top_ - 1U];
         if (frame.next == 0U || (frame.switch_group && frame.switch_taken)) {
+            if (frame.text_content) close_text(frame);
             if (frame.group_open) close_group();
             if (frame.kind == FrameKind::mask_content) end_mask_content(frame);
             // A container's mask: its content after the container closes,
@@ -2175,23 +4127,103 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, Di
     Census census{};
     census.nodes = nodes.node_count();
     bool expands = false;
+    bool rotates = false;
+    std::size_t list_bound = 0U;
+    std::size_t longest = 0U;
+    std::size_t text_total = 0U;
+    std::size_t text_nodes = 0U;
+    std::size_t text_elements = 0U;
     for (std::uint32_t node = 0U; node < census.nodes; ++node) {
-        if (!nodes.element(node)) continue;
+        if (!nodes.element(node)) {
+            // A <style> sheet that sets a bidi property.
+            const std::uint32_t sheet = nodes.parent(node);
+            if (sheet != no_index && detail::classify(nodes.name(sheet)) == Tag::style &&
+                detail::mentions_bidi(nodes.text(node))) {
+                census.bidi = true;
+            }
+            // A run's text: the longest sizes the scratch; a textArea's
+            // runs bound its segments (one a byte at most, and a carried
+            // space).
+            const std::uint32_t holder = nodes.parent(node);
+            if (holder == no_index || detail::classify(nodes.name(holder)) != Tag::text) continue;
+            const std::string_view run = nodes.text(node);
+            const std::size_t bytes = run.size();
+            longest = std::max(longest, bytes);
+            text_total += bytes;
+            ++text_nodes;
+            for (const char byte : run) {
+                if (static_cast<unsigned char>(byte) >= 0x80U) {
+                    census.bidi = true;
+                    break;
+                }
+            }
+            std::uint32_t up = holder;
+            std::uint32_t steps = 0U;
+            while (up != no_index && steps <= limits.depth && detail::classify(nodes.name(up)) == Tag::text) {
+                if (detail::text_kind(nodes.name(up)) == detail::TextKind::text_area) {
+                    census.segments += bytes + 1U;
+                    break;
+                }
+                up = nodes.parent(up);
+                ++steps;
+            }
+            continue;
+        }
         bool has_id = false;
         (void)nodes.attribute(node, "id", has_id);
         if (has_id) ++census.ids;
         const Tag tag = detail::classify(nodes.name(node));
+        for (std::size_t index = 0U; index < nodes.attribute_count(node) && !census.bidi; ++index) {
+            const std::string_view name = nodes.attribute_name(node, index);
+            if (detail::mentions_bidi(name) || (name == "style" && detail::mentions_bidi(nodes.attribute_value(node, index)))) {
+                census.bidi = true;
+            }
+        }
+        // SVG fonts: their glyphs' paths are read into the path scratch.
+        const detail::FontPart font_part = detail::font_part(nodes.name(node));
+        if (font_part == detail::FontPart::font) {
+            ++census.fonts;
+            ++census.glyphs;
+        } else if (font_part == detail::FontPart::glyph) {
+            ++census.glyphs;
+            const std::string_view text = nodes.attribute(node, "d");
+            const stxlib::path_data::Result measured =
+                stxlib::path_data::measure(stxlib::View<char>(text.data(), text.size()));
+            if (measured.verb_count > census.path_verbs) census.path_verbs = measured.verb_count;
+            if (measured.point_count > census.path_points) census.path_points = measured.point_count;
+        } else if (font_part == detail::FontPart::kern) {
+            ++census.kerns;
+        }
         if (tag == Tag::use || tag == Tag::mask) { expands = true; }
         if (tag == Tag::text) {
+            // Each element may begin a chunk, and so may each value of its
+            // x and y lists (at least one byte a value and a separator
+            // between: no more than half the bytes and one).
             ++census.chunks;
+            ++text_elements;
+            const detail::TextKind kind = detail::text_kind(nodes.name(node));
+            if (kind == detail::TextKind::text_area) census.areas = true;
+            if (kind == detail::TextKind::text_path) {
+                // An SVG font run samples its path in the path scratch.
+                const std::string_view own = nodes.attribute(node, "path");
+                const stxlib::path_data::Result measured =
+                    stxlib::path_data::measure(stxlib::View<char>(own.data(), own.size()));
+                if (measured.verb_count > census.path_verbs) census.path_verbs = measured.verb_count;
+                if (measured.point_count > census.path_points) census.path_points = measured.point_count;
+            }
+            if (kind == detail::TextKind::tbreak) ++census.segments;
+            bool sized = false;
+            (void)nodes.attribute(node, "textLength", sized);
+            if (sized) ++census.lengths;
             constexpr std::array<std::string_view, 5> keys{"x", "y", "dx", "dy", "rotate"};
-            for (const std::string_view key : keys) {
-                const std::string_view list = detail::trimmed(nodes.attribute(node, key));
-                if (list.find_first_of(", \t\r\n") != std::string_view::npos) {
-                    // At least one byte per value, one separator between.
-                    const std::size_t bound = std::min<std::size_t>(65536, list.size() / 2 + 1);
-                    census.positions = std::max(census.positions, bound);
-                }
+            for (std::size_t key = 0U; key < keys.size(); ++key) {
+                const std::string_view list = detail::trimmed(nodes.attribute(node, keys[key]));
+                if (list.empty()) continue;
+                if (key == 4U) rotates = true;
+                // Its values, and one for a space carried before the element.
+                const std::size_t bound = std::min<std::size_t>(65536, list.size() / 2 + 2);
+                list_bound = std::max(list_bound, bound);
+                if (key < 2U) census.chunks += bound;
             }
         }
         if (detail::is_shape(tag)) { ++census.shapes; }
@@ -2213,10 +4245,35 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, Di
     const std::size_t frames = static_cast<std::size_t>(limits.depth) * (static_cast<std::size_t>(limits.use_depth) + 1U);
     // Twice the walk's own depth: room for masks' content frames.
     census.frames = (frames < 2048U ? frames * 2U : 4096U) + 2U;
+    // The scratch holds a run and a carried space; the places, what the
+    // longest list reaches, or every character of the longest run when a
+    // rotate list may reach it, up to 65,536.
+    if (census.chunks != 0U) census.text_bytes = longest + 1U;
+    census.positions = std::min<std::size_t>(65536, std::max(list_bound, rotates ? longest + 1U : 0U));
     // Without a use or mask the live frames are a single XML ancestor
     // chain. Even a tiny icon used to initialize thousands of frames.
+    // Through a use, an element's chunks, textLength records and segments
+    // recur for each instance.
     if (expands && census.chunks) {
-        census.chunks = std::min(limits.visits, limits.draws);
+        const std::size_t instances = std::min(limits.visits, limits.draws);
+        census.chunks = std::max<std::size_t>(census.chunks, instances);
+        if (census.lengths != 0U) census.lengths = std::max<std::size_t>(census.lengths, instances);
+        if (census.segments != 0U) census.segments += instances;
+    }
+    // Bidi: a run or segment a character at most (and one a text node);
+    // the paragraph, every run's text with each element's formatting
+    // characters. Past these through a use, a run is laid out whole.
+    if (census.bidi && census.chunks != 0U) {
+        census.pieces = text_total + text_nodes + 1U;
+        census.parts = census.pieces + census.segments;
+        census.bidi_bytes = text_total + text_nodes + 16U * text_elements + 64U;
+        if (expands) {
+            const std::size_t instances = std::min<std::size_t>(std::min(limits.visits, limits.draws), 65536U);
+            census.pieces += instances;
+            census.parts += instances;
+        }
+    } else {
+        census.bidi = false;
     }
     if (!expands) {
         census.frames = std::min(census.frames, std::min<std::size_t>(census.nodes, limits.depth) + 2U);
@@ -2229,6 +4286,19 @@ struct WorkLayout final {
     std::size_t tags{0U};
     std::size_t advances{};
     std::size_t positions{};
+    std::size_t places{};
+    std::size_t lengths{};
+    std::size_t segments{};
+    std::size_t scratch{};
+    std::size_t breaks{};
+    std::size_t parts{};
+    std::size_t pieces{};
+    std::size_t bidi_text{};
+    std::size_t bidi_levels{};
+    std::size_t order{};
+    std::size_t fonts{};
+    std::size_t glyphs{};
+    std::size_t kerns{};
     std::size_t ids{0U};
     std::size_t rules{0U};
     std::size_t paths{0U};
@@ -2246,8 +4316,34 @@ WorkLayout layout_of(const Census& census) noexcept {
     at += detail::rounded16(sizeof(ReaderTables));
     layout.positions = at;
     at += detail::rounded16(census.positions * sizeof(TextPosition));
+    layout.places = at;
+    at += detail::rounded16(census.positions * sizeof(detail::CharacterPlace));
     layout.advances = at;
     at += detail::rounded16(census.chunks * sizeof(float));
+    layout.lengths = at;
+    at += detail::rounded16(census.lengths * sizeof(detail::LengthEntry));
+    layout.segments = at;
+    at += detail::rounded16(census.segments * sizeof(detail::Segment));
+    layout.scratch = at;
+    at += detail::rounded16(census.text_bytes);
+    layout.breaks = at;
+    at += detail::rounded16(census.areas ? census.text_bytes * sizeof(stxlib::textlayout::LineBreak) : 0U);
+    layout.parts = at;
+    at += detail::rounded16(census.parts * sizeof(detail::Part));
+    layout.pieces = at;
+    at += detail::rounded16(census.pieces * sizeof(detail::Piece));
+    layout.bidi_text = at;
+    at += detail::rounded16(census.bidi_bytes);
+    layout.bidi_levels = at;
+    at += detail::rounded16(census.bidi_bytes);
+    layout.order = at;
+    at += detail::rounded16(census.pieces * sizeof(std::uint32_t));
+    layout.fonts = at;
+    at += detail::rounded16(census.fonts * sizeof(detail::SvgFont));
+    layout.glyphs = at;
+    at += detail::rounded16(census.glyphs * sizeof(detail::SvgGlyph));
+    layout.kerns = at;
+    at += detail::rounded16(census.kerns * sizeof(detail::SvgKern));
     layout.tags = at;
     at += detail::rounded16(census.nodes * sizeof(Tag));
     layout.ids = at;
@@ -2363,7 +4459,21 @@ ReadFailure Reader::inspect(const std::span<std::byte> work_block) noexcept {
     tables_ = new (work_block.data() + layout.tables) ReaderTables();
     ReaderTables& tables = *tables_;
     tables.positions = carve<TextPosition>(work_block, layout.positions, census.positions);
+    tables.places = carve<detail::CharacterPlace>(work_block, layout.places, census.positions);
     tables.advances = carve<float>(work_block, layout.advances, census.chunks);
+    tables.lengths = carve<detail::LengthEntry>(work_block, layout.lengths, census.lengths);
+    tables.segments = carve<detail::Segment>(work_block, layout.segments, census.segments);
+    tables.scratch = carve<char>(work_block, layout.scratch, census.text_bytes);
+    tables.breaks = carve<stxlib::textlayout::LineBreak>(work_block, layout.breaks,
+                                                         census.areas ? census.text_bytes : 0U);
+    tables.parts = carve<detail::Part>(work_block, layout.parts, census.parts);
+    tables.pieces = carve<detail::Piece>(work_block, layout.pieces, census.pieces);
+    tables.bidi_text = carve<char>(work_block, layout.bidi_text, census.bidi_bytes);
+    tables.bidi_levels = carve<std::uint8_t>(work_block, layout.bidi_levels, census.bidi_bytes);
+    tables.order = carve<std::uint32_t>(work_block, layout.order, census.pieces);
+    tables.fonts = carve<detail::SvgFont>(work_block, layout.fonts, census.fonts);
+    tables.glyphs = carve<detail::SvgGlyph>(work_block, layout.glyphs, census.glyphs);
+    tables.kerns = carve<detail::SvgKern>(work_block, layout.kerns, census.kerns);
     tables.tags = carve<Tag>(work_block, layout.tags, census.nodes);
     tables.ids = carve<IdEntry>(work_block, layout.ids, census.ids);
     tables.rules = carve<Rule>(work_block, layout.rules, census.rules);
@@ -2407,7 +4517,28 @@ ReadFailure Reader::inspect(const std::span<std::byte> work_block) noexcept {
     }
     std::sort(tables.ids.begin(), tables.ids.end(), detail::IdOrder{});
     detail::sort_rules(tables.rules);
-    detail::Walker walker(*document_, tables, limits_, true, std::span<std::byte>(), Counts{}, options_);
+    if (census.fonts != 0U) detail::read_fonts(nodes, tables);
+    // Text first takes its measuring walks (detail::Pass).
+    if (options_.text != nullptr && census.chunks != 0U) {
+        if (census.bidi) {
+            detail::Walker levels(*document_, tables, limits_, detail::Pass::levels, std::span<std::byte>(),
+                                  Counts{}, options_);
+            const ReadError split = levels.run();
+            if (split != ReadError::none) return failure_of(split);
+        }
+        if (census.lengths != 0U) {
+            detail::Walker lengths(*document_, tables, limits_, detail::Pass::lengths, std::span<std::byte>(),
+                                   Counts{}, options_);
+            const ReadError measured = lengths.run();
+            if (measured != ReadError::none) return failure_of(measured);
+        }
+        detail::Walker widths(*document_, tables, limits_, detail::Pass::widths, std::span<std::byte>(), Counts{},
+                              options_);
+        const ReadError measured = widths.run();
+        if (measured != ReadError::none) return failure_of(measured);
+    }
+    detail::Walker walker(*document_, tables, limits_, detail::Pass::count, std::span<std::byte>(), Counts{},
+                          options_);
     const ReadError error = walker.run();
     if (error != ReadError::none) return failure_of(error);
     counts_ = walker.counts();
@@ -2429,7 +4560,8 @@ ReadFailure Reader::write(const std::span<std::byte> drawing_block) noexcept {
         return failure_of(ReadError::block_too_small);
     }
     std::memset(drawing_block.data(), 0, bytes);
-    detail::Walker walker(*document_, *tables_, limits_, false, drawing_block.first(bytes), counts_, options_);
+    detail::Walker walker(*document_, *tables_, limits_, detail::Pass::write, drawing_block.first(bytes), counts_,
+                          options_);
     const ReadError error = walker.run();
     if (error != ReadError::none) return failure_of(error);
     for (std::size_t index = 0U; index < table_count; ++index) {
