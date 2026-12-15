@@ -1029,8 +1029,26 @@ Status Renderer::render(const Scene& scene, const View& view, std::size_t supers
     PrimitiveBuilder builder(staging_, statistics, view, static_cast<double>(supersample), depth_low, depth_high);
     if (scene.mesh != nullptr) {
         const std::span<const std::uint32_t> indices = (*scene.mesh).indices();
+        const std::span<const MeshVertex> positions = (*scene.mesh).vertices();
+        const std::span<const std::uint32_t> parts = (*scene.mesh).triangle_parts();
+        const bool orthographic = view.projection() == Projection::orthographic;
+        const Vec3 toward_eye = view.forward() * -1.0;
         for (std::size_t triangle = 0U; triangle < mesh_triangles; ++triangle) {
             const std::size_t base = triangle * 3U;
+            // Back faces of culling parts go before clipping: the test is in
+            // world space, so it holds for triangles crossing the near plane.
+            const std::uint32_t part = parts[triangle];
+            if (part < scene.materials.size() && scene.materials[part].cull_back_faces) {
+                const Vec3 a = positions[indices[base]].position;
+                const Vec3 b = positions[indices[base + 1U]].position;
+                const Vec3 c = positions[indices[base + 2U]].position;
+                const Vec3 normal = cross(b - a, c - a);
+                const Vec3 sight = orthographic ? toward_eye : view.eye() - a;
+                if (!(dot(normal, sight) > 0.0)) {
+                    ++statistics.triangles_culled;
+                    continue;
+                }
+            }
             std::array<ClipVertex, 3> corners{};
             for (std::size_t k = 0U; k < 3U; ++k) {
                 const std::uint32_t index = indices[base + k];
