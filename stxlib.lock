@@ -134,6 +134,7 @@
 # ec71eb1 is bd9e738 with winapi-mm-hint: winnt.h takes _MM_HINT_* from clang's headers.
 # 5a11b87 is ec71eb1 merged with fontpack-noimplib 4433023: own-runtime programs
 # link with /noimplib, so no program writes an import library.
+# 0bd2610 is 5a11b87 with fontpack-noimplib 2d0d137: the executable link rule passes no /implib.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "5a11b87a9bff3b681989925f11cd1063464d12c5"
+commit = "0bd261001ad7980c31ca9620eccc746df128ee7c"
