@@ -127,6 +127,8 @@
 # fdeafd4 is STXlib main after stxlib#34: a D-Bus dict entry holds any complete value.
 # 402bf7c is STXlib checkpoint 2026-12-15-fold (claude/fold-b33): fdeafd4 with the
 # membrane checker, minmalloc growth and transition, and the IC refusal fix.
+# d89bf7e is 402bf7c with own-libc-controlfp: _controlfp, _controlfp_s, _control87,
+# _statusfp and _clearfp for x64 and arm64.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "402bf7c1a5acad0e6ead6c85624e95fdecd03c76"
+commit = "d89bf7e2801190cfd42db50cd7ba4088ec9d9915"
