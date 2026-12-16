@@ -44,7 +44,7 @@ libraries.
   - Packing is deterministic: the same inputs give the same pack whatever the
     worker count.
   - It refuses to write a pack its loader would refuse.
-- `stx_fontpack` (target `stx_fontpack::tool`): `pack`, `verify`, `unpack`
+- `stx_fontpack_tool` (target `stx_fontpack::tool`): `pack`, `verify`, `unpack`
   and `embed` from the command line. `pack` loads its own output and compares
   every font with its input before it writes anything. `embed` writes a pack
   as the body of a C++ array initializer, for a program that compiles its
