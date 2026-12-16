@@ -132,6 +132,8 @@
 # bd9e738 is d89bf7e merged with raven-windows-fixes 3627515: the UIA table and
 # scroll provider interfaces and RowOrColumnMajor in the Windows API headers.
 # ec71eb1 is bd9e738 with winapi-mm-hint: winnt.h takes _MM_HINT_* from clang's headers.
+# 5a11b87 is ec71eb1 merged with fontpack-noimplib 4433023: own-runtime programs
+# link with /noimplib, so no program writes an import library.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "ec71eb1847efa81dc0cad6562f33b4e68dc945b1"
+commit = "5a11b87a9bff3b681989925f11cd1063464d12c5"
