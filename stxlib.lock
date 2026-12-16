@@ -131,6 +131,7 @@
 # _statusfp and _clearfp for x64 and arm64.
 # bd9e738 is d89bf7e merged with raven-windows-fixes 3627515: the UIA table and
 # scroll provider interfaces and RowOrColumnMajor in the Windows API headers.
+# ec71eb1 is bd9e738 with winapi-mm-hint: winnt.h takes _MM_HINT_* from clang's headers.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "bd9e7388f3444af15c527a86b2b2119cd06e061f"
+commit = "ec71eb1847efa81dc0cad6562f33b4e68dc945b1"
