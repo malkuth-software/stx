@@ -125,6 +125,8 @@
 # 138c01e is STXlib checkpoint 2026-12-15-fold (stxlib#33): 9ebc345 with own-libc-win,
 # win-api-regen, settings default elision, the macOS Go method's tools and freebsd-pi.
 # fdeafd4 is STXlib main after stxlib#34: a D-Bus dict entry holds any complete value.
+# 402bf7c is STXlib checkpoint 2026-12-15-fold (claude/fold-b33): fdeafd4 with the
+# membrane checker, minmalloc growth and transition, and the IC refusal fix.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "fdeafd4adfaf6d053c620bcfcfdf8afda81e0f32"
+commit = "402bf7c1a5acad0e6ead6c85624e95fdecd03c76"
