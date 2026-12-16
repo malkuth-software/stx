@@ -129,6 +129,8 @@
 # membrane checker, minmalloc growth and transition, and the IC refusal fix.
 # d89bf7e is 402bf7c with own-libc-controlfp: _controlfp, _controlfp_s, _control87,
 # _statusfp and _clearfp for x64 and arm64.
+# bd9e738 is d89bf7e merged with raven-windows-fixes 3627515: the UIA table and
+# scroll provider interfaces and RowOrColumnMajor in the Windows API headers.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "d89bf7e2801190cfd42db50cd7ba4088ec9d9915"
+commit = "bd9e7388f3444af15c527a86b2b2119cd06e061f"
