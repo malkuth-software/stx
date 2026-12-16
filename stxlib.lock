@@ -135,6 +135,7 @@
 # 5a11b87 is ec71eb1 merged with fontpack-noimplib 4433023: own-runtime programs
 # link with /noimplib, so no program writes an import library.
 # 0bd2610 is 5a11b87 with fontpack-noimplib 2d0d137: the executable link rule passes no /implib.
+# 3d8ce50 is 0bd2610 with own-libc-controlfp 81f7f0d (the read cases) and fontpack-noimplib 8c2141e (/noimplib in the link rule).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "0bd261001ad7980c31ca9620eccc746df128ee7c"
+commit = "3d8ce501a454d6919a3f6c3b3b50aa766dcb33ab"
