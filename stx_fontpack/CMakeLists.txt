@@ -70,11 +70,15 @@ target_link_libraries(stx_fontpack_packer PUBLIC stx_fontpack PRIVATE stxlib::al
 target_compile_options(stx_fontpack_packer PRIVATE ${_stx_fontpack_warnings})
 
 # The tool a build runs to pack its fonts (README.md). It lends the packer
-# std::thread workers, so it alone needs the threads library.
+# std::thread workers, so it alone needs the threads library. Its file is
+# stx_fontpack_tool, never the library's base name: on Windows a program's
+# import library (stx_fontpack_tool.lib, if a linker writes one) and the
+# static library stx_fontpack.lib would otherwise share one path in the
+# build tree and in <prefix>/lib.
 find_package(Threads REQUIRED)
 add_executable(stx_fontpack_tool tools/fontpack.cpp)
 add_executable(stx_fontpack::tool ALIAS stx_fontpack_tool)
-set_target_properties(stx_fontpack_tool PROPERTIES OUTPUT_NAME stx_fontpack EXPORT_NAME tool)
+set_target_properties(stx_fontpack_tool PROPERTIES EXPORT_NAME tool)
 target_link_libraries(stx_fontpack_tool PRIVATE stx_fontpack_packer Threads::Threads)
 target_compile_options(stx_fontpack_tool PRIVATE ${_stx_fontpack_warnings})
 

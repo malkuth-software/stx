@@ -125,6 +125,17 @@
 # 138c01e is STXlib checkpoint 2026-12-15-fold (stxlib#33): 9ebc345 with own-libc-win,
 # win-api-regen, settings default elision, the macOS Go method's tools and freebsd-pi.
 # fdeafd4 is STXlib main after stxlib#34: a D-Bus dict entry holds any complete value.
+# 402bf7c is STXlib checkpoint 2026-12-15-fold (claude/fold-b33): fdeafd4 with the
+# membrane checker, minmalloc growth and transition, and the IC refusal fix.
+# d89bf7e is 402bf7c with own-libc-controlfp: _controlfp, _controlfp_s, _control87,
+# _statusfp and _clearfp for x64 and arm64.
+# bd9e738 is d89bf7e merged with raven-windows-fixes 3627515: the UIA table and
+# scroll provider interfaces and RowOrColumnMajor in the Windows API headers.
+# ec71eb1 is bd9e738 with winapi-mm-hint: winnt.h takes _MM_HINT_* from clang's headers.
+# 5a11b87 is ec71eb1 merged with fontpack-noimplib 4433023: own-runtime programs
+# link with /noimplib, so no program writes an import library.
+# 0bd2610 is 5a11b87 with fontpack-noimplib 2d0d137: the executable link rule passes no /implib.
+# 3d8ce50 is 0bd2610 with own-libc-controlfp 81f7f0d (the read cases) and fontpack-noimplib 8c2141e (/noimplib in the link rule).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "fdeafd4adfaf6d053c620bcfcfdf8afda81e0f32"
+commit = "eb681826220fc8bdc94f167200ba888b834e6027"
