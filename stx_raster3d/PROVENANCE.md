@@ -32,3 +32,12 @@ regression oracle; the tests here state their own expectations.
 The CONV surfaces themselves are `stxlib::conv::Surface` (STXlib; until STXC J9 they were
 stx_conv's surface, which it restates bit for bit; stx_conv, the duplicate, is archived in
 deprecated_code, entry J10).
+
+## Covered sample runs
+
+The band scanner adapts the owner's PlaySuite covered-run method
+(`malkuth-software/games` at `bac2df2`, `shared/render/src/r3d_scan.hpp`).
+Each edge restricts an interval of a scan line. For narrow triangles
+the same calculation works down columns. STX keeps its own fixed-point
+lattice, top-left edge rule, depth keys and barycentric weights. The
+reference test evaluates the three half-planes at each sample centre.

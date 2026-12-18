@@ -324,6 +324,66 @@ void test_shared_edge() {
     require(count == 144U, "the square covers exactly its pixels");
 }
 
+// The covered-run solver chooses a different scan direction for needles.
+// Check both directions against the three half-planes at every centre,
+// independently of the production span endpoints and band layout.
+void test_covered_runs() {
+    constexpr std::size_t side = 32U;
+    const r3::View view = top_down(side);
+    const r3::Allocator system = r3::system_allocator();
+    r3::Renderer renderer(system);
+    for (const bool wide : {false, true}) {
+        // Screen coordinates in eighths of a pixel, clockwise with y down.
+        std::array<std::int64_t, 3> xs{25, 37, 17};
+        std::array<std::int64_t, 3> ys{12, 226, 206};
+        if (wide) {
+            std::swap(xs, ys);
+            std::swap(xs[1], xs[2]);
+            std::swap(ys[1], ys[2]);
+        }
+        std::array<r3::MeshVertex, 3> corners{};
+        for (std::size_t k = 0U; k < 3U; ++k) {
+            corners[k] = vertex_at(static_cast<double>(xs[k]) / 8.0 - 16.0,
+                                   16.0 - static_cast<double>(ys[k]) / 8.0, 0.0);
+        }
+        const std::array<std::uint32_t, 3> indices{0U, 1U, 2U};
+        r3::Mesh mesh(system);
+        require(mesh.append_triangles(corners, indices, 0U) == r3::Status::ok, "needle triangle");
+        r3::Scene scene{};
+        scene.mesh = &mesh;
+        for (std::int64_t rate = 1; rate <= 4; ++rate) {
+            require(renderer.render(scene, view, static_cast<std::size_t>(rate), r3::inline_executor()) ==
+                        r3::Status::ok, "needle render");
+            for (std::size_t y = 0U; y < side; ++y) {
+                for (std::size_t x = 0U; x < side; ++x) {
+                    std::int64_t covered = 0;
+                    for (std::int64_t j = 0; j < rate; ++j) {
+                        for (std::int64_t i = 0; i < rate; ++i) {
+                            const std::int64_t px = 8 * (static_cast<std::int64_t>(x) * rate + i) + 4;
+                            const std::int64_t py = 8 * (static_cast<std::int64_t>(y) * rate + j) + 4;
+                            bool inside = true;
+                            for (std::size_t k = 0U; k < 3U; ++k) {
+                                const std::size_t next = (k + 1U) % 3U;
+                                const std::int64_t dx = xs[next] - xs[k];
+                                const std::int64_t dy = ys[next] - ys[k];
+                                const std::int64_t edge = dx * (py - rate * ys[k]) - dy * (px - rate * xs[k]);
+                                const bool owns = dy < 0 || (dy == 0 && dx > 0);
+                                inside = inside && (edge > 0 || (edge == 0 && owns));
+                            }
+                            if (inside) {
+                                ++covered;
+                            }
+                        }
+                    }
+                    const std::int64_t samples = rate * rate;
+                    const std::int64_t alpha = (255 * covered + samples / 2) / samples;
+                    require(pixel(renderer, x, y)[3] == alpha, "run and coverage reference agree");
+                }
+            }
+        }
+    }
+}
+
 void test_depth_order() {
     const r3::Allocator system = r3::system_allocator();
     const std::array<r3::Material, 2> materials{flat_material(1.0f, 0.0f, 0.0f), flat_material(0.0f, 0.0f, 1.0f)};
@@ -934,6 +994,7 @@ int main() {
     test_buffer();
     test_camera();
     test_shared_edge();
+    test_covered_runs();
     test_depth_order();
     test_coverage();
     test_mesher();

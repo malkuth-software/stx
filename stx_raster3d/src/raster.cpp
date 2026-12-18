@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstring>
 #include <cstddef>
 #include <cstdint>
 #include <limits>
@@ -212,6 +213,47 @@ std::array<double, 3> source_weights(const Renderer::ScreenTriangle& t, float l1
     return source;
 }
 
+// Covered runs, adapted from PlaySuite shared/render/src/r3d_scan.hpp.
+// E(k) = start + k * step is integral on this sample lattice. Each edge
+// admits a half-line. Intersect the three before computing barycentrics.
+// Thresholds encode edge ownership only and never enter interpolation.
+using Edges = std::array<std::int64_t, 3>;
+struct SampleRun final {
+    std::int64_t first{};
+    std::int64_t end{};
+};
+
+[[nodiscard]] SampleRun solve_run(const Edges& start, const Edges& step, const Edges& threshold,
+                                  std::int64_t count) noexcept {
+    SampleRun run{0, count};
+    for (std::size_t k = 0U; k < 3U; ++k) {
+        const std::int64_t value = start[k] - threshold[k];
+        if (value < 0) {
+            if (step[k] <= 0) {
+                return {};
+            }
+            const std::int64_t first = 1 + (-1 - value) / step[k];
+            run.first = std::max(run.first, first);
+        } else if (step[k] < 0) {
+            run.end = std::min(run.end, 1 + value / (-step[k]));
+        }
+    }
+    return run;
+}
+
+struct BandExtent final {
+    std::size_t left{};
+    std::size_t right{};
+};
+
+// A constant four-byte pixel, including for an unaligned destination.
+void clear_run(std::uint8_t* row, std::size_t first, std::size_t end,
+               const std::array<std::uint8_t, 4>& color) noexcept {
+    for (std::size_t x = first; x < end; ++x) {
+        std::memcpy(row + x * 4U, color.data(), 4U);
+    }
+}
+
 } // namespace
 
 // One frame's shared state, the context of its band tasks. Everything is
@@ -237,22 +279,35 @@ struct FrameWork final {
         const std::size_t band_rows = band_pixel_rows * supersample;
         const std::size_t row_first = band_index * band_rows;
         const std::size_t row_end = std::min(row_first + band_rows, sample_height);
-        Renderer::Sample empty;
-        for (std::size_t row = row_first; row < row_end; ++row) {
-            for (std::size_t column = 0U; column < sample_width; ++column) {
-                renderer.samples_[row * sample_width + column] = empty;
-            }
-        }
+        // Picking reads the full sample plane, including empty bands.
+        const std::span<Renderer::Sample> samples = renderer.samples_.view();
+        std::fill_n(samples.data() + row_first * sample_width, (row_end - row_first) * sample_width,
+                    Renderer::Sample{});
+        BandExtent extent{sample_width, 0U};
         const std::size_t first = renderer.band_starts_[band_index];
         const std::size_t end = renderer.band_starts_[band_index + 1U];
         for (std::size_t entry = first; entry < end; ++entry) {
             const std::uint32_t primitive = renderer.band_entries_[entry];
-            draw(renderer.primitives_[primitive], primitive, row_first, row_end);
+            draw(renderer.primitives_[primitive], primitive, row_first, row_end, extent);
         }
         const std::size_t pixel_first = band_index * band_pixel_rows;
         const std::size_t pixel_end = std::min(pixel_first + band_pixel_rows, renderer.height_);
+        const std::size_t width = renderer.width_;
+        const std::size_t left = extent.left / supersample;
+        const std::size_t right = std::max(left, (extent.right + supersample - 1U) / supersample);
+        const std::array<std::uint8_t, 4> ground{to_byte(background.b), to_byte(background.g),
+                                                 to_byte(background.r), to_byte(background.a)};
         for (std::size_t y = pixel_first; y < pixel_end; ++y) {
-            for (std::size_t x = 0U; x < renderer.width_; ++x) resolve(x, y);
+            std::uint8_t* const row = &renderer.picture_[y * width * 4U];
+            clear_run(row, 0U, left, ground);
+            if (supersample == 2U) {
+                resolve_pairs(y, left, right, ground);
+            } else {
+                for (std::size_t x = left; x < right; ++x) {
+                    resolve(x, y);
+                }
+            }
+            clear_run(row, right, width, ground);
         }
     }
 
@@ -260,7 +315,7 @@ struct FrameWork final {
     // triangle covers (top-left rule) and where it is nearer than what is
     // there. Earlier primitives win ties.
     void draw(const Renderer::ScreenTriangle& t, std::uint32_t primitive, std::size_t row_first,
-              std::size_t row_end) noexcept {
+              std::size_t row_end, BandExtent& extent) noexcept {
         const std::int64_t x0 = t.x[0];
         const std::int64_t y0 = t.y[0];
         const std::int64_t x1 = t.x[1];
@@ -282,6 +337,8 @@ struct FrameWork final {
         row_low = std::max<std::int64_t>(row_low, static_cast<std::int64_t>(row_first));
         row_high = std::min<std::int64_t>(row_high, static_cast<std::int64_t>(row_end) - 1);
         if (column_low > column_high || row_low > row_high) return;
+        extent.left = std::min(extent.left, static_cast<std::size_t>(column_low));
+        extent.right = std::max(extent.right, static_cast<std::size_t>(column_high) + 1U);
         // Edge k is opposite corner k: E(a, b, p) = (bx - ax)(py - ay) - (by - ay)(px - ax).
         const std::array<std::int64_t, 3> edge_dx{x2 - x1, x0 - x2, x1 - x0};
         const std::array<std::int64_t, 3> edge_dy{y2 - y1, y0 - y2, y1 - y0};
@@ -304,33 +361,73 @@ struct FrameWork final {
             step_x[k] = -edge_dy[k] * sub_sample;
             step_y[k] = edge_dx[k] * sub_sample;
         }
-        for (std::int64_t row = row_low; row <= row_high; ++row) {
-            std::array<std::int64_t, 3> e = row_edge;
-            Renderer::Sample* const line = &renderer.samples_[static_cast<std::size_t>(row) * sample_width];
-            for (std::int64_t column = column_low; column <= column_high; ++column) {
-                if (e[0] >= threshold[0] && e[1] >= threshold[1] && e[2] >= threshold[2]) {
-                    const float l0 = static_cast<float>(static_cast<double>(e[0]) * inverse_area);
-                    const float l1 = static_cast<float>(static_cast<double>(e[1]) * inverse_area);
-                    const float l2 = static_cast<float>(static_cast<double>(e[2]) * inverse_area);
-                    const float near0 = t.key[0] * l0;
-                    const float near1 = t.key[1] * l1;
-                    const float near2 = t.key[2] * l2;
-                    const float key = near0 + near1 + near2;
-                    Renderer::Sample& sample = line[static_cast<std::size_t>(column)];
-                    if (key > sample.key) {
-                        sample.key = key;
-                        sample.primitive = primitive;
-                        sample.l1 = l1;
-                        sample.l2 = l2;
-                    }
+        const std::int64_t rows = row_high - row_low + 1;
+        const std::int64_t columns = column_high - column_low + 1;
+        const std::size_t offset = static_cast<std::size_t>(row_low) * sample_width +
+                                   static_cast<std::size_t>(column_low);
+        Renderer::Sample* const origin = &renderer.samples_[offset];
+        // On needles, solve one interval down each column. A triangle
+        // stays in its band and sample ownership is independent of order.
+        if (rows > 2 * columns) {
+            sweep(t, primitive, origin, columns, rows, 1U, sample_width, row_edge, step_x, step_y,
+                  threshold, inverse_area);
+        } else {
+            sweep(t, primitive, origin, rows, columns, sample_width, 1U, row_edge, step_y, step_x,
+                  threshold, inverse_area);
+        }
+    }
+
+    static void sweep(const Renderer::ScreenTriangle& t, std::uint32_t primitive, Renderer::Sample* origin,
+                      std::int64_t lines, std::int64_t count, std::size_t pitch, std::size_t stride,
+                      Edges start, const Edges& next, const Edges& step, const Edges& threshold,
+                      double inverse_area) noexcept {
+        const std::array<float, 3> depth = t.key;
+        for (std::int64_t line = 0; line < lines; ++line) {
+            const SampleRun run = solve_run(start, step, threshold, count);
+            Renderer::Sample* const samples = origin + static_cast<std::size_t>(line) * pitch;
+            for (std::int64_t at = run.first; at < run.end; ++at) {
+                const float l0 = static_cast<float>(static_cast<double>(start[0] + step[0] * at) * inverse_area);
+                const float l1 = static_cast<float>(static_cast<double>(start[1] + step[1] * at) * inverse_area);
+                const float l2 = static_cast<float>(static_cast<double>(start[2] + step[2] * at) * inverse_area);
+                const float key = depth[0] * l0 + depth[1] * l1 + depth[2] * l2;
+                Renderer::Sample& sample = samples[static_cast<std::size_t>(at) * stride];
+                if (key > sample.key) {
+                    sample = Renderer::Sample{key, primitive, l1, l2};
                 }
-                e[0] = e[0] + step_x[0];
-                e[1] = e[1] + step_x[1];
-                e[2] = e[2] + step_x[2];
             }
-            row_edge[0] = row_edge[0] + step_y[0];
-            row_edge[1] = row_edge[1] + step_y[1];
-            row_edge[2] = row_edge[2] + step_y[2];
+            start[0] += next[0];
+            start[1] += next[1];
+            start[2] += next[2];
+        }
+    }
+
+    // The common 2 by 2 sampler. A uniform footprint contributes exactly
+    // one shade at its first sample. Only silhouettes and shared edges
+    // need the general per-primitive grouping and weighted resolve.
+    void resolve_pairs(std::size_t y, std::size_t first, std::size_t end,
+                       const std::array<std::uint8_t, 4>& ground) noexcept {
+        const Renderer::Sample* const top = &renderer.samples_[2U * y * sample_width];
+        const Renderer::Sample* const bottom = top + sample_width;
+        std::uint8_t* const row = &renderer.picture_[y * renderer.width_ * 4U];
+        for (std::size_t x = first; x < end; ++x) {
+            // index: sample_width = 2 * width and x is a pixel in the row.
+            const std::size_t at = 2U * x;
+            const Renderer::Sample& sample = top[at];
+            const std::uint32_t id = sample.primitive;
+            const std::uint32_t different = (id ^ top[at + 1U].primitive) |
+                                            (id ^ bottom[at].primitive) | (id ^ bottom[at + 1U].primitive);
+            if (different != 0U) {
+                resolve(x, y);
+            } else if (id == no_primitive) {
+                std::memcpy(row + 4U * x, ground.data(), 4U);
+            } else {
+                const Shade color = shade(id, sample);
+                std::uint8_t* const pixel = row + 4U * x;
+                pixel[0] = to_byte(color.b);
+                pixel[1] = to_byte(color.g);
+                pixel[2] = to_byte(color.r);
+                pixel[3] = to_byte(color.a);
+            }
         }
     }
 
