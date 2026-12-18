@@ -1,6 +1,4 @@
 #pragma once
-
-#define STX_RASTER3D_HAS_RELIGHT 1
 // The visibility-buffer renderer.
 //
 // A frame draws a mesh (shaded per material), polylines and markers into a
