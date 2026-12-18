@@ -17,6 +17,7 @@
 
 #include <stxlib/conv.hpp>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
@@ -343,8 +344,8 @@ void test_covered_runs() {
         }
         std::array<r3::MeshVertex, 3> corners{};
         for (std::size_t k = 0U; k < 3U; ++k) {
-            corners[k] = vertex_at(static_cast<double>(xs[k]) / 8.0 - 16.0,
-                                   16.0 - static_cast<double>(ys[k]) / 8.0, 0.0);
+            corners[k] =
+                vertex_at(static_cast<double>(xs[k]) / 8.0 - 16.0, 16.0 - static_cast<double>(ys[k]) / 8.0, 0.0);
         }
         const std::array<std::uint32_t, 3> indices{0U, 1U, 2U};
         r3::Mesh mesh(system);
@@ -353,7 +354,8 @@ void test_covered_runs() {
         scene.mesh = &mesh;
         for (std::int64_t rate = 1; rate <= 4; ++rate) {
             require(renderer.render(scene, view, static_cast<std::size_t>(rate), r3::inline_executor()) ==
-                        r3::Status::ok, "needle render");
+                        r3::Status::ok,
+                    "needle render");
             for (std::size_t y = 0U; y < side; ++y) {
                 for (std::size_t x = 0U; x < side; ++x) {
                     std::int64_t covered = 0;
@@ -382,6 +384,37 @@ void test_covered_runs() {
             }
         }
     }
+}
+
+void test_relight() {
+    const r3::Allocator system = r3::system_allocator();
+    const r3::View view = top_down(64U);
+    r3::Renderer cached(system);
+    r3::Renderer fresh(system);
+    r3::Mesh mesh(system);
+    append_square(mesh, -11.0, 11.0, 0.0, 0U);
+    std::array<r3::Material, 1> inks{flat_material(0.8F, 0.6F, 0.4F)};
+    inks[0].lighting.mode = r3::LightingMode::fixed;
+    r3::Scene scene{};
+    scene.mesh = &mesh;
+    scene.materials = inks;
+    require(cached.relight(scene, r3::inline_executor()) == r3::Status::invalid_argument,
+            "no visibility before first frame");
+    for (std::size_t rate = 1U; rate <= 4U; ++rate) {
+        require(cached.render(scene, view, rate, r3::inline_executor()) == r3::Status::ok, "establish visibility");
+        for (std::size_t i = 0U; i < 6U; ++i) {
+            inks[0].lighting.direction = r3::Vec3{0.5, static_cast<double>(i), 1.0};
+            scene.background = r3::Color{0.2F, 0.1F, static_cast<float>(i) * 0.1F, 1.0F};
+            require(cached.relight(scene, r3::inline_executor()) == r3::Status::ok, "retained lighting");
+            require(fresh.render(scene, view, rate, r3::inline_executor()) == r3::Status::ok, "direct lighting");
+            require(std::equal(cached.picture().begin(), cached.picture().end(), fresh.picture().begin()),
+                    "relighting agrees with a new visibility pass");
+        }
+    }
+    r3::Mesh unrelated(system);
+    scene.mesh = &unrelated;
+    require(cached.relight(scene, r3::inline_executor()) == r3::Status::invalid_argument,
+            "a different mesh cannot reuse visibility");
 }
 
 void test_depth_order() {
@@ -995,6 +1028,7 @@ int main() {
     test_camera();
     test_shared_edge();
     test_covered_runs();
+    test_relight();
     test_depth_order();
     test_coverage();
     test_mesher();

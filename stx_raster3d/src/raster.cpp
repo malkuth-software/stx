@@ -262,7 +262,6 @@ void clear_run(std::uint8_t* row, std::size_t first, std::size_t end,
 struct FrameWork final {
     Renderer& renderer;
     const Scene& scene;
-    const View& view;
     std::size_t supersample = 1U;
     std::size_t sample_width = 0U;
     std::size_t sample_height = 0U;
@@ -290,13 +289,35 @@ struct FrameWork final {
             const std::uint32_t primitive = renderer.band_entries_[entry];
             draw(renderer.primitives_[primitive], primitive, row_first, row_end, extent);
         }
+        // Binning has finished. Each task owns its pair of columns.
+        // The next lighting pass can skip exactly the same margins.
+        renderer.band_cursor_[2U * band_index] = extent.left;
+        renderer.band_cursor_[2U * band_index + 1U] = extent.right;
+        shade_band(band_index, extent);
+    }
+
+    [[nodiscard]] std::size_t band_count() const noexcept {
+        return (renderer.height_ + band_pixel_rows - 1U) / band_pixel_rows;
+    }
+
+    static void relight_band(void* context, std::size_t band_index) noexcept {
+        FrameWork& work = *static_cast<FrameWork*>(context);
+        const Buffer<std::size_t>& limits = work.renderer.band_cursor_;
+        BandExtent extent{0U, work.sample_width};
+        if (limits.size() == work.band_count() * 2U + 1U && limits[limits.size() - 1U] == 1U) {
+            extent = BandExtent{limits[band_index * 2U], limits[band_index * 2U + 1U]};
+        }
+        work.shade_band(band_index, extent);
+    }
+
+    void shade_band(std::size_t band_index, BandExtent extent) noexcept {
         const std::size_t pixel_first = band_index * band_pixel_rows;
         const std::size_t pixel_end = std::min(pixel_first + band_pixel_rows, renderer.height_);
         const std::size_t width = renderer.width_;
         const std::size_t left = extent.left / supersample;
         const std::size_t right = std::max(left, (extent.right + supersample - 1U) / supersample);
-        const std::array<std::uint8_t, 4> ground{to_byte(background.b), to_byte(background.g),
-                                                 to_byte(background.r), to_byte(background.a)};
+        const std::array<std::uint8_t, 4> ground{to_byte(background.b), to_byte(background.g), to_byte(background.r),
+                                                 to_byte(background.a)};
         for (std::size_t y = pixel_first; y < pixel_end; ++y) {
             std::uint8_t* const row = &renderer.picture_[y * width * 4U];
             clear_run(row, 0U, left, ground);
@@ -314,8 +335,8 @@ struct FrameWork final {
     // Writes every sample of rows [row_first, row_end) whose centre the
     // triangle covers (top-left rule) and where it is nearer than what is
     // there. Earlier primitives win ties.
-    void draw(const Renderer::ScreenTriangle& t, std::uint32_t primitive, std::size_t row_first,
-              std::size_t row_end, BandExtent& extent) noexcept {
+    void draw(const Renderer::ScreenTriangle& t, std::uint32_t primitive, std::size_t row_first, std::size_t row_end,
+              BandExtent& extent) noexcept {
         const std::int64_t x0 = t.x[0];
         const std::int64_t y0 = t.y[0];
         const std::int64_t x1 = t.x[1];
@@ -363,24 +384,23 @@ struct FrameWork final {
         }
         const std::int64_t rows = row_high - row_low + 1;
         const std::int64_t columns = column_high - column_low + 1;
-        const std::size_t offset = static_cast<std::size_t>(row_low) * sample_width +
-                                   static_cast<std::size_t>(column_low);
+        const std::size_t offset =
+            static_cast<std::size_t>(row_low) * sample_width + static_cast<std::size_t>(column_low);
         Renderer::Sample* const origin = &renderer.samples_[offset];
         // On needles, solve one interval down each column. A triangle
         // stays in its band and sample ownership is independent of order.
         if (rows > 2 * columns) {
-            sweep(t, primitive, origin, columns, rows, 1U, sample_width, row_edge, step_x, step_y,
-                  threshold, inverse_area);
+            sweep(t, primitive, origin, columns, rows, 1U, sample_width, row_edge, step_x, step_y, threshold,
+                  inverse_area);
         } else {
-            sweep(t, primitive, origin, rows, columns, sample_width, 1U, row_edge, step_y, step_x,
-                  threshold, inverse_area);
+            sweep(t, primitive, origin, rows, columns, sample_width, 1U, row_edge, step_y, step_x, threshold,
+                  inverse_area);
         }
     }
 
     static void sweep(const Renderer::ScreenTriangle& t, std::uint32_t primitive, Renderer::Sample* origin,
-                      std::int64_t lines, std::int64_t count, std::size_t pitch, std::size_t stride,
-                      Edges start, const Edges& next, const Edges& step, const Edges& threshold,
-                      double inverse_area) noexcept {
+                      std::int64_t lines, std::int64_t count, std::size_t pitch, std::size_t stride, Edges start,
+                      const Edges& next, const Edges& step, const Edges& threshold, double inverse_area) noexcept {
         const std::array<float, 3> depth = t.key;
         for (std::int64_t line = 0; line < lines; ++line) {
             const SampleRun run = solve_run(start, step, threshold, count);
@@ -414,8 +434,8 @@ struct FrameWork final {
             const std::size_t at = 2U * x;
             const Renderer::Sample& sample = top[at];
             const std::uint32_t id = sample.primitive;
-            const std::uint32_t different = (id ^ top[at + 1U].primitive) |
-                                            (id ^ bottom[at].primitive) | (id ^ bottom[at + 1U].primitive);
+            const std::uint32_t different =
+                (id ^ top[at + 1U].primitive) | (id ^ bottom[at].primitive) | (id ^ bottom[at + 1U].primitive);
             if (different != 0U) {
                 resolve(x, y);
             } else if (id == no_primitive) {
@@ -542,11 +562,13 @@ struct FrameWork final {
         }
         const Lighting& lighting = material.lighting;
         if (lighting.mode != LightingMode::none) {
-            const Vec3 toward_eye =
-                renderer.projection_ == Projection::perspective ? normalized(view.eye() - position) : view.forward() * -1.0;
+            const Vec3 toward_eye = renderer.projection_ == Projection::perspective
+                                        ? normalized(renderer.eye_ - position)
+                                        : renderer.forward_ * -1.0;
             Vec3 n = normalized(normal);
             if (dot(n, toward_eye) < 0.0) n = n * -1.0;
-            const Vec3 light = lighting.mode == LightingMode::headlight ? view.forward() * -1.0 : normalized(lighting.direction);
+            const Vec3 light =
+                lighting.mode == LightingMode::headlight ? renderer.forward_ * -1.0 : normalized(lighting.direction);
             const double diffuse = std::max(0.0, dot(n, light));
             const double factor = static_cast<double>(lighting.ambient) + static_cast<double>(lighting.diffuse) * diffuse;
             double highlight = 0.0;
@@ -1081,7 +1103,13 @@ Status Renderer::render(const Scene& scene, const View& view, std::size_t supers
     }
     staging_.clear();
     if (!staging_.reserve(primitive_estimate)) return Status::out_of_memory;
-    if (!band_starts_.assign(bands + 1U, 0U) || !band_cursor_.resize_for_overwrite(bands)) return Status::out_of_memory;
+    // The final word certifies that all bands refer to the committed
+    // picture. A failed later binning leaves the picture and picking
+    // intact, and relight can still resolve the full width in that case.
+    if (!band_starts_.assign(bands + 1U, 0U) || !band_cursor_.resize_for_overwrite(2U * bands + 1U)) {
+        return Status::out_of_memory;
+    }
+    band_cursor_[2U * bands] = 0U;
 
     // View coordinates, and the depth range in front of the near plane.
     const double near = view.near();
@@ -1233,8 +1261,27 @@ Status Renderer::render(const Scene& scene, const View& view, std::size_t supers
     far_depth_ = depth_high;
     statistics_ = statistics;
 
-    FrameWork work{*this, scene, view, supersample, sample_width, sample_height, premultiplied(scene.background)};
+    FrameWork work{*this, scene, supersample, sample_width, sample_height, premultiplied(scene.background)};
     const Task task{&work, &FrameWork::run_band};
+    executor.run(executor.context, bands, task);
+    band_cursor_[2U * bands] = 1U;
+    return Status::ok;
+}
+
+Status Renderer::relight(const Scene& scene, const Executor& executor) noexcept {
+    if (executor.run == nullptr || width_ == 0U || scene.mesh == nullptr || scene.mesh != drawn_mesh_ ||
+        (*scene.mesh).triangle_count() != mesh_triangles_ || !scene.lines.empty() || !scene.markers.empty() ||
+        pick_line_items_.size() != 0U || pick_marker_items_.size() != 0U) {
+        return Status::invalid_argument;
+    }
+    const Status valid = validate_scene(scene);
+    if (valid != Status::ok) {
+        return valid;
+    }
+    const std::size_t bands = (height_ + band_pixel_rows - 1U) / band_pixel_rows;
+    FrameWork work{
+        *this, scene, supersample_, width_ * supersample_, height_ * supersample_, premultiplied(scene.background)};
+    const Task task{&work, &FrameWork::relight_band};
     executor.run(executor.context, bands, task);
     return Status::ok;
 }

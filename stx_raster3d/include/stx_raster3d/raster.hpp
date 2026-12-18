@@ -1,4 +1,6 @@
 #pragma once
+
+#define STX_RASTER3D_HAS_RELIGHT 1
 // The visibility-buffer renderer.
 //
 // A frame draws a mesh (shaded per material), polylines and markers into a
@@ -180,6 +182,12 @@ public:
     // a run target is invalid_argument.
     [[nodiscard]] Status render(const Scene& scene, const View& view, std::size_t supersample,
                                 const Executor& executor) noexcept;
+
+    // Reuse the last successful mesh-only frame. The caller keeps the
+    // mesh unchanged, including winding and visibility. Only shading,
+    // material colours and background may change. No allocation or
+    // visibility work. A refusal preserves both picture and picking.
+    [[nodiscard]] Status relight(const Scene& scene, const Executor& executor) noexcept;
 
     [[nodiscard]] std::size_t width() const noexcept { return width_; }
     [[nodiscard]] std::size_t height() const noexcept { return height_; }
