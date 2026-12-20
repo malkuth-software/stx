@@ -16,6 +16,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -41,6 +42,20 @@ std::size_t count_kind(const stx_svg::Drawing& drawing, const stx_svg::DrawKind 
         if (draw.kind == kind) ++count;
     }
     return count;
+}
+
+// A move takes the view with the block: the source is left empty, never a
+// drawing into a block it no longer owns (state-machine audit H4; the class
+// is owners whose view outlives a move).
+void test_move_leaves_source_empty() {
+    stx_svg::OwnedDrawing first = read("<svg xmlns='http://www.w3.org/2000/svg'><rect width='4' height='4'/></svg>");
+    CHECK(first.succeeded() && first.drawing().valid());
+    stx_svg::OwnedDrawing second(std::move(first));
+    CHECK(second.drawing().valid() && second.drawing().draws().size() == 1U);
+    CHECK(!first.drawing().valid());
+    stx_svg::OwnedDrawing third;
+    third = std::move(second);
+    CHECK(third.drawing().valid() && !second.drawing().valid());
 }
 
 void test_shapes() {
@@ -1037,6 +1052,7 @@ void test_text_selection_is_independent() {
 }
 
 int main() {
+    test_move_leaves_source_empty();
     test_text_and_selection();
     test_text_layout();
     test_text_rest();
