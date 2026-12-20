@@ -138,4 +138,4 @@
 # 3d8ce50 is 0bd2610 with own-libc-controlfp 81f7f0d (the read cases) and fontpack-noimplib 8c2141e (/noimplib in the link rule).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "98c1cc1127bb919b3dc1e9bb840df5e3de7b4e44"
+commit = "bbcdd60d4e1e9356b7ee73e38c758095df696052"
