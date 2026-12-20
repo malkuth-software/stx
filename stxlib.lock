@@ -136,6 +136,8 @@
 # link with /noimplib, so no program writes an import library.
 # 0bd2610 is 5a11b87 with fontpack-noimplib 2d0d137: the executable link rule passes no /implib.
 # 3d8ce50 is 0bd2610 with own-libc-controlfp 81f7f0d (the read cases) and fontpack-noimplib 8c2141e (/noimplib in the link rule).
+# STXlib claude/audio-gf (39be76b) is 98c1cc1 with stxlib::audio's convert_rate (the present
+# mixer's clips at the device rate) and miniaudio dropped from the Windows header scan.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "98c1cc1127bb919b3dc1e9bb840df5e3de7b4e44"
+commit = "39be76b1171139b0a0631df8a268164c89ace068"
