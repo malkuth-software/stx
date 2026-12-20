@@ -5,6 +5,12 @@ cmake_minimum_required(VERSION 3.24)
 # this root only adds them together so one configure builds, tests and
 # installs all of them into one prefix.
 project(stx VERSION 1.0.4 LANGUAGES C CXX)
+# Haiku declares its BSD and GNU extensions (malloc_usable_size, which
+# Skia's SkMemory_malloc.cpp reads on every Unix) only under _DEFAULT_SOURCE,
+# which _GNU_SOURCE implies.
+if(CMAKE_SYSTEM_NAME STREQUAL "Haiku")
+    add_compile_definitions(_GNU_SOURCE)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)

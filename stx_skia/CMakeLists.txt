@@ -120,6 +120,11 @@ add_library(stx_skia STATIC ${stx_sources} ${stx_library_root}/src/pixel_storage
 target_sources(stx_skia PRIVATE src/simd.cpp src/draw_kernels.cpp src/generator_kernels.cpp
                                src/shadow_kernels.cpp)
 add_library(stx_skia::stx_skia ALIAS stx_skia)
+# Haiku declares malloc_usable_size (src/ports/SkMemory_malloc.cpp, every
+# Unix) only under _DEFAULT_SOURCE, which _GNU_SOURCE implies.
+if(CMAKE_SYSTEM_NAME STREQUAL "Haiku")
+    target_compile_definitions(stx_skia PRIVATE _GNU_SOURCE)
+endif()
 target_link_libraries(stx_skia PUBLIC stx_skia_swizzle stx_skia_blit)
 target_compile_features(stx_skia PUBLIC cxx_std_20)
 target_include_directories(stx_skia PUBLIC
