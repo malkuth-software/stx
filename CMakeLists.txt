@@ -35,6 +35,17 @@ if(STX_BUILD_TESTS)
     enable_testing()
 endif()
 
+# Stack canaries on every stx target, every OS: -fstack-protector-strong, as
+# GUI.Forms gives its own targets (cmake/Hardening.cmake) and STXlib its own
+# (its CMakeLists.txt). Without it macOS took clang's plain -fstack-protector
+# and Linux and FreeBSD none, though stx_skia is vendored, uses varargs and
+# formats into stack buffers. A directory option for C and C++ only, so it
+# reaches the packages this root adds and never a consumer's own code; the
+# MSVC target checks the cookie STXlib's startup shim sets.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-fstack-protector-strong>)
+endif()
+
 include(GNUInstallDirs)
 # STXlib (stxlib.lock, cmake/Stxlib.cmake): stxlib::algorithms holds the
 # CONV surface stx_raster3d draws (stxlib::conv::Surface) and the CRC-32C
