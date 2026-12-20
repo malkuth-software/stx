@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
 # STXlib alone, at the commit stxlib.lock pins, installed as the `stxlib`
 # package the stx root installs (../Stxlib.cmake: stxlib::state,
-# stxlib::boundary, stxlib::algorithms, stxlib::mcp and the licences). A
+# stxlib::boundary, stxlib::algorithms, stxlib::mcp, stxlib::dbus,
+# stxlib::audio and the licences). A
 # standalone build of a package that depends on STXlib (stx_vorbis,
 # stx_raster3d, stx_fontpack) finds it with
 # -DCMAKE_PREFIX_PATH=<this install's prefix>; the stx-vorbis workflow

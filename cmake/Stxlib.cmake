@@ -122,7 +122,8 @@ endif()
 # beside itself). The object libraries it compiles into them (mimalloc, the avx2_fma
 # math variant) are carried as objects and need no export of their own.
 # The export names are the ones this file promises (stxlib::state,
-# stxlib::boundary, stxlib::algorithms), not the targets' own names.
+# stxlib::boundary, stxlib::algorithms, and below stxlib::mcp, stxlib::dbus
+# and stxlib::audio), not the targets' own names.
 set_target_properties(stxlib_state PROPERTIES EXPORT_NAME state)
 set_target_properties(stxlib_boundary PROPERTIES EXPORT_NAME boundary)
 set_target_properties(stxlib_algorithms PROPERTIES EXPORT_NAME algorithms)
@@ -147,6 +148,18 @@ endif()
 if(TARGET stxlib_dbus)
     set_target_properties(stxlib_dbus PROPERTIES EXPORT_NAME dbus)
     install(TARGETS stxlib_dbus EXPORT stxlibTargets
+            ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
+endif()
+# stxlib::audio, the device streams, blocking I/O and rate conversion
+# (include/stxlib/audio.hpp): a static library over the algorithms and the
+# boundary. GUI.Forms' Audio component links it privately (its public header
+# shows std types only); a static archive's private link still names it in
+# GUIFormsAudioTargets, so it is installed and exported here. On macOS and
+# Windows it carries its system frameworks and libraries (AudioToolbox,
+# CoreAudio, CoreFoundation; ole32, avrt) in its own link interface.
+if(TARGET stxlib_audio)
+    set_target_properties(stxlib_audio PROPERTIES EXPORT_NAME audio)
+    install(TARGETS stxlib_audio EXPORT stxlibTargets
             ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR})
 endif()
 install(DIRECTORY "${_stx_stxlib_source}/include/stxlib" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})

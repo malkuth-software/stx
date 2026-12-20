@@ -136,6 +136,10 @@
 # link with /noimplib, so no program writes an import library.
 # 0bd2610 is 5a11b87 with fontpack-noimplib 2d0d137: the executable link rule passes no /implib.
 # 3d8ce50 is 0bd2610 with own-libc-controlfp 81f7f0d (the read cases) and fontpack-noimplib 8c2141e (/noimplib in the link rule).
+# 3b5eadf (claude/cascade-2026-12-21) is 98c1cc1 with framebuffer-host bbcdd60 (the
+# framebuffer display surface), stack-protector e18b488, audio-engine 2be2168 (the stereo
+# SIMD resampler and the inventory) and audio-gf 39be76b (stxlib::audio's convert_rate,
+# miniaudio dropped from the Windows header scan).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "bbcdd60d4e1e9356b7ee73e38c758095df696052"
+commit = "3b5eadffe61b0ef1e937c41bd0e42e9081f8c704"
