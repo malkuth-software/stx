@@ -136,10 +136,10 @@
 # link with /noimplib, so no program writes an import library.
 # 0bd2610 is 5a11b87 with fontpack-noimplib 2d0d137: the executable link rule passes no /implib.
 # 3d8ce50 is 0bd2610 with own-libc-controlfp 81f7f0d (the read cases) and fontpack-noimplib 8c2141e (/noimplib in the link rule).
-# 019a409 (claude/cascade-2026-12-21) is 98c1cc1 with framebuffer-host bbcdd60 (the
-# framebuffer display surface), stack-protector e18b488, audio-engine 2be2168 (the stereo
-# SIMD resampler and the inventory) and audio-gf 39be76b (stxlib::audio's convert_rate,
-# miniaudio dropped from the Windows header scan), the open results returned directly, the Windows API headers without miniaudio's roots, the FreeBSD build fixes, and the framebuffer surface's sealed mapping.
+# 9adbe32 (claude/checkpoint-2026-12-20) is the one checkpoint of 2026-12-20 (owner:
+# everything lands at once): the cascade (framebuffer-host, stack-protector, audio-engine,
+# audio-gf, the Windows API headers without miniaudio, the FreeBSD build fixes, the sealed
+# fb0 mapping) with canary-free, state-machines, haiku-host and mcp-skills.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "019a40951775d203c990790393bcc54a0c249ecf"
+commit = "9adbe32d269cf957dfb2cbc934e9e3ed147145c9"
