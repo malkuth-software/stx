@@ -243,6 +243,42 @@ struct PendingMask final {
     Map content_map{};
 };
 
+// The x, y, dx, dy and rotate lists, in that order (SVG 1.1 10.5).
+inline constexpr std::array<std::string_view, 5> place_keys{"x", "y", "dx", "dy", "rotate"};
+
+// How many values a position list holds.
+inline std::size_t list_count(const std::string_view values) noexcept {
+    std::size_t count = 0U;
+    bool inside = false;
+    for (const char character : values) {
+        const bool separator = character == ',' || character == ' ' || character == '\t' || character == '\r' ||
+                               character == '\n';
+        if (!separator && !inside) ++count;
+        inside = !separator;
+    }
+    return count;
+}
+
+// A text element's lists as read once (ReaderTables::text_lists, at
+// inspect): how many values each holds.
+struct TextLists final {
+    std::array<std::uint32_t, 5> tokens{};
+};
+
+// Where a frame's run placing has reached in one of its element's lists:
+// the list (empty for none), the part not yet read, the entry it starts
+// at, and the last value read before it. Runs place an element's
+// characters in order, so each run resumes where the last stopped and a
+// list is read once a frame, not once a run.
+struct PlaceCursor final {
+    std::string_view list{};
+    std::string_view rest{};
+    std::uint32_t tokens{0U};
+    std::int64_t index{0};
+    float last{0.0F};
+    bool any{false};
+};
+
 struct WalkFrame final {
     std::uint32_t node{0U};
     // The next child to visit; 0 for none (node 0 is the root, never a
@@ -282,6 +318,8 @@ struct WalkFrame final {
     std::uint32_t first_segment{0U};
     // The element begins text (text or textArea).
     bool text_root{false};
+    // Its position lists (Walker::place_list).
+    std::array<PlaceCursor, 5> places{};
 };
 
 // One character's place in its text element: the x, y, dx, dy and rotate
@@ -383,6 +421,17 @@ struct SvgFont final {
     std::uint32_t glyph_count{0U};
     std::uint32_t first_kern{0U};
     std::uint32_t kern_count{0U};
+    // Its kerning index (read_fonts): the u1 and g1 entries sorted by key,
+    // the u2 and g2 entries by kern, the u1 ranges in kern order and the
+    // u2 ranges by kern.
+    std::uint32_t first_left_key{0U};
+    std::uint32_t left_key_count{0U};
+    std::uint32_t first_right_key{0U};
+    std::uint32_t right_key_count{0U};
+    std::uint32_t first_left_range{0U};
+    std::uint32_t left_range_count{0U};
+    std::uint32_t first_right_range{0U};
+    std::uint32_t right_range_count{0U};
 };
 
 // arabic-form: 0 for none (any form), then isolated, initial, medial,
@@ -400,6 +449,22 @@ struct SvgGlyph final {
     std::uint8_t orientation{0U};
 };
 
+// One entry of a kern's u1, u2, g1 or g2 list naming a glyph: by its
+// unicode text (kind 0) or its glyph name (kind 1); `kern` indexes
+// ReaderTables::kerns.
+struct KernKey final {
+    std::string_view key{};
+    std::uint32_t kern{0U};
+    std::uint8_t kind{0U};
+};
+
+// A U+ range of a kern's u1 or u2 list.
+struct KernRange final {
+    std::uint32_t from{0U};
+    std::uint32_t to{0U};
+    std::uint32_t kern{0U};
+};
+
 struct SvgKern final {
     std::string_view u1{};
     std::string_view u2{};
@@ -408,6 +473,112 @@ struct SvgKern final {
     float k{0.0F};
     bool vertical{false};
 };
+
+// A glyph's index key: its unicode text's first four bytes (fewer when it
+// is shorter), with their count above them. A text begins with a glyph's
+// only if it begins with the glyph's key, so a lookup reads the buckets of
+// its own first one to four bytes.
+inline std::uint64_t glyph_key(const std::string_view unicode) noexcept {
+    const std::size_t bytes = unicode.size() < 4U ? unicode.size() : 4U;
+    std::uint64_t key = static_cast<std::uint64_t>(bytes) << 32U;
+    for (std::size_t index = 0U; index < bytes; ++index) {
+        key |= static_cast<std::uint64_t>(static_cast<unsigned char>(unicode[index])) << (8U * (3U - index));
+    }
+    return key;
+}
+
+// glyph_order's order: by key, then document order.
+struct GlyphOrder final {
+    std::span<const SvgGlyph> glyphs{};
+    bool operator()(const std::uint32_t left, const std::uint32_t right) const noexcept {
+        const std::uint64_t left_key = glyph_key(glyphs[left].unicode);
+        const std::uint64_t right_key = glyph_key(glyphs[right].unicode);
+        if (left_key != right_key) return left_key < right_key;
+        return left < right;
+    }
+};
+
+// The first position of `order` whose glyph's key is at least `key`
+// (past it, with `upper`).
+inline std::size_t glyph_bound(const std::span<const SvgGlyph> glyphs, const std::span<const std::uint32_t> order,
+                               const std::uint64_t key, const bool upper) noexcept {
+    std::size_t low = 0U;
+    std::size_t high = order.size();
+    while (low < high) {
+        const std::size_t middle = low + (high - low) / 2U;
+        const std::uint64_t here = glyph_key(glyphs[order[middle]].unicode);
+        if (here < key || (upper && here == key)) {
+            low = middle + 1U;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+// A font's first-side entries: by kind, key, then kern.
+struct LeftKeyOrder final {
+    bool operator()(const KernKey& left, const KernKey& right) const noexcept {
+        if (left.kind != right.kind) return left.kind < right.kind;
+        if (left.key != right.key) return left.key < right.key;
+        return left.kern < right.kern;
+    }
+};
+
+// A font's second-side entries: by kern, kind, then key.
+struct RightKeyOrder final {
+    bool operator()(const KernKey& left, const KernKey& right) const noexcept {
+        if (left.kern != right.kern) return left.kern < right.kern;
+        if (left.kind != right.kind) return left.kind < right.kind;
+        return left.key < right.key;
+    }
+};
+
+struct RangeOrder final {
+    bool operator()(const KernRange& left, const KernRange& right) const noexcept {
+        if (left.kern != right.kern) return left.kern < right.kern;
+        return left.from < right.from;
+    }
+};
+
+// The first first-side entry at or past (kind, key) (past it, with `upper`).
+inline std::size_t key_bound(const std::span<const KernKey> keys, const std::uint8_t kind, const std::string_view key,
+                             const bool upper) noexcept {
+    std::size_t low = 0U;
+    std::size_t high = keys.size();
+    while (low < high) {
+        const std::size_t middle = low + (high - low) / 2U;
+        const KernKey& here = keys[middle];
+        const bool before = here.kind < kind || (here.kind == kind && here.key < key);
+        const bool same = here.kind == kind && here.key == key;
+        if (before || (upper && same)) {
+            low = middle + 1U;
+        } else {
+            high = middle;
+        }
+    }
+    return low;
+}
+
+// Whether the second-side entries hold (kern, kind, key).
+inline bool right_key_found(const std::span<const KernKey> keys, const std::uint32_t kern, const std::uint8_t kind,
+                            const std::string_view key) noexcept {
+    std::size_t low = 0U;
+    std::size_t high = keys.size();
+    while (low < high) {
+        const std::size_t middle = low + (high - low) / 2U;
+        const KernKey& here = keys[middle];
+        const bool before = here.kern < kern || (here.kern == kern && (here.kind < kind ||
+                                                                      (here.kind == kind && here.key < key)));
+        if (before) {
+            low = middle + 1U;
+        } else {
+            high = middle;
+        }
+    }
+    const bool found = low < keys.size() && keys[low].kern == kern && keys[low].kind == kind && keys[low].key == key;
+    return found;
+}
 
 // Where an SVG font's glyph goes: its origin, its turn, the user units of
 // a font unit (along the line, `along` times the glyph scale) and the
@@ -467,8 +638,30 @@ struct Frames final {
 };
 
 // What inspect() lays out in the work block.
+// A node's computed style and the parent style it was computed under, with
+// what computing it skipped: a later visit under the same parent style
+// takes it whole (Walker::compute_style). The style is a function of the
+// node and its parent's style, so it is the same style.
+struct StyleMemo final {
+    bool computed{false};
+    Style parent{};
+    Style style{};
+    Diagnostics skipped{};
+};
+
 struct ReaderTables final {
     std::span<Tag> tags{};
+    // One a node when elements are visited more than once a walk (a use or
+    // a mask); empty otherwise, where each visit computes.
+    std::span<StyleMemo> styles{};
+    // One a node when text is laid out (TextLists); empty otherwise.
+    std::span<TextLists> text_lists{};
+    // SVG font indexes (read_fonts): each font's glyphs sorted by the
+    // first bytes of their unicode text (glyph_key), in its glyph range;
+    // and its kerning entries.
+    std::span<std::uint32_t> glyph_order{};
+    std::span<KernKey> kern_keys{};
+    std::span<KernRange> kern_ranges{};
     std::span<float> advances{};
     std::span<TextPosition> positions{};
     std::span<CharacterPlace> places{};
@@ -887,7 +1080,35 @@ private:
         return false;
     }
 
+    // The node's style under `parent`: remembered per node, so a visit
+    // under the parent style of the last one (every use instance of an
+    // unstyled use) costs no reading of the node's declarations. What the
+    // computation skipped is counted again at each visit, as before.
     void compute_style(const std::uint32_t node, const Style& parent, Style& style) noexcept {
+        if (node >= tables_.styles.size()) {
+            compute_style_once(node, parent, style);
+            return;
+        }
+        StyleMemo& memo = tables_.styles[node];
+        if (!memo.computed || !same_style(memo.parent, parent)) {
+            const Diagnostics before = diagnostics_;
+            compute_style_once(node, parent, memo.style);
+            for (std::size_t kind = 0U; kind < memo.skipped.counts.size(); ++kind) {
+                memo.skipped.counts[kind] = diagnostics_.counts[kind] - before.counts[kind];
+                diagnostics_.counts[kind] = before.counts[kind];
+            }
+            memo.parent = parent;
+            memo.computed = true;
+        }
+        for (std::size_t kind = 0U; kind < memo.skipped.counts.size(); ++kind) {
+            std::uint32_t& count = diagnostics_.counts[kind];
+            const std::uint32_t room = 0xFFFFFFFFU - count;
+            count = memo.skipped.counts[kind] < room ? count + memo.skipped.counts[kind] : 0xFFFFFFFFU;
+        }
+        style = memo.style;
+    }
+
+    void compute_style_once(const std::uint32_t node, const Style& parent, Style& style) noexcept {
         style = inherit_from(parent);
         const std::size_t count = nodes_.attribute_count(node);
         std::string_view id{};
@@ -1171,7 +1392,7 @@ private:
     void open_text(std::uint32_t node, TextKind kind, const WalkFrame& parent, WalkFrame& frame) noexcept;
     std::string_view collapsed(std::string_view raw, bool preserve) noexcept;
     Places resolve_places(std::uint32_t count, std::uint32_t& reach) noexcept;
-    bool place_list(const WalkFrame& holder, std::size_t key, std::string_view values, std::uint32_t count) noexcept;
+    bool place_list(WalkFrame& holder, std::size_t key, std::uint32_t count) noexcept;
     void run_positions(std::uint32_t first, std::uint32_t end, bool keep_first, TextStyle& text) noexcept;
     bool path_style(std::uint32_t path_node, const WalkFrame& frame, TextStyle& text) noexcept;
     void text_node(std::uint32_t node, const WalkFrame& frame) noexcept;
@@ -1201,6 +1422,7 @@ private:
     [[nodiscard]] std::uint32_t font_for(const TextStyle& text) const noexcept;
     [[nodiscard]] std::uint32_t svg_glyph(const SvgFont& font, std::string_view value, std::size_t at,
                                           const TextStyle& text, std::size_t& used) const noexcept;
+    [[nodiscard]] bool kern_names_right(const SvgFont& font, std::uint32_t kern, const SvgGlyph& glyph) const noexcept;
     [[nodiscard]] float svg_kerning(const SvgFont& font, std::uint32_t left, std::uint32_t right,
                                     bool vertical) const noexcept;
     bool svg_font_run(std::string_view value, const TextStyle& text, TextOutline& outline, const WalkFrame* frame,
@@ -2076,6 +2298,14 @@ TextStyle Walker::run_style(const WalkFrame& frame) const noexcept {
 // element, so this element's first character comes after it.
 void Walker::open_text(const std::uint32_t node, const TextKind kind, const WalkFrame& parent,
                        WalkFrame& frame) noexcept {
+    // Its position lists, counted once at inspect.
+    for (std::size_t key = 0U; key < place_keys.size(); ++key) {
+        PlaceCursor& cursor = frame.places[key];
+        cursor = PlaceCursor{};
+        cursor.list = trimmed(nodes_.attribute(node, place_keys[key]));
+        cursor.rest = cursor.list;
+        cursor.tokens = tables_.text_lists[node].tokens[key];
+    }
     frame.text_path = parent.text_content ? parent.text_path : no_index;
     if (kind == TextKind::text || kind == TextKind::text_area) {
         finish_chunk();
@@ -2187,21 +2417,6 @@ std::size_t next_character(const std::string_view value, std::size_t at) noexcep
     return at;
 }
 
-constexpr std::array<std::string_view, 5> place_keys{"x", "y", "dx", "dy", "rotate"};
-
-// How many values a position list holds.
-std::size_t list_count(const std::string_view values) noexcept {
-    std::size_t count = 0U;
-    bool inside = false;
-    for (const char character : values) {
-        const bool separator = character == ',' || character == ' ' || character == '\t' || character == '\r' ||
-                               character == '\n';
-        if (!separator && !inside) ++count;
-        inside = !separator;
-    }
-    return count;
-}
-
 // The places of the run's characters, [characters_, characters_ + count)
 // of the text element: none when no open element has a position list.
 // `reach` is how many of them a list can reach (a rotate list reaches
@@ -2215,9 +2430,9 @@ Walker::Places Walker::resolve_places(const std::uint32_t count, std::uint32_t& 
         const std::int64_t offset = static_cast<std::int64_t>(characters_) -
                                     static_cast<std::int64_t>(holder.first_character);
         for (std::size_t key = 0U; key < place_keys.size(); ++key) {
-            const std::string_view list = trimmed(nodes_.attribute(holder.node, place_keys[key]));
-            if (list.empty()) continue;
-            const std::int64_t values = static_cast<std::int64_t>(list_count(list));
+            const PlaceCursor& cursor = holder.places[key];
+            if (cursor.list.empty()) continue;
+            const std::int64_t values = static_cast<std::int64_t>(cursor.tokens);
             const std::int64_t reached = key == 4U ? static_cast<std::int64_t>(count) : values - offset;
             const std::int64_t bounded = reached < static_cast<std::int64_t>(count) ? reached :
                                                                                      static_cast<std::int64_t>(count);
@@ -2229,11 +2444,10 @@ Walker::Places Walker::resolve_places(const std::uint32_t count, std::uint32_t& 
     for (std::uint32_t index = 0U; index < reach; ++index) tables_.places[index] = CharacterPlace{};
     for (std::size_t key = 0U; key < place_keys.size(); ++key) {
         for (std::size_t at = top_; at > 0U; --at) {
-            const WalkFrame& holder = tables_.frames[at - 1U];
+            WalkFrame& holder = tables_.frames[at - 1U];
             if (!holder.text_content) break;
-            const std::string_view list = trimmed(nodes_.attribute(holder.node, place_keys[key]));
-            if (list.empty()) continue;
-            if (!place_list(holder, key, list, reach)) return Places::refused;
+            if (holder.places[key].list.empty()) continue;
+            if (!place_list(holder, key, reach)) return Places::refused;
         }
     }
     return Places::placed;
@@ -2243,16 +2457,32 @@ Walker::Places Walker::resolve_places(const std::uint32_t count, std::uint32_t& 
 // element's character i. A character already placed by a nearer element
 // keeps that place. rotate's last value holds for the element's
 // characters past its list.
-bool Walker::place_list(const WalkFrame& holder, const std::size_t key, std::string_view values,
-                        const std::uint32_t count) noexcept {
+//
+// The entries before the run's first character are read as well (their
+// values are checked, and rotate's last value carries), but a frame's runs
+// come in character order, so the frame's cursor holds what earlier runs
+// read and this one resumes there: an entry is read once a frame. What an
+// entry refuses is not passed, so a later run meets it again, as it did
+// when every run read the list from its start.
+bool Walker::place_list(WalkFrame& holder, const std::size_t key, const std::uint32_t count) noexcept {
     const std::uint8_t bit = static_cast<std::uint8_t>(1U << key);
     // The list entry of the run's first character (negative when that
     // character is a space carried from before the element).
     const std::int64_t offset = static_cast<std::int64_t>(characters_) -
                                 static_cast<std::int64_t>(holder.first_character);
-    std::int64_t index = 0;
-    float last = 0.0F;
-    bool any = false;
+    PlaceCursor& cursor = holder.places[key];
+    // The cursor stands for this run only when every entry it passed lies
+    // before the run's characters (always, as characters only grow).
+    if (cursor.index != 0 && cursor.index > offset) {
+        cursor.rest = cursor.list;
+        cursor.index = 0;
+        cursor.last = 0.0F;
+        cursor.any = false;
+    }
+    std::string_view values = cursor.rest;
+    std::int64_t index = cursor.index;
+    float last = cursor.last;
+    bool any = cursor.any;
     while (!values.empty()) {
         const std::int64_t character = index - offset;
         if (character >= static_cast<std::int64_t>(count)) break;
@@ -2289,12 +2519,20 @@ bool Walker::place_list(const WalkFrame& holder, const std::size_t key, std::str
             }
         }
         ++index;
-        if (end == std::string_view::npos) break;
-        values = trimmed(values.substr(end));
-        if (values.starts_with(',')) {
-            values = trimmed(values.substr(1));
-            if (values.empty()) return false;
+        if (end == std::string_view::npos) {
+            values = std::string_view();
+        } else {
+            values = trimmed(values.substr(end));
+            if (values.starts_with(',')) {
+                values = trimmed(values.substr(1));
+                // Refused at this entry: the cursor stays before it.
+                if (values.empty()) return false;
+            }
         }
+        cursor.rest = values;
+        cursor.index = index;
+        cursor.last = last;
+        cursor.any = any;
     }
     if (key == 4U && any) {
         const std::int64_t first = index - offset > 0 ? index - offset : 0;
@@ -3025,43 +3263,6 @@ std::uint32_t hex_value(const std::string_view digits, const char wildcard) noex
     return value;
 }
 
-// Whether an hkern u1 or u2 list (characters, or U+ ranges with ? as a
-// wildcard digit) holds a glyph's unicode.
-bool unicode_listed(std::string_view list, const std::string_view unicode) noexcept {
-    if (unicode.empty()) return false;
-    std::size_t bytes = 0U;
-    const std::uint32_t scalar = first_scalar(unicode, bytes);
-    const bool single = bytes == unicode.size();
-    while (!list.empty()) {
-        const std::size_t comma = list.find(',');
-        const std::string_view entry = trimmed(list.substr(0U, comma));
-        list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1U);
-        if (entry.size() > 2U && (entry[0] == 'U' || entry[0] == 'u') && entry[1] == '+') {
-            const std::string_view range = entry.substr(2U);
-            const std::size_t dash = range.find('-');
-            const std::string_view low = range.substr(0U, dash);
-            const std::string_view high = dash == std::string_view::npos ? low : range.substr(dash + 1U);
-            const std::uint32_t from = hex_value(low, '0');
-            const std::uint32_t to = hex_value(high, 'f');
-            if (single && from != 0xFFFFFFFFU && to != 0xFFFFFFFFU && scalar >= from && scalar <= to) return true;
-        } else if (entry == unicode) {
-            return true;
-        }
-    }
-    return false;
-}
-
-bool name_listed(std::string_view list, const std::string_view name) noexcept {
-    if (name.empty()) return false;
-    while (!list.empty()) {
-        const std::size_t comma = list.find(',');
-        const std::string_view entry = trimmed(list.substr(0U, comma));
-        list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1U);
-        if (entry == name) return true;
-    }
-    return false;
-}
-
 } // namespace
 
 // The SVG font a run takes: the first family of its list that names one,
@@ -3117,18 +3318,66 @@ std::uint32_t Walker::svg_glyph(const SvgFont& font, const std::string_view valu
                                 static_cast<Joining>(join_after_))
                : arabic_form_at(value, at, scalar, bytes, Joining::none, Joining::none);
     const std::string_view rest = value.substr(at);
-    for (std::uint32_t index = 0U; index < font.glyph_count; ++index) {
-        const SvgGlyph& glyph = tables_.glyphs[font.first_glyph + index];
+    // The glyphs whose text can begin `rest`: those keyed by its first one,
+    // two or three bytes (their whole text) and those whose first four are
+    // its first four. Each bucket is in document order, so the first of
+    // them in document order that fits is the glyph, as in a walk of all.
+    const std::span<const std::uint32_t> order = tables_.glyph_order.subspan(font.first_glyph, font.glyph_count);
+    std::array<std::size_t, 4> heads{};
+    std::array<std::size_t, 4> ends{};
+    const std::size_t prefixes = rest.size() < 4U ? rest.size() : 4U;
+    for (std::size_t length = 1U; length <= prefixes; ++length) {
+        const std::uint64_t key = glyph_key(rest.substr(0U, length));
+        heads[length - 1U] = glyph_bound(tables_.glyphs, order, key, false);
+        ends[length - 1U] = glyph_bound(tables_.glyphs, order, key, true);
+    }
+    while (true) {
+        std::size_t bucket = prefixes;
+        for (std::size_t at_bucket = 0U; at_bucket < prefixes; ++at_bucket) {
+            if (heads[at_bucket] == ends[at_bucket]) continue;
+            if (bucket == prefixes || order[heads[at_bucket]] < order[heads[bucket]]) bucket = at_bucket;
+        }
+        if (bucket == prefixes) break;
+        const std::uint32_t index = order[heads[bucket]];
+        ++heads[bucket];
+        const SvgGlyph& glyph = tables_.glyphs[index];
         if (glyph.unicode.empty() || !rest.starts_with(glyph.unicode)) continue;
         if (glyph.form != 0U && form != 0U && glyph.form != form) continue;
         if (glyph.form > 1U && form == 0U) continue;
         if (glyph.orientation != 0U && (glyph.orientation == 2U) != text.vertical) continue;
         if (!glyph.language.empty() && !language_fits(glyph.language, text.language)) continue;
         used = glyph.unicode.size();
-        return font.first_glyph + index;
+        return index;
     }
     used = bytes == 0U ? 1U : bytes;
     return font.missing;
+}
+
+// Whether kern `kern`'s second side (u2 or g2) names `glyph`.
+bool Walker::kern_names_right(const SvgFont& font, const std::uint32_t kern, const SvgGlyph& glyph) const noexcept {
+    const std::span<const KernKey> keys = tables_.kern_keys.subspan(font.first_right_key, font.right_key_count);
+    if (!glyph.unicode.empty() && right_key_found(keys, kern, 0U, glyph.unicode)) return true;
+    if (!glyph.name.empty() && right_key_found(keys, kern, 1U, glyph.name)) return true;
+    if (glyph.unicode.empty()) return false;
+    std::size_t bytes = 0U;
+    const std::uint32_t scalar = first_scalar(glyph.unicode, bytes);
+    if (bytes != glyph.unicode.size()) return false;
+    const std::span<const KernRange> ranges =
+        tables_.kern_ranges.subspan(font.first_right_range, font.right_range_count);
+    std::size_t low = 0U;
+    std::size_t high = ranges.size();
+    while (low < high) {
+        const std::size_t middle = low + (high - low) / 2U;
+        if (ranges[middle].kern < kern) {
+            low = middle + 1U;
+        } else {
+            high = middle;
+        }
+    }
+    for (std::size_t at = low; at < ranges.size() && ranges[at].kern == kern; ++at) {
+        if (scalar >= ranges[at].from && scalar <= ranges[at].to) return true;
+    }
+    return false;
 }
 
 // The kerning between two glyphs, in font units (hkern, or vkern in
@@ -3138,12 +3387,37 @@ float Walker::svg_kerning(const SvgFont& font, const std::uint32_t left, const s
     if (left == no_index || right == no_index) return 0.0F;
     const SvgGlyph& first = tables_.glyphs[left];
     const SvgGlyph& second = tables_.glyphs[right];
-    for (std::uint32_t index = 0U; index < font.kern_count; ++index) {
-        const SvgKern& kern = tables_.kerns[font.first_kern + index];
-        if (kern.vertical != vertical) continue;
-        const bool one = unicode_listed(kern.u1, first.unicode) || name_listed(kern.g1, first.name);
-        const bool two = unicode_listed(kern.u2, second.unicode) || name_listed(kern.g2, second.name);
-        if (one && two) return kern.k;
+    // The kerns whose first side names the left glyph, from the index: its
+    // unicode text's entries, its name's, and the u1 ranges that hold it,
+    // each in kern order and merged, so the first that names the right
+    // glyph on its second side is the first pair, as in a walk of all.
+    const std::span<const KernKey> left_keys = tables_.kern_keys.subspan(font.first_left_key, font.left_key_count);
+    const std::span<const KernRange> left_ranges =
+        tables_.kern_ranges.subspan(font.first_left_range, font.left_range_count);
+    std::size_t text_at = first.unicode.empty() ? 0U : key_bound(left_keys, 0U, first.unicode, false);
+    const std::size_t text_end = first.unicode.empty() ? 0U : key_bound(left_keys, 0U, first.unicode, true);
+    std::size_t name_at = first.name.empty() ? 0U : key_bound(left_keys, 1U, first.name, false);
+    const std::size_t name_end = first.name.empty() ? 0U : key_bound(left_keys, 1U, first.name, true);
+    std::size_t bytes = 0U;
+    const std::uint32_t scalar = first.unicode.empty() ? 0U : first_scalar(first.unicode, bytes);
+    const bool single = !first.unicode.empty() && bytes == first.unicode.size();
+    std::size_t range_at = 0U;
+    while (true) {
+        while (range_at < left_ranges.size() &&
+               !(single && scalar >= left_ranges[range_at].from && scalar <= left_ranges[range_at].to)) {
+            ++range_at;
+        }
+        std::uint32_t kern = no_index;
+        if (text_at < text_end) kern = left_keys[text_at].kern;
+        if (name_at < name_end && left_keys[name_at].kern < kern) kern = left_keys[name_at].kern;
+        if (range_at < left_ranges.size() && left_ranges[range_at].kern < kern) kern = left_ranges[range_at].kern;
+        if (kern == no_index) break;
+        if (text_at < text_end && left_keys[text_at].kern == kern) ++text_at;
+        if (name_at < name_end && left_keys[name_at].kern == kern) ++name_at;
+        if (range_at < left_ranges.size() && left_ranges[range_at].kern == kern) ++range_at;
+        const SvgKern& pair = tables_.kerns[kern];
+        if (pair.vertical != vertical) continue;
+        if (kern_names_right(font, kern, second)) return pair.k;
     }
     return 0.0F;
 }
@@ -4015,7 +4289,80 @@ SvgGlyph glyph_of(const Nodes& nodes, const std::uint32_t node, const SvgFont& f
 // The SVG fonts (SVG 1.1 20) into the font tables: each font with its
 // font-face (family and metrics), its missing-glyph, its glyphs in
 // document order and its hkern and vkern pairs.
+// One side of a kern into the index: the comma-separated entries of its
+// u list (texts as keys; U+ ranges, with ? as a wildcard digit, as
+// ranges) and of its g list (names as keys). A range that does not read
+// names nothing; a range holds only a glyph whose text is one character.
+void index_kern_side(const std::string_view unicodes, const std::string_view names, const std::uint32_t kern,
+                     ReaderTables& tables, std::size_t& keys, std::size_t& ranges) noexcept {
+    std::string_view list = unicodes;
+    while (!list.empty()) {
+        const std::size_t comma = list.find(',');
+        const std::string_view entry = trimmed(list.substr(0U, comma));
+        list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1U);
+        if (entry.size() > 2U && (entry[0] == 'U' || entry[0] == 'u') && entry[1] == '+') {
+            const std::string_view range = entry.substr(2U);
+            const std::size_t dash = range.find('-');
+            const std::string_view low = range.substr(0U, dash);
+            const std::string_view high = dash == std::string_view::npos ? low : range.substr(dash + 1U);
+            const std::uint32_t from = hex_value(low, '0');
+            const std::uint32_t to = hex_value(high, 'f');
+            if (from != 0xFFFFFFFFU && to != 0xFFFFFFFFU && ranges < tables.kern_ranges.size()) {
+                tables.kern_ranges[ranges] = KernRange{from, to, kern};
+                ++ranges;
+            }
+        } else if (!entry.empty() && keys < tables.kern_keys.size()) {
+            tables.kern_keys[keys] = KernKey{entry, kern, 0U};
+            ++keys;
+        }
+    }
+    list = names;
+    while (!list.empty()) {
+        const std::size_t comma = list.find(',');
+        const std::string_view entry = trimmed(list.substr(0U, comma));
+        list = comma == std::string_view::npos ? std::string_view() : list.substr(comma + 1U);
+        if (!entry.empty() && keys < tables.kern_keys.size()) {
+            tables.kern_keys[keys] = KernKey{entry, kern, 1U};
+            ++keys;
+        }
+    }
+}
+
+// A font's glyph and kerning indexes (SvgFont, ReaderTables), built once.
+void index_font(SvgFont& font, ReaderTables& tables, std::size_t& keys, std::size_t& ranges) noexcept {
+    for (std::uint32_t index = 0U; index < font.glyph_count; ++index) {
+        tables.glyph_order[font.first_glyph + index] = font.first_glyph + index;
+    }
+    const std::span<std::uint32_t> order = tables.glyph_order.subspan(font.first_glyph, font.glyph_count);
+    std::sort(order.begin(), order.end(), GlyphOrder{tables.glyphs});
+    font.first_left_key = static_cast<std::uint32_t>(keys);
+    font.first_left_range = static_cast<std::uint32_t>(ranges);
+    for (std::uint32_t index = 0U; index < font.kern_count; ++index) {
+        const SvgKern& kern = tables.kerns[font.first_kern + index];
+        index_kern_side(kern.u1, kern.g1, font.first_kern + index, tables, keys, ranges);
+    }
+    font.left_key_count = static_cast<std::uint32_t>(keys) - font.first_left_key;
+    font.left_range_count = static_cast<std::uint32_t>(ranges) - font.first_left_range;
+    font.first_right_key = static_cast<std::uint32_t>(keys);
+    font.first_right_range = static_cast<std::uint32_t>(ranges);
+    for (std::uint32_t index = 0U; index < font.kern_count; ++index) {
+        const SvgKern& kern = tables.kerns[font.first_kern + index];
+        index_kern_side(kern.u2, kern.g2, font.first_kern + index, tables, keys, ranges);
+    }
+    font.right_key_count = static_cast<std::uint32_t>(keys) - font.first_right_key;
+    font.right_range_count = static_cast<std::uint32_t>(ranges) - font.first_right_range;
+    const std::span<KernKey> left = tables.kern_keys.subspan(font.first_left_key, font.left_key_count);
+    std::sort(left.begin(), left.end(), LeftKeyOrder{});
+    const std::span<KernKey> right = tables.kern_keys.subspan(font.first_right_key, font.right_key_count);
+    std::sort(right.begin(), right.end(), RightKeyOrder{});
+    // The first-side ranges stay in kern order (they are added so).
+    const std::span<KernRange> right_ranges = tables.kern_ranges.subspan(font.first_right_range, font.right_range_count);
+    std::sort(right_ranges.begin(), right_ranges.end(), RangeOrder{});
+}
+
 void read_fonts(const Nodes& nodes, ReaderTables& tables) noexcept {
+    std::size_t keys = 0U;
+    std::size_t ranges = 0U;
     std::size_t fonts = 0U;
     std::size_t glyphs = 0U;
     std::size_t kerns = 0U;
@@ -4082,6 +4429,7 @@ void read_fonts(const Nodes& nodes, ReaderTables& tables) noexcept {
         font.glyph_count = static_cast<std::uint32_t>(glyphs) - font.first_glyph;
         font.kern_count = static_cast<std::uint32_t>(kerns) - font.first_kern;
         if (!font.family.empty()) {
+            index_font(font, tables, keys, ranges);
             tables.fonts[fonts] = font;
             ++fonts;
         }
@@ -4253,6 +4601,14 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, co
             if (measured.point_count > census.path_points) census.path_points = measured.point_count;
         } else if (font_part == detail::FontPart::kern) {
             ++census.kerns;
+            // Its list entries for the kerning index: at most one more
+            // than the commas of each list.
+            constexpr std::array<std::string_view, 4> lists{"u1", "u2", "g1", "g2"};
+            for (const std::string_view list_name : lists) {
+                const std::string_view list = nodes.attribute(node, list_name);
+                if (list.empty()) continue;
+                census.kern_entries += static_cast<std::size_t>(std::count(list.begin(), list.end(), ',')) + 1U;
+            }
         }
         if (tag == Tag::use || tag == Tag::mask) { expands = true; }
         if ((tag == Tag::text || tag == Tag::anchor) && text) {
@@ -4351,6 +4707,8 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, co
     }
     if (!expands) {
         census.frames = std::min(census.frames, std::min<std::size_t>(census.nodes, limits.depth) + 2U);
+    } else {
+        census.styles = census.nodes;
     }
     return census;
 }
@@ -4358,6 +4716,11 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, co
 struct WorkLayout final {
     std::size_t tables{0U};
     std::size_t tags{0U};
+    std::size_t styles{0U};
+    std::size_t text_lists{0U};
+    std::size_t glyph_order{0U};
+    std::size_t kern_keys{0U};
+    std::size_t kern_ranges{0U};
     std::size_t advances{};
     std::size_t positions{};
     std::size_t places{};
@@ -4418,8 +4781,18 @@ WorkLayout layout_of(const Census& census) noexcept {
     at += detail::rounded16(census.glyphs * sizeof(detail::SvgGlyph));
     layout.kerns = at;
     at += detail::rounded16(census.kerns * sizeof(detail::SvgKern));
+    layout.glyph_order = at;
+    at += detail::rounded16(census.glyphs * sizeof(std::uint32_t));
+    layout.kern_keys = at;
+    at += detail::rounded16(census.kern_entries * sizeof(detail::KernKey));
+    layout.kern_ranges = at;
+    at += detail::rounded16(census.kern_entries * sizeof(detail::KernRange));
     layout.tags = at;
     at += detail::rounded16(census.nodes * sizeof(Tag));
+    layout.styles = at;
+    at += detail::rounded16(census.styles * sizeof(detail::StyleMemo));
+    layout.text_lists = at;
+    at += detail::rounded16((census.chunks != 0U ? census.nodes : 0U) * sizeof(detail::TextLists));
     layout.ids = at;
     at += detail::rounded16(census.ids * sizeof(IdEntry));
     layout.rules = at;
@@ -4548,7 +4921,13 @@ ReadFailure Reader::inspect(const std::span<std::byte> work_block) noexcept {
     tables.fonts = carve<detail::SvgFont>(work_block, layout.fonts, census.fonts);
     tables.glyphs = carve<detail::SvgGlyph>(work_block, layout.glyphs, census.glyphs);
     tables.kerns = carve<detail::SvgKern>(work_block, layout.kerns, census.kerns);
+    tables.glyph_order = carve<std::uint32_t>(work_block, layout.glyph_order, census.glyphs);
+    tables.kern_keys = carve<detail::KernKey>(work_block, layout.kern_keys, census.kern_entries);
+    tables.kern_ranges = carve<detail::KernRange>(work_block, layout.kern_ranges, census.kern_entries);
     tables.tags = carve<Tag>(work_block, layout.tags, census.nodes);
+    tables.styles = carve<detail::StyleMemo>(work_block, layout.styles, census.styles);
+    tables.text_lists =
+        carve<detail::TextLists>(work_block, layout.text_lists, census.chunks != 0U ? census.nodes : 0U);
     tables.ids = carve<IdEntry>(work_block, layout.ids, census.ids);
     tables.rules = carve<Rule>(work_block, layout.rules, census.rules);
     tables.paths = carve<PathEntry>(work_block, layout.paths, census.shapes);
@@ -4568,6 +4947,13 @@ ReadFailure Reader::inspect(const std::span<std::byte> work_block) noexcept {
         }
         const Tag tag = detail::classify(nodes.name(node));
         tables.tags[node] = tag;
+        // Text content's position lists, counted once for every visit.
+        if ((tag == Tag::text || tag == Tag::anchor) && node < tables.text_lists.size()) {
+            for (std::size_t key = 0U; key < detail::place_keys.size(); ++key) {
+                const std::string_view list = detail::trimmed(nodes.attribute(node, detail::place_keys[key]));
+                tables.text_lists[node].tokens[key] = static_cast<std::uint32_t>(detail::list_count(list));
+            }
+        }
         bool has_id = false;
         const std::string_view id = nodes.attribute(node, "id", has_id);
         if (has_id && ids < tables.ids.size()) {
