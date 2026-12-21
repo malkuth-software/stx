@@ -318,7 +318,9 @@ struct PathJob final {
         scratch.reserve(area_size(area), static_cast<std::size_t>((*path).countPoints()));
     }
     kernels::GeneratorStatus run(Scratch& scratch) const {
-        return kernels::path_coverage(map, *path, edges, area, scratch);
+        const kernels::MappedPath device = kernels::device_path(map, *path, scratch);
+        if (device.status != kernels::GeneratorStatus::written) return device.status;
+        return kernels::path_coverage(device.path, edges, area, scratch);
     }
 };
 
@@ -331,7 +333,9 @@ struct StrokeJob final {
         scratch.reserve(area_size(area), static_cast<std::size_t>((*stroke).outline().countPoints()));
     }
     kernels::GeneratorStatus run(Scratch& scratch) const {
-        return kernels::stroke_coverage(map, *stroke, area, scratch);
+        const kernels::MappedPath device = kernels::device_path(map, *stroke, scratch);
+        if (device.status != kernels::GeneratorStatus::written) return device.status;
+        return kernels::stroke_coverage(device.path, area, scratch);
     }
 };
 
@@ -522,8 +526,9 @@ SkRRect whole_rows_rrect(corpus::Sequence& sequence, const SkRect& bounds) {
 kernels::GeneratorStatus whole_conversion(const SkPath& path, const kernels::Edges edges, const SkIRect& area,
                                           kernels::CoverageScratch& scratch) {
     scratch.reserve(area_size(area), static_cast<std::size_t>(path.countPoints()));
-    const kernels::GeneratorStatus status =
-        kernels::path_coverage(kernels::identity_map(), path, edges, area, scratch);
+    const kernels::MappedPath device = kernels::device_path(kernels::identity_map(), path, scratch);
+    if (device.status != kernels::GeneratorStatus::written) return device.status;
+    const kernels::GeneratorStatus status = kernels::path_coverage(device.path, edges, area, scratch);
     return status;
 }
 
@@ -1428,8 +1433,7 @@ bool check_refusals() {
     const SkPath oval = builder.detach();
     kernels::CoverageScratch roomy;
     roomy.reserve(area_size(area), 2U);
-    passed = passed && kernels::path_coverage(map, oval, kernels::Edges::antialiased, area, roomy) ==
-                           kernels::GeneratorStatus::scratch_too_small;
+    passed = passed && kernels::device_path(map, oval, roomy).status == kernels::GeneratorStatus::scratch_too_small;
     passed = passed && kernels::rrect_coverage(map, rrect, kernels::Edges::antialiased, SkIRect::MakeEmpty(), roomy) ==
                            kernels::GeneratorStatus::invalid;
     kernels::DeviceMap broken = map;
@@ -1445,7 +1449,7 @@ bool check_refusals() {
                            kernels::GeneratorStatus::nothing;
     passed = passed && roomy.view().pixels.empty();
     kernels::PreparedStrokeOutline unprepared;
-    passed = passed && kernels::stroke_coverage(map, unprepared, area, roomy) == kernels::GeneratorStatus::invalid;
+    passed = passed && kernels::device_path(map, unprepared, roomy).status == kernels::GeneratorStatus::invalid;
     kernels::PixelScratch pixels;
     pixels.reserve(8U);
     kernels::PreparedRamp ramp;
@@ -1491,12 +1495,71 @@ bool check_refusals() {
     return passed;
 }
 
+// The device boundary, as a class: whatever a source holds, no point a
+// converter takes is non-finite or beyond device_coordinate_limit once
+// mapped. Finite source points that the map sends to infinity (the SVG
+// chain of the 2026-12-20 audit, R-005), points just past the limit, and
+// shapes of every kind that reach the converters through a DevicePath
+// (paths, stroke outlines, rings) are refused; points just inside it are
+// taken.
+bool check_device_limits() {
+    const SkIRect area = SkIRect::MakeXYWH(1000, 0, 64, 64);
+    kernels::CoverageScratch scratch;
+    scratch.reserve(area_size(area), 16U);
+    kernels::DeviceMap doubled = kernels::identity_map();
+    doubled.scale_x = 2.0F;
+    doubled.scale_y = 2.0F;
+    doubled.translate_x = 1000.0F;
+    const float limit = static_cast<float>(kernels::device_coordinate_limit);
+    bool passed = true;
+    // Finite in its own space, infinite on the device: a vertex at the
+    // bottom and one at the top, as either order reaches the edge clipper.
+    const std::array<std::array<SkPoint, 3>, 2> unbounded{{
+        {SkPoint::Make(40.0F, 10.0F), SkPoint::Make(35.0F, 3e38F), SkPoint::Make(30.0F, 10.0F)},
+        {SkPoint::Make(0.0F, 0.0F), SkPoint::Make(5.0F, -3e38F), SkPoint::Make(10.0F, 0.0F)},
+    }};
+    for (const std::array<SkPoint, 3>& corners : unbounded) {
+        const SkPath path = SkPathBuilder().addPolygon(corners, true).detach();
+        passed = passed && kernels::device_path(doubled, path, scratch).status == kernels::GeneratorStatus::invalid;
+    }
+    // Just past the limit and just inside it, after the map.
+    const float half = limit * 0.5F;
+    const std::array<float, 2> reaches{half * 1.001F, half * 0.999F};
+    for (std::size_t index = 0U; index < reaches.size(); ++index) {
+        const std::array<SkPoint, 3> corners{SkPoint::Make(0.0F, 0.0F), SkPoint::Make(10.0F, reaches[index]),
+                                             SkPoint::Make(20.0F, 0.0F)};
+        const SkPath path = SkPathBuilder().addPolygon(corners, true).detach();
+        const kernels::GeneratorStatus wanted =
+            index == 0U ? kernels::GeneratorStatus::invalid : kernels::GeneratorStatus::written;
+        passed = passed && kernels::device_path(doubled, path, scratch).status == wanted;
+    }
+    // A stroke outline the map sends past the limit.
+    kernels::PreparedStroke stroke;
+    passed = passed && stroke.prepare(SK_ColorWHITE, 2.0F, SkPaint::kMiter_Join, SkPaint::kButt_Cap, 4.0F,
+                                      SkSpan<const float>(), 0.0F);
+    const SkPath line = SkPath::Line(SkPoint::Make(0.0F, 0.0F), SkPoint::Make(0.0F, half * 1.001F));
+    kernels::PreparedStrokeOutline outline;
+    passed = passed && outline.prepare(line, stroke, 2.0F);
+    kernels::CoverageScratch roomy;
+    roomy.reserve(area_size(area), static_cast<std::size_t>(outline.outline().countPoints()));
+    passed = passed && kernels::device_path(doubled, outline, roomy).status == kernels::GeneratorStatus::invalid;
+    // A ring the map sends past the limit, with and without its inner edge.
+    const SkRRect outer = SkRRect::MakeRectXY(SkRect::MakeLTRB(0.0F, 0.0F, 30.0F, half * 1.001F), 4.0F, 4.0F);
+    const SkRRect inner = SkRRect::MakeRectXY(SkRect::MakeLTRB(2.0F, 2.0F, 28.0F, 20.0F), 2.0F, 2.0F);
+    passed = passed && kernels::drrect_coverage(doubled, outer, inner, area, roomy) ==
+                           kernels::GeneratorStatus::invalid;
+    passed = passed && kernels::drrect_coverage(doubled, outer, SkRRect(), area, roomy) ==
+                           kernels::GeneratorStatus::invalid;
+    if (!passed) std::puts("device limits: a converter was handed a point past the device limit");
+    return passed;
+}
+
 }  // namespace
 
 int main() {
     SkGraphics::Init();
     corpus::Sequence sequence;
-    const bool passed = check_refusals() && check_rrect(sequence) && check_drrect(sequence) &&
+    const bool passed = check_refusals() && check_device_limits() && check_rrect(sequence) && check_drrect(sequence) &&
                         check_whole_rows(sequence) &&
                         check_stroke_rrect(sequence) && check_line(sequence) && check_path(sequence) &&
                         check_stroke(sequence) && check_ramp_table() && check_gradient(sequence) &&

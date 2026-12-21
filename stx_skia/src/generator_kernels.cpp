@@ -43,7 +43,59 @@ public:
     static std::vector<std::uint8_t>& spare(BlurScratch& scratch) noexcept { return scratch.spare_; }
     static std::vector<std::uint32_t>& sums(BlurScratch& scratch) noexcept { return scratch.sums_; }
     static void set_view(BlurScratch& scratch, const CoverageView& view) noexcept { scratch.view_ = view; }
+    // The converters' view of an admitted device path.
+    static SkPathRaw raw(const DevicePath& path) noexcept;
+    // `raw` as a DevicePath when every point is finite and within
+    // device_coordinate_limit; its bounds are found again from those points.
+    static std::optional<DevicePath> admit(const SkPathRaw& raw) noexcept;
 };
+
+namespace {
+
+// Whether a device coordinate is one the converters may take.
+bool admitted_coordinate(const float value) noexcept {
+    const double coordinate = static_cast<double>(value);
+    const bool admitted = std::isfinite(coordinate) && std::fabs(coordinate) <= device_coordinate_limit;
+    return admitted;
+}
+
+} // namespace
+
+SkPathRaw GeneratorAccess::raw(const DevicePath& path) noexcept {
+    const SkPathRaw raw{
+        path.points_, path.verbs_, path.conics_, path.bounds_, path.fill_type_, path.convexity_, path.segment_masks_,
+    };
+    return raw;
+}
+
+std::optional<DevicePath> GeneratorAccess::admit(const SkPathRaw& raw) noexcept {
+    const SkSpan<const SkPoint> points = raw.points();
+    for (const SkPoint& point : points) {
+        if (!admitted_coordinate(point.fX) || !admitted_coordinate(point.fY)) return std::nullopt;
+    }
+    DevicePath path{};
+    path.points_ = points;
+    path.verbs_ = raw.verbs();
+    path.conics_ = raw.conics();
+    // The bounds the converters trust are the points' own, not a caller's.
+    path.bounds_ = SkRect::BoundsOrEmpty(points);
+    path.fill_type_ = raw.fillType();
+    path.convexity_ = raw.convexity();
+    path.segment_masks_ = static_cast<std::uint8_t>(raw.segmentMasks());
+    return path;
+}
+
+std::size_t DevicePath::point_count() const noexcept {
+    return points_.size();
+}
+
+SkRect DevicePath::bounds() const noexcept {
+    return bounds_;
+}
+
+bool DevicePath::empty() const noexcept {
+    return verbs_.empty();
+}
 
 namespace {
 
@@ -885,7 +937,10 @@ GeneratorStatus drrect_coverage(const DeviceMap& map, const SkRRect& outer, cons
     }
     const std::optional<WholeRows> outer_rows = whole_rows(*device_outer);
     if ((*device_inner).isEmpty()) {
-        const SkPathRawShapes::RRect raw(*device_outer);
+        const SkPathRawShapes::RRect outline(*device_outer);
+        const std::optional<DevicePath> admitted = GeneratorAccess::admit(outline);
+        if (!admitted.has_value()) return GeneratorStatus::invalid;
+        const SkPathRaw raw = GeneratorAccess::raw(*admitted);
         if (outer_rows.has_value()) return fill_whole_rows(raw, Edges::antialiased, *outer_rows, nullptr, area, scratch);
         const GeneratorStatus status = fill_raw(raw, Edges::antialiased, area, scratch);
         return status;
@@ -894,7 +949,7 @@ GeneratorStatus drrect_coverage(const DeviceMap& map, const SkRRect& outer, cons
     const SkPathRawShapes::RRect inner_raw(*device_inner, SkPathDirection::kCCW);
     PairedRaw paired{};
     if (!append_raw(paired, outer_raw) || !append_raw(paired, inner_raw)) return GeneratorStatus::invalid;
-    const SkPathRaw raw{
+    const SkPathRaw pair{
         SkSpan<const SkPoint>(paired.points.data(), paired.point_count),
         SkSpan<const SkPathVerb>(paired.verbs.data(), paired.verb_count),
         SkSpan<const float>(paired.conics.data(), paired.conic_count),
@@ -903,6 +958,9 @@ GeneratorStatus drrect_coverage(const DeviceMap& map, const SkRRect& outer, cons
         SkPathConvexity::kConcave,
         static_cast<std::uint8_t>(outer_raw.segmentMasks() | inner_raw.segmentMasks()),
     };
+    const std::optional<DevicePath> admitted = GeneratorAccess::admit(pair);
+    if (!admitted.has_value()) return GeneratorStatus::invalid;
+    const SkPathRaw raw = GeneratorAccess::raw(*admitted);
     const std::optional<WholeRows> inner_rows = whole_rows(*device_inner);
     if (outer_rows.has_value() && inner_rows.has_value() && rows_within(*inner_rows, *outer_rows)) {
         return fill_whole_rows(raw, Edges::antialiased, *outer_rows, &*inner_rows, area, scratch);
@@ -977,25 +1035,18 @@ GeneratorStatus line_coverage(const DeviceMap& map, const SkPoint from, const Sk
     return status;
 }
 
-GeneratorStatus path_coverage(const DeviceMap& map, const SkPath& path, const Edges edges, const SkIRect& area,
-                              CoverageScratch& scratch) {
-    const GeneratorStatus checked = check_shape_area(area, scratch);
-    if (checked != GeneratorStatus::written) return checked;
-    if (!finite_map(map)) return GeneratorStatus::invalid;
+MappedPath device_path(const DeviceMap& map, const SkPath& path, CoverageScratch& scratch) {
+    MappedPath mapped{};
+    if (!finite_map(map)) return mapped;
     const std::optional<SkPathRaw> source = SkPathPriv::Raw(path, SkResolveConvexity::kYes);
-    if (!source.has_value()) return GeneratorStatus::invalid;
+    if (!source.has_value()) return mapped;
     const SkSpan<const SkPoint> points = (*source).points();
-    if (points.size() > scratch.point_capacity()) return GeneratorStatus::scratch_too_small;
-    if ((*source).empty() && !(*source).isInverseFillType()) {
-        clear_view(scratch);
-        return GeneratorStatus::nothing;
+    if (points.size() > scratch.point_capacity()) {
+        mapped.status = GeneratorStatus::scratch_too_small;
+        return mapped;
     }
     std::vector<SkPoint>& storage = GeneratorAccess::points(scratch);
     for (std::size_t index = 0U; index < points.size(); ++index) storage[index] = mapped_point(map, points[index]);
-    const SkRect bounds = (*source).bounds();
-    const SkPoint corner_a = mapped_point(map, SkPoint::Make(bounds.fLeft, bounds.fTop));
-    const SkPoint corner_b = mapped_point(map, SkPoint::Make(bounds.fRight, bounds.fBottom));
-    const SkRect device_bounds = SkRect::MakeLTRB(corner_a.fX, corner_a.fY, corner_b.fX, corner_b.fY).makeSorted();
     // A map that mirrors one axis reverses a convex path's direction.
     SkPathConvexity convexity = (*source).convexity();
     const bool mirrored = (map.scale_x < 0.0F) != (map.scale_y < 0.0F);
@@ -1004,15 +1055,31 @@ GeneratorStatus path_coverage(const DeviceMap& map, const SkPath& path, const Ed
     } else if (mirrored && convexity == SkPathConvexity::kConvex_CCW) {
         convexity = SkPathConvexity::kConvex_CW;
     }
-    const SkPathRaw raw{
+    const SkPathRaw device{
         SkSpan<const SkPoint>(storage.data(), points.size()),
         (*source).verbs(),
         (*source).conics(),
-        device_bounds,
+        SkRect::MakeEmpty(),
         (*source).fillType(),
         convexity,
         static_cast<std::uint8_t>((*source).segmentMasks()),
     };
+    const std::optional<DevicePath> admitted = GeneratorAccess::admit(device);
+    if (!admitted.has_value()) return mapped;
+    mapped.status = GeneratorStatus::written;
+    mapped.path = *admitted;
+    return mapped;
+}
+
+GeneratorStatus path_coverage(const DevicePath& path, const Edges edges, const SkIRect& area,
+                              CoverageScratch& scratch) {
+    const GeneratorStatus checked = check_shape_area(area, scratch);
+    if (checked != GeneratorStatus::written) return checked;
+    const SkPathRaw raw = GeneratorAccess::raw(path);
+    if (raw.empty() && !raw.isInverseFillType()) {
+        clear_view(scratch);
+        return GeneratorStatus::nothing;
+    }
     const GeneratorStatus status = fill_raw(raw, edges, area, scratch);
     return status;
 }
@@ -1038,10 +1105,14 @@ const SkPath& PreparedStrokeOutline::outline() const& noexcept {
     return outline_;
 }
 
-GeneratorStatus stroke_coverage(const DeviceMap& map, const PreparedStrokeOutline& stroke, const SkIRect& area,
-                                CoverageScratch& scratch) {
-    if (!stroke.prepared()) return GeneratorStatus::invalid;
-    const GeneratorStatus status = path_coverage(map, stroke.outline(), Edges::antialiased, area, scratch);
+MappedPath device_path(const DeviceMap& map, const PreparedStrokeOutline& stroke, CoverageScratch& scratch) {
+    if (!stroke.prepared()) return MappedPath{};
+    const MappedPath mapped = device_path(map, stroke.outline(), scratch);
+    return mapped;
+}
+
+GeneratorStatus stroke_coverage(const DevicePath& outline, const SkIRect& area, CoverageScratch& scratch) {
+    const GeneratorStatus status = path_coverage(outline, Edges::antialiased, area, scratch);
     return status;
 }
 
