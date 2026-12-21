@@ -149,6 +149,8 @@
 # 7999ac4 qualifies the diagnostics' managed::registry() (compile fix).
 # bdf6dd1 merges claude/managed-safepoints c603cd8 (the profile pass and managed_poll.hpp) and wires
 # the poll words and slow path into the runtime.
+# 5de66ed: COFF poll words through a per-module pointer to the slot's record; condemn()
+# raises the run's poll word at once.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "bdf6dd122d327daaccdd0c43c2d7a33760db0244"
+commit = "5de66ed58d3ef5b37cb4721b8867346526ca0722"
