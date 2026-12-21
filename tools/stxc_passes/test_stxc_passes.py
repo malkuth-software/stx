@@ -15,7 +15,9 @@ first sweep broke (rollup 2) and compile the result; they need LLVM 23
 rewrite, a built stxc_rewrite (STXC_REWRITE, or `build-tool`'s), and are
 skipped without them or under STXC_FIXTURES=0. CondInitFixtureTests run
 stxc_rewrite's cond-init trace over fixtures/cond_init, one file per stage,
-and need the same.
+and need the same; so do ManagedProfileFixtureTests, which run the
+managed-profile check once over the small program in
+fixtures/managed_profile. ManagedProfileSelectionTests need nothing.
 """
 from __future__ import annotations
 
@@ -1302,6 +1304,200 @@ class FixtureTests(unittest.TestCase):
         self.assertIn("ReplacementText: i32", written.replace("'", ''))
 
 
+class ConversionConfigTests(unittest.TestCase):
+    """The conversion bans' wiring, without a build: helpers and check names."""
+
+    CONFIG: str = textwrap.dedent('''\
+        format = 1
+        root = ".."
+        scanned = ["src"]
+
+        [zones]
+        host = ["src/host"]
+        generated = ["generated"]
+
+        [[pass]]
+        id = "array-decay"
+        item = "IU3"
+        kind = "tool"
+        rules = ["array-decay"]
+        what = "no decay"
+        exempt = ["host", "generated"]
+        [pass.options]
+        helpers = ["lib::View::View", "lib::Array::*"]
+        extent_checks = ["lib::Extent::Extent"]
+
+        [[pass]]
+        id = "virtual-base"
+        item = "IU3"
+        kind = "tool"
+        rules = ["virtual-base"]
+        what = "no virtual base"
+        exempt = ["host", "generated"]
+
+        [[pass]]
+        id = "dangerous-conversion"
+        item = "IU3"
+        kind = "tool"
+        rules = ["dangerous-conversion"]
+        what = "dangerous"
+        exempt = ["host", "generated"]
+        ''')
+
+    def test_helpers_reach_the_tool_for_their_rule_only(self) -> None:
+        tree: Tree = Tree({'src/a.cpp': 'int a;\n'}, self.CONFIG)
+        try:
+            command: list[str] = passes.tool_command(tree.config, tree.root, ['array-decay', 'dangerous-conversion',
+                                                                              'virtual-base'], 'check',
+                                                     tree.root / 'scope.txt', [])
+            self.assertIn('--decay-helpers', command)
+            self.assertEqual(command[command.index('--decay-helpers') + 1], 'lib::Array::*;lib::View::View')
+            self.assertEqual(command[command.index('--extent-checks') + 1], 'lib::Extent::Extent')
+            # virtual-base names no helpers here, so its option is left out.
+            self.assertNotIn('--virtual-base-helpers', command)
+            command = passes.tool_command(tree.config, tree.root, ['dangerous-conversion'], 'check',
+                                          tree.root / 'scope.txt', [])
+            self.assertNotIn('--decay-helpers', command)
+            self.assertNotIn('--extent-checks', command)
+        finally:
+            tree.close()
+
+    def test_helpers_only_on_a_pass_whose_rule_has_them(self) -> None:
+        text: str = self.CONFIG.replace('what = "dangerous"', 'what = "dangerous"\n[pass.options]\nhelpers = ["x"]')
+        with self.assertRaises(passes.PassError):
+            Tree({'src/a.cpp': 'int a;\n'}, text)
+
+    def test_extent_checks_only_on_an_array_decay_pass(self) -> None:
+        text: str = self.CONFIG.replace('what = "no virtual base"',
+                                        'what = "no virtual base"\n[pass.options]\nextent_checks = ["x"]')
+        with self.assertRaises(passes.PassError):
+            Tree({'src/a.cpp': 'int a;\n'}, text)
+
+    def test_each_check_maps_to_its_pass(self) -> None:
+        tree: Tree = Tree({'src/a.cpp': 'int value[4];\nint* p = value;\n'}, self.CONFIG)
+        try:
+            by_rule: dict[str, passes.Pass] = {}
+            chosen: passes.Pass
+            for chosen in tree.config.passes:
+                rule: str
+                for rule in chosen.rules:
+                    by_rule['stxc-' + rule] = chosen
+                    by_rule['stxc-' + rule + '-*'] = chosen
+            root: Path = tree.root
+            output: str = '\n'.join([
+                f'{root}/src/a.cpp:2:10: warning: an array decays [stxc-array-decay]',
+                f'{root}/src/a.cpp:1:5: warning: an array parameter [stxc-array-decay-parameter]',
+                f'{root}/src/a.cpp:1:1: warning: a narrowing [stxc-dangerous-conversion-narrowing]',
+                f'{root}/src/a.cpp:1:1: warning: a view [stxc-dangerous-conversion-view-temporary]',
+            ])
+            found, broken = passes.parse_findings(output, tree.scope, by_rule, {},
+                                                  {chosen.identifier: chosen for chosen in tree.config.passes})
+            self.assertEqual(broken, [])
+            self.assertEqual([(f.identifier, f.rule) for f in found],
+                             [('array-decay', 'stxc-array-decay'), ('array-decay', 'stxc-array-decay-parameter'),
+                              ('dangerous-conversion', 'stxc-dangerous-conversion-narrowing'),
+                              ('dangerous-conversion', 'stxc-dangerous-conversion-view-temporary')])
+        finally:
+            tree.close()
+
+    def test_repository_conversion_baselines_hold_no_unreviewed_entry(self) -> None:
+        config: passes.Config = passes.load_config(passes.DEFAULT_CONFIG)
+        chosen: passes.Pass
+        for chosen in config.passes:
+            if not set(chosen.rules) & passes.CONVERSION_RULES:
+                continue
+            baseline: passes.Baseline = passes.read_baseline(config.baseline_path(chosen.identifier))
+            self.assertEqual(baseline.state, passes.RECORDED, chosen.identifier)
+            entry: tuple[str, str, str, str]
+            for entry in baseline.entries:
+                self.assertFalse(entry[3].startswith(passes.UNREVIEWED), entry)
+
+
+# The fixtures of the four conversion bans (fixtures/conversions/README.md).
+CONVERSION_FIXTURES: Path = Path(__file__).resolve().parent / 'fixtures' / 'conversions'
+CONVERSION_HELPERS: dict[str, str] = {'--decay-helpers': 'fixtures::Bounded::Bounded;fixtures::Viewed::Viewed',
+                                      '--extent-checks': 'fixtures::Bounded::Bounded',
+                                      '--virtual-base-helpers': 'fixtures::read_through'}
+EXPECT_MARK: re.Pattern[str] = re.compile(r'// expect: (stxc-[a-z-]+)')
+
+
+class ConversionBanTests(unittest.TestCase):
+    """stxc_rewrite's four conversion bans on their fixtures: each forbidden
+    form found on its marked line, nothing found in an allowed form or in
+    the value-preserving conversions."""
+
+    def setUp(self) -> None:
+        self.llvm: Path | None = llvm_bin()
+        self.tool: Path | None = rewrite_tool()
+        if self.llvm is None or self.tool is None:
+            self.skipTest('needs LLVM 23 and a built stxc_rewrite (STXC_REWRITE)')
+        self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
+        self.root: Path = Path(self.directory.name).resolve()
+        self.source: Path = self.root / 'src' / 'conversions'
+        shutil.copytree(CONVERSION_FIXTURES, self.source)
+
+    def tearDown(self) -> None:
+        self.directory.cleanup()
+
+    def findings(self, unit: Path) -> set[tuple[int, str]]:
+        arguments: list[str] = [str((self.llvm or Path()) / 'clang++'), '-std=c++20', '-w',
+                                f'-I{self.source}']
+        sdk: str = sdk_path()
+        if sdk:
+            arguments.extend(['-isysroot', sdk])
+        build: Path = self.root / 'build'
+        build.mkdir(exist_ok=True)
+        database: list[dict[str, object]] = [{'directory': str(build), 'file': str(unit),
+                                              'arguments': arguments + ['-c', str(unit), '-o', 'unit.o']}]
+        (build / 'compile_commands.json').write_text(json.dumps(database), encoding='utf-8')
+        scope_file: Path = build / 'scope.txt'
+        scope_file.write_text(f'root {self.root}\nscope src\n', encoding='utf-8')
+        command: list[str] = [str(self.tool), '-p', str(build), '--mode', 'check', '--rules',
+                              'narrow-multiply,array-decay,dangerous-conversion,virtual-base', '--paths',
+                              str(scope_file)]
+        option: str
+        value: str
+        for option, value in CONVERSION_HELPERS.items():
+            command.extend([option, value])
+        command.extend(passes.tool_extra_arguments(database))
+        completed: subprocess.CompletedProcess[str] = subprocess.run(command + [str(unit)], capture_output=True,
+                                                                     text=True)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        found: set[tuple[int, str]] = set()
+        line: str
+        for line in completed.stdout.splitlines():
+            match: re.Match[str] | None = passes.FINDING_LINE.match(line.strip())
+            if match and Path(match.group('path')).name == unit.name:
+                found.add((int(match.group('line')), match.group('checks')))
+        return found
+
+    @staticmethod
+    def expected(unit: Path) -> set[tuple[int, str]]:
+        marks: set[tuple[int, str]] = set()
+        number: int
+        text: str
+        for number, text in enumerate(unit.read_text(encoding='utf-8').splitlines(), 1):
+            match: re.Match[str] | None = EXPECT_MARK.search(text)
+            if match:
+                marks.add((number, match.group(1)))
+        return marks
+
+    def test_forbidden_forms_are_found_where_marked(self) -> None:
+        unit: Path
+        for unit in sorted(self.source.glob('*.fail.cpp')):
+            with self.subTest(fixture=unit.name):
+                marks: set[tuple[int, str]] = self.expected(unit)
+                self.assertTrue(marks, unit.name)
+                self.assertEqual(self.findings(unit), marks)
+
+    def test_allowed_forms_and_value_preserving_conversions_are_not_caught(self) -> None:
+        unit: Path
+        for unit in sorted(self.source.glob('*.pass.cpp')):
+            with self.subTest(fixture=unit.name):
+                self.assertEqual(self.expected(unit), set(), unit.name)
+                self.assertEqual(self.findings(unit), set())
+
+
 COND_INIT_FIXTURES: Path = Path(__file__).resolve().parent / 'fixtures' / 'cond_init'
 EXPECT: re.Pattern[str] = re.compile(r'//\s*expect:\s*(?P<rule>cond-init[\w-]*)\s*$')
 
@@ -1371,6 +1567,96 @@ class CondInitFixtureTests(unittest.TestCase):
 
     def test_stage_5_struct_size_records(self) -> None:
         self.run_fixture('abi.cpp')
+
+
+class ManagedProfileSelectionTests(unittest.TestCase):
+    """The managed-profile check reads exactly the units compiled with
+    STXLIB_MANAGED_PROFILE, however the define is spelled."""
+
+    def test_defines_select_units(self) -> None:
+        database: list[dict[str, object]] = [
+            {'directory': '/b', 'file': '/r/a.cpp', 'arguments': ['clang++', '-DSTXLIB_MANAGED_PROFILE=1', '-c']},
+            {'directory': '/b', 'file': '/r/b.cpp', 'command': 'clang++ -D STXLIB_MANAGED_PROFILE -c /r/b.cpp'},
+            {'directory': '/b', 'file': '/r/c.cpp', 'arguments': ['clang++', '-DSTXLIB_MANAGED_PROFILE_X=1']},
+            {'directory': '/b', 'file': '/r/d.cpp', 'arguments': ['clang++', '-DOTHER', '-c']},
+        ]
+        self.assertEqual({path.name for path in passes.profiled_units(database)}, {'a.cpp', 'b.cpp'})
+
+    def test_rule_is_whole_program(self) -> None:
+        self.assertIn('managed-profile', passes.TOOL_RULES)
+        self.assertIn('managed-profile', passes.WHOLE_PROGRAM_RULES)
+
+
+MANAGED_PROFILE_FIXTURES: Path = Path(__file__).resolve().parent / 'fixtures' / 'managed_profile'
+MANAGED_EXPECT: re.Pattern[str] = re.compile(r'//\s*expect:\s*(?P<rule>managed-[\w-]+)\s*$')
+
+
+@unittest.skipUnless(llvm_bin() is not None and rewrite_tool() is not None,
+                     'needs LLVM 23 and a built stxc_rewrite (STXC_REWRITE)')
+class ManagedProfileFixtureTests(unittest.TestCase):
+    """The managed-profile check over fixtures/managed_profile in one run:
+    every `// expect:` line is reported with its rule and no other line is
+    (a boundary's and an unreached function's sites included); the counts
+    say what it read."""
+
+    def test_fixture_program(self) -> None:
+        llvm: Path = llvm_bin() or Path()
+        tool: Path = rewrite_tool() or Path()
+        with tempfile.TemporaryDirectory() as directory:
+            root: Path = Path(directory).resolve()
+            shutil.copytree(MANAGED_PROFILE_FIXTURES, root, dirs_exist_ok=True)
+            expected: set[tuple[str, int, str]] = set()
+            unit_name: str
+            for unit_name in ('content.cpp', 'exceptions.cpp', 'plain.cpp'):
+                number: int
+                line: str
+                for number, line in enumerate((root / 'src' / unit_name).read_text(encoding='utf-8').splitlines(),
+                                              1):
+                    match: re.Match[str] | None = MANAGED_EXPECT.search(line)
+                    if match:
+                        expected.add((unit_name, number, 'stxc-' + match.group('rule')))
+            build: Path = root / 'build'
+            build.mkdir()
+            base: list[str] = [str(llvm / 'clang++'), '-std=c++20']
+            sdk: str = sdk_path()
+            if sdk:
+                base.extend(['-isysroot', sdk])
+            flags: dict[str, list[str]] = {
+                'content.cpp': ['-DSTXLIB_MANAGED_PROFILE=1', '-fno-exceptions'],
+                'exceptions.cpp': ['-DSTXLIB_MANAGED_PROFILE=1', '-fexceptions'],
+                'plain.cpp': [],
+            }
+            database: list[dict[str, object]] = []
+            unit_paths: list[str] = []
+            for unit_name, unit_flags in flags.items():
+                unit: Path = root / 'src' / unit_name
+                unit_paths.append(str(unit))
+                database.append({'directory': str(build), 'file': str(unit),
+                                 'arguments': [*base, *unit_flags, '-c', str(unit), '-o', unit_name + '.o']})
+            (build / 'compile_commands.json').write_text(json.dumps(database), encoding='utf-8')
+            scope_file: Path = build / 'scope.txt'
+            scope_file.write_text(f'root {root}\nscope src\n', encoding='utf-8')
+            command: list[str] = [str(tool), '-p', str(build), '--mode', 'check', '--rules', 'managed-profile',
+                                  '--paths', str(scope_file), *passes.tool_extra_arguments(database), *unit_paths]
+            completed: subprocess.CompletedProcess[str] = subprocess.run(command, capture_output=True, text=True)
+        output: str = completed.stdout + completed.stderr
+        self.assertEqual(completed.returncode, 0, output)
+        found: set[tuple[str, int, str]] = set()
+        for line in output.splitlines():
+            match = passes.FINDING_LINE.match(line.strip())
+            if match:
+                found.add((Path(match.group('path')).name, int(match.group('line')), match.group('checks')))
+        self.assertEqual(sorted(found - expected), [], f'reported, not expected:\n{output}')
+        self.assertEqual(sorted(expected - found), [], f'expected, not reported:\n{output}')
+        coverage: dict[str, int] = passes.parse_coverage(output)
+        self.assertEqual(coverage.get('managed-units-profiled'), 2, output)
+        self.assertEqual(coverage.get('managed-units-unprofiled'), 1, output)
+        self.assertEqual(coverage.get('managed-roots'), 1, output)
+        self.assertGreaterEqual(coverage.get('managed-boundaries', 0), 1, output)
+        self.assertGreaterEqual(coverage.get('managed-loops-covered', 0), 1, output)
+        self.assertGreaterEqual(coverage.get('managed-calls-aware', 0), 1, output)
+        self.assertGreaterEqual(coverage.get('managed-calls-boundary', 0), 1, output)
+        self.assertGreaterEqual(coverage.get('managed-calls-covered', 0), 1, output)
 
 
 if __name__ == '__main__':

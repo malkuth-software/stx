@@ -1,0 +1,3 @@
+# STXC MT1 managed-profile: every loop and call reachable from a ManagedThread entry in the profiled units reaches a safe point the profile can prove, or sits behind a declared cancellation boundary (STXlib tools/managed_safepoints/README.md)
+# Shrink-only verdicts (tools/stxc_passes/README.md): path<TAB>rule<TAB>source line<TAB>verdict.
+# state: pending
