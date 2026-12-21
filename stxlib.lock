@@ -144,6 +144,8 @@
 # Linux framebuffer headers, Haiku's globals moved into state::ProcessState (state layout 17),
 # Engine::facts() reading an atomic latency, the lock and fuzz test fixes, the math and
 # resampler tests split into ctest parts, and the IC deductions re-proved.
+# a2b1de5 is e6479bc with the last CI fixes: the audio lanes' integer widths and View-based
+# array access, and the Haiku state declarations visible to the census (no compiled change).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "e6479bc863c5b8555051c1d40e17eb32e53f9c32"
+commit = "a2b1de52104ecc3b28eb44c1ae1b0b2041a2cc9e"
