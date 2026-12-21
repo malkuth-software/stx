@@ -140,8 +140,8 @@
 # everything lands at once): the cascade (framebuffer-host, stack-protector, audio-engine,
 # audio-gf, the Windows API headers without miniaudio, the FreeBSD build fixes, the sealed
 # fb0 mapping) with canary-free, state-machines, haiku-host and mcp-skills.
-# f5c039b (claude/managed-thread) is 9adbe32 with the ManagedThread: a run's arena, the
+# 3ee4e21 (claude/managed-thread) is 9adbe32 with the ManagedThread: a run's arena, the
 # process heap scope, torn plain locks and the handle ledger.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "f5c039b012b9e7052a54e6f92cd48d63e537b518"
+commit = "3ee4e2101c8749ba790c29c0e0d34cdb72121983"
