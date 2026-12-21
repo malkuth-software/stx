@@ -142,6 +142,9 @@
 # fb0 mapping) with canary-free, state-machines, haiku-host and mcp-skills.
 # 3ee4e21 (claude/managed-thread) is 9adbe32 with the ManagedThread: a run's arena, the
 # process heap scope, torn plain locks and the handle ledger.
+# c0f5181 (claude/managed-thread) is 3ee4e21 with safe points only (a run is taken only
+# at an STXlib wait, system call, stop point or heartbeat; abandoned elsewhere), the
+# review fixes and ForeignLockScope.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "3ee4e2101c8749ba790c29c0e0d34cdb72121983"
+commit = "c0f51810ac9300cb13d5b33d20666a12e377dbb5"
