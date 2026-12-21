@@ -528,8 +528,10 @@ void blur_rect(const float sigma, const Mask& out, std::uint8_t* const line) noe
 [[nodiscard]] bool path_into(const SkPath& path, const SkIRect& area, std::uint8_t* const out,
                              ShadowScratch& scratch) noexcept {
     kernels::CoverageScratch& coverage = ShadowAccess::coverage(scratch);
+    const kernels::MappedPath device = kernels::device_path(kernels::identity_map(), path, coverage);
+    if (device.status != kernels::GeneratorStatus::written) return keep_coverage(device.status, coverage, area, out);
     const kernels::GeneratorStatus status =
-        kernels::path_coverage(kernels::identity_map(), path, kernels::Edges::antialiased, area, coverage);
+        kernels::path_coverage(device.path, kernels::Edges::antialiased, area, coverage);
     return keep_coverage(status, coverage, area, out);
 }
 

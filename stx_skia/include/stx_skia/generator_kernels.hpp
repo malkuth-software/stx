@@ -30,6 +30,7 @@
 #include "include/core/SkColor.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
+#include "include/core/SkPathTypes.h"
 #include "include/core/SkPoint.h"
 #include "include/core/SkRRect.h"
 #include "include/core/SkRect.h"
@@ -150,7 +151,9 @@ GeneratorStatus rrect_coverage(const DeviceMap& map, const SkRRect& rrect, Edges
                                CoverageScratch& scratch);
 
 // The ring between `outer` and `inner` (SkCanvas::drawDRRect's even-odd pair),
-// antialiased; `inner` must lie inside `outer`.
+// antialiased; `inner` must lie inside `outer`. The pair's device outline is
+// admitted as a DevicePath before it is scan converted, so a ring the map
+// sends past device_coordinate_limit is refused (invalid).
 GeneratorStatus drrect_coverage(const DeviceMap& map, const SkRRect& outer, const SkRRect& inner, const SkIRect& area,
                                 CoverageScratch& scratch);
 
@@ -171,11 +174,57 @@ GeneratorStatus stroke_rrect_coverage(const DeviceMap& map, const SkRRect& rrect
 GeneratorStatus line_coverage(const DeviceMap& map, SkPoint from, SkPoint to, float width, SkPaint::Cap cap,
                               const SkIRect& area, CoverageScratch& scratch);
 
-// A filled path, its fill type deciding the rule. The path is the caller's,
-// built once and kept; its points are mapped into the scratch (point
-// capacity), so no path is made per call.
-GeneratorStatus path_coverage(const DeviceMap& map, const SkPath& path, Edges edges, const SkIRect& area,
-                              CoverageScratch& scratch);
+// How far from the origin a device coordinate the scan converters take may
+// lie: the polygon blitters' and the clip mask's limit. Past it the
+// converters' fixed-point steps (SkFDot6, 16.16) lose the coordinate or turn
+// a non-number into an arbitrary column, so a device outline holding such a
+// point is refused rather than converted.
+inline constexpr double device_coordinate_limit = blit::polygon_coordinate_limit;
+
+// A path in device pixels the converters may take: every point finite and
+// within device_coordinate_limit, its bounds those of its points, its
+// convexity the device direction's. Only device_path (and the generators'
+// own shapes, through the same test) make one, so a converter's parameter
+// is the proof. Borrows the scratch's point storage and the source path's
+// verbs and weights: valid until the scratch is next reserved or the source
+// path changes or goes. A default DevicePath is empty and covers nothing.
+class DevicePath final {
+public:
+    DevicePath() = default;
+
+    [[nodiscard]] std::size_t point_count() const noexcept;
+    [[nodiscard]] SkRect bounds() const noexcept;
+    [[nodiscard]] bool empty() const noexcept;
+
+private:
+    friend class GeneratorAccess;
+    SkSpan<const SkPoint> points_{};
+    SkSpan<const SkPathVerb> verbs_{};
+    SkSpan<const float> conics_{};
+    SkRect bounds_{SkRect::MakeEmpty()};
+    SkPathFillType fill_type_{SkPathFillType::kWinding};
+    SkPathConvexity convexity_{};
+    std::uint8_t segment_masks_{};
+};
+
+// What device_path made: `path` is meaningful when `status` is written.
+// scratch_too_small: the path has more points than the scratch's point
+// capacity; invalid: the map or a source point is not finite, a device
+// point lies beyond device_coordinate_limit, or the path cannot be read.
+struct MappedPath final {
+    GeneratorStatus status{GeneratorStatus::invalid};
+    DevicePath path{};
+};
+
+// `path` under `map`, its points mapped into the scratch (point capacity),
+// so no path is made per call. The path is the caller's, built once and
+// kept; a temporary is refused at compile time because the result borrows
+// its verbs.
+[[nodiscard]] MappedPath device_path(const DeviceMap& map, const SkPath& path, CoverageScratch& scratch);
+MappedPath device_path(const DeviceMap& map, const SkPath&& path, CoverageScratch& scratch) = delete;
+
+// A filled device path, its fill type deciding the rule.
+GeneratorStatus path_coverage(const DevicePath& path, Edges edges, const SkIRect& area, CoverageScratch& scratch);
 
 // The outline of a stroked path (joins, caps, dashes), made once: the fill
 // path skpathutils::FillPathWithPaint makes of `path` under the stroke's
@@ -202,9 +251,15 @@ private:
     bool prepared_{};
 };
 
-// The stroke's coverage: path_coverage of the prepared outline, antialiased.
-GeneratorStatus stroke_coverage(const DeviceMap& map, const PreparedStrokeOutline& stroke, const SkIRect& area,
-                                CoverageScratch& scratch);
+// The prepared outline under `map`, as device_path maps a path; invalid
+// when the stroke is not prepared.
+[[nodiscard]] MappedPath device_path(const DeviceMap& map, const PreparedStrokeOutline& stroke,
+                                     CoverageScratch& scratch);
+MappedPath device_path(const DeviceMap& map, const PreparedStrokeOutline&& stroke, CoverageScratch& scratch) = delete;
+
+// The stroke's coverage: path_coverage of the outline device_path mapped
+// from a PreparedStrokeOutline, antialiased.
+GeneratorStatus stroke_coverage(const DevicePath& outline, const SkIRect& area, CoverageScratch& scratch);
 
 // ---------------------------------------------------------------------------
 // Gradient ramps.
