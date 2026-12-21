@@ -148,4 +148,4 @@
 # array access, and the Haiku state declarations visible to the census (no compiled change).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "a2b1de52104ecc3b28eb44c1ae1b0b2041a2cc9e"
+commit = "2535a880e9baf74ee0c6f4e1db25c2ca687ed7a4"
