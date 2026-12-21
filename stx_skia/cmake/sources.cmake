@@ -292,6 +292,7 @@ set(STX_SKIA_SOURCES
     skia/src/ports/SkImageGeneratorCG.cpp
     skia/src/ports/SkLog_stdio.cpp
     skia/src/ports/SkMemory_malloc.cpp
+    skia/src/ports/SkProcessScope.cpp
     skia/src/ports/SkOSFile_posix.cpp
     skia/src/ports/SkOSFile_stdio.cpp
     skia/src/sfnt/SkOTTable_name.cpp
