@@ -146,6 +146,7 @@
 # at an STXlib wait, system call, stop point or heartbeat; abandoned elsewhere), the
 # review fixes and ForeignLockScope.
 # 5303b35 adds the arena rotation across the whole range before a wrap (late_releases_in_wrap).
+# 7999ac4 qualifies the diagnostics' managed::registry() (compile fix).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "5303b358f141cb64afc54893f10417b78012fcb0"
+commit = "7999ac44058073600f16930ed1f711c4cbb05af8"
