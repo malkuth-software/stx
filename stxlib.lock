@@ -140,6 +140,10 @@
 # everything lands at once): the cascade (framebuffer-host, stack-protector, audio-engine,
 # audio-gf, the Windows API headers without miniaudio, the FreeBSD build fixes, the sealed
 # fb0 mapping) with canary-free, state-machines, haiku-host and mcp-skills.
+# e6479bc is 9adbe32 with the checkpoint's own CI fixes: the framebuffer surface gated on the
+# Linux framebuffer headers, Haiku's globals moved into state::ProcessState (state layout 17),
+# Engine::facts() reading an atomic latency, the lock and fuzz test fixes, the math and
+# resampler tests split into ctest parts, and the IC deductions re-proved.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "9adbe32d269cf957dfb2cbc934e9e3ed147145c9"
+commit = "e6479bc863c5b8555051c1d40e17eb32e53f9c32"
