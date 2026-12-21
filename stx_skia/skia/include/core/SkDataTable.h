@@ -118,6 +118,7 @@ private:
     // The shared empty instance's slot, emptied by SkGraphics::Shutdown() through the
     // friend release function (src/core/SkGraphicsLifetime.h).
     static SkDataTable*& EmptySlot();
+    static SkDataTable* MakeEmptySingleton();
     friend void SkDataTableReleaseEmpty();
 
     using INHERITED = SkRefCnt;

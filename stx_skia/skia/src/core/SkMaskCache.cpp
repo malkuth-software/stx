@@ -13,6 +13,7 @@
 #include "include/private/SkAssert.h"
 #include "src/core/SkCachedData.h"
 #include "src/core/SkMask.h"
+#include "include/private/SkProcessScope.h"
 #include "src/core/SkResourceCache.h"
 #include "src/core/SkTLazy.h"
 
@@ -131,6 +132,8 @@ void SkMaskCache::Add(SkScalar sigma, SkBlurStyle style,
                       const SkRRect& rrect, const SkMask& mask, SkCachedData* data,
                       SkResourceCache* localCache) {
     const RRectBlurKey key(sigma, rrect, style);
+    // The record is kept by the cache: the process's.
+    const SkProcessScope scope;
     std::unique_ptr<SkResourceCache::Rec> record(new RRectBlurRec(key, mask, data));
     add_to_cache(localCache, std::move(record));
 }
@@ -234,6 +237,8 @@ void SkMaskCache::Add(SkScalar sigma,
                       SkCachedData* data,
                       SkResourceCache* localCache) {
     const RectsBlurKey key(sigma, style, rects);
+    // The record is kept by the cache: the process's.
+    const SkProcessScope scope;
     std::unique_ptr<SkResourceCache::Rec> record(new RectsBlurRec(key, mask, data));
     add_to_cache(localCache, std::move(record));
 }

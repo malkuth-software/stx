@@ -8,6 +8,7 @@
 #ifndef SkOnce_DEFINED
 #define SkOnce_DEFINED
 
+#include "include/private/SkProcessScope.h"
 #include "include/private/SkThreadAnnotations.h"
 
 #include <atomic>
@@ -38,7 +39,11 @@ public:
                                                                   std::memory_order_relaxed,
                                                                   std::memory_order_relaxed)) {
             // Great!  We'll run fn() then notify the other threads by releasing Done into fState.
-            fn(std::forward<Args>(args)...);
+            // What it makes is kept for the process: the host's process scope.
+            {
+                const SkProcessScope scope;
+                fn(std::forward<Args>(args)...);
+            }
             fState.store(Done, std::memory_order_release);
             return;
         }
