@@ -5,6 +5,12 @@ cmake_minimum_required(VERSION 3.24)
 # this root only adds them together so one configure builds, tests and
 # installs all of them into one prefix.
 project(stx VERSION 1.0.4 LANGUAGES C CXX)
+# Haiku declares its BSD and GNU extensions (malloc_usable_size, which
+# Skia's SkMemory_malloc.cpp reads on every Unix) only under _DEFAULT_SOURCE,
+# which _GNU_SOURCE implies.
+if(CMAKE_SYSTEM_NAME STREQUAL "Haiku")
+    add_compile_definitions(_GNU_SOURCE)
+endif()
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -33,6 +39,17 @@ set(STX_SKIA_INSTALL ON CACHE BOOL "Install the stx_skia package")
 
 if(STX_BUILD_TESTS)
     enable_testing()
+endif()
+
+# Stack canaries on every stx target, every OS: -fstack-protector-strong, as
+# GUI.Forms gives its own targets (cmake/Hardening.cmake) and STXlib its own
+# (its CMakeLists.txt). Without it macOS took clang's plain -fstack-protector
+# and Linux and FreeBSD none, though stx_skia is vendored, uses varargs and
+# formats into stack buffers. A directory option for C and C++ only, so it
+# reaches the packages this root adds and never a consumer's own code; the
+# MSVC target checks the cookie STXlib's startup shim sets.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:-fstack-protector-strong>)
 endif()
 
 include(GNUInstallDirs)

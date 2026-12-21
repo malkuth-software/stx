@@ -41,6 +41,7 @@
 #include <memory>
 #include <span>
 #include <string_view>
+#include <utility>
 
 namespace stxlib::xml {
 class Storage;
@@ -382,12 +383,27 @@ class OwnedDrawing;
 [[nodiscard]] OwnedDrawing read_drawing(std::span<const char> svg, const Limits& limits = Limits{});
 [[nodiscard]] OwnedDrawing read_drawing(std::span<const char> svg, const Limits& limits, ReadOptions options);
 
-// A drawing in blocks it owns.
+// A drawing in blocks it owns. drawing() views block_, so a move takes the
+// view with the block and leaves the source empty (a default drawing):
+// the defaulted move copied the view, and the source kept a drawing into
+// the block it no longer owned (state-machine audit H4).
 class OwnedDrawing final {
 public:
     OwnedDrawing() noexcept = default;
-    OwnedDrawing(OwnedDrawing&&) noexcept = default;
-    OwnedDrawing& operator=(OwnedDrawing&&) noexcept = default;
+    OwnedDrawing(OwnedDrawing&& other) noexcept
+        : block_(std::move(other.block_)), drawing_(other.drawing_), failure_(other.failure_) {
+        other.drawing_ = Drawing{};
+        other.failure_ = ReadFailure{};
+    }
+    OwnedDrawing& operator=(OwnedDrawing&& other) noexcept {
+        if (this == &other) return *this;
+        block_ = std::move(other.block_);
+        drawing_ = other.drawing_;
+        failure_ = other.failure_;
+        other.drawing_ = Drawing{};
+        other.failure_ = ReadFailure{};
+        return *this;
+    }
     OwnedDrawing(const OwnedDrawing&) = delete;
     OwnedDrawing& operator=(const OwnedDrawing&) = delete;
     ~OwnedDrawing() = default;

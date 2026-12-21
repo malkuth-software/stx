@@ -136,6 +136,16 @@
 # link with /noimplib, so no program writes an import library.
 # 0bd2610 is 5a11b87 with fontpack-noimplib 2d0d137: the executable link rule passes no /implib.
 # 3d8ce50 is 0bd2610 with own-libc-controlfp 81f7f0d (the read cases) and fontpack-noimplib 8c2141e (/noimplib in the link rule).
+# 9adbe32 (claude/checkpoint-2026-12-20) is the one checkpoint of 2026-12-20 (owner:
+# everything lands at once): the cascade (framebuffer-host, stack-protector, audio-engine,
+# audio-gf, the Windows API headers without miniaudio, the FreeBSD build fixes, the sealed
+# fb0 mapping) with canary-free, state-machines, haiku-host and mcp-skills.
+# e6479bc is 9adbe32 with the checkpoint's own CI fixes: the framebuffer surface gated on the
+# Linux framebuffer headers, Haiku's globals moved into state::ProcessState (state layout 17),
+# Engine::facts() reading an atomic latency, the lock and fuzz test fixes, the math and
+# resampler tests split into ctest parts, and the IC deductions re-proved.
+# a2b1de5 is e6479bc with the last CI fixes: the audio lanes' integer widths and View-based
+# array access, and the Haiku state declarations visible to the census (no compiled change).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "98c1cc1127bb919b3dc1e9bb840df5e3de7b4e44"
+commit = "a2b1de52104ecc3b28eb44c1ae1b0b2041a2cc9e"
