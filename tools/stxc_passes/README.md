@@ -33,6 +33,10 @@ In apply order (`passes.toml`):
 | `special-members` | D1 | tidy | verdicts | special members all or none (`cppcoreguidelines-special-member-functions`) |
 | `unused` | D1 | tidy | verdicts | no unused variable, parameter or function (`-Wunused*`) |
 | `integer-types` | D2 | tool | rewrite | fixed-width integers; container loop counters `std::size_t` |
+| `narrow-multiply` | IU3 | tool | gate | no `*` computed in `int` from a promoted unsigned operand narrower than int that can overflow it |
+| `array-decay` | IU3 | tool | gate | no array-to-pointer decay that no extent check or named helper covers |
+| `dangerous-conversion` | IU3 | tool | gate | no view made implicitly from a temporary that outlives the statement (where -Wdangling does not see it), no `std::unique_ptr` upcast to a base without a virtual destructor, no text from a character pointer that may be null |
+| `virtual-base` | IU3 | tool | gate | no derived-to-base conversion through a virtual base |
 | `cond-init` | I2 | tool | by hand, verdicts required | every path reaching a read establishes its write (below) |
 
 Kinds: **text** passes read source text with comments and literals blanked
@@ -58,6 +62,83 @@ A pass's `fix_exempt` zones are read by its gate but left alone by its
 fixer: the sites there need a hand fix, and carry the baseline's verdict
 until they have one.
 
+### The conversion bans (IU3)
+
+The integrity upgrade's section 3 bans four silent conversions that are
+dangerous or may be undefined, and leaves every conversion that keeps its
+value and leaves nothing pointing at a dead object allowed (`int32_t` to
+`double`, `float` to `double`, unscoped enum to `int`, `T*` to `void*`, a
+widening converting constructor, an upcast to a base with a virtual
+destructor). Implicit narrowing and sign changes are the `narrowing`
+pass's (`-Wconversion`), and a view clang's -Wdangling sees dangle is the
+lifetimebound gate's; the bans report neither again. They are `stxc_rewrite` rules, gates only, run in their own
+invocation; its first lines say what each matches. What they see and what
+they do not:
+
+- They read the units of one build's `compile_commands.json`, templates as
+  instantiated there. Code another target or configuration compiles (the
+  other platforms' hosts, GUI.Forms' checked-borrow build) is not read.
+- `narrow-multiply` judges an operand's range by its constant value or its
+  type; it does not follow values through variables, so `u16 * int` is
+  reported whatever the int holds. Addition, subtraction and shifts are not
+  reported (16-bit sums cannot overflow `int`; shifts are defined).
+- `array-decay` leaves out a subscript's base, a string literal,
+  `__func__`, a constant character array a string literal initializes
+  (`constexpr char message[] = "..."`: the literal under a name), a
+  conditional of those (`c ? "on" : "no"`: arms of one
+  length make the conditional itself the array that decays), and the
+  compiler's own code (a range for's begin). A bound lost without a
+  decay (`&array[0]`, `std::data`) is not seen. The helpers are
+  `[pass.options] helpers`, qualified names without template arguments;
+  `Name::*` admits every member. A decay inside a helper is allowed, and
+  so is a decay of an array an extent check registers: a local made from
+  the array by a constructor in `[pass.options] extent_checks` (the FFT
+  kernels' `CheckedLocalExtent`), declared before
+  the decay in the same function, in a block that still holds it. A helper
+  that is not an extent check registers nothing. The registration is trusted; whether
+  every access stays inside the extent is the checked-lane run's question
+  (STXC C2), not this pass's.
+- `dangerous-conversion` reads implicit conversions through a constructor
+  or a conversion operator, and every construction, `=`, `+=`, `append`,
+  `assign` and `reset` of the standard types it names:
+  - `-view-temporary`: a view (`std::span`, `std::basic_string_view`,
+    `stxlib::View`, `MutableView`, `TextView`, the `gui_forms` borrow
+    types, any `gsl::Pointer`) made from a temporary that is not a view,
+    which then initializes a variable or member, is returned or is
+    assigned. Left to -Wdangling, so never reported twice: a conversion
+    whose parameter or object is `lifetimebound`, and a `gsl::Pointer` view
+    of a `gsl::Owner` (clang marks the standard containers and strings). A
+    view passed as an argument ends with the statement and is not reported;
+    a view carried out through another object's constructor is not seen.
+  - `-owner-upcast`: a `std::unique_ptr<Base>` with `std::default_delete`
+    from a pointer to or owner of a derived class, when `Base`'s
+    destructor is not virtual. STXlib's `Unique` and `Shared` record the
+    destroy function of the type they made, and `std::shared_ptr` its
+    deleter, so their upcasts are safe and not read.
+  - `-null-text`: a `std::basic_string` or `basic_string_view` made,
+    assigned or appended from a character pointer that may be null; one
+    that cannot be is not reported: a literal, an array,
+    `c_str()` or `data()` of a `std::basic_string`, `data()` of a non-empty
+    `std::array` (a text buffer); `what()` of `std::exception` or a class
+    derived from it; a call to a function marked `returns_nonnull` (GUI.Forms
+    spells it `GUI_FORMS_RETURNS_NONNULL`), or to one whose body the unit
+    holds, that no override replaces, and whose every return is one of these (the
+    `*_name(value)` tables); a named pointer inside the arm of a conditional,
+    or the right of `&&` or `||`, that tested it against null; inside an
+    `if` that tested it, or after an `if` in the same block that leaves when
+    it is null (both only for a pointer that is itself `const`); a `const`
+    pointer variable (not a parameter) initialized with one of these; and a
+    conditional of those. An element of an array of pointers (`argv[i]`
+    included: `argv[argc]` is null) may be null and is reported; comparisons,
+    `find` and the other members that take a character pointer are not read.
+- `virtual-base` admits an operand that names an object by value (a
+  variable that is neither a reference nor a pointer, or a temporary) and
+  a conversion inside a named helper; every other conversion through a
+  virtual base is reported, whether or not the object is alive.
+
+Their fixtures (`fixtures/conversions/`) hold each forbidden form, the
+allowed forms, and a regression file of the value-preserving conversions
+no ban may catch.
 ### The conditional-initialisation trace (cond-init)
 
 `initialised` gives every variable a value where it is declared, so no read
@@ -94,6 +175,29 @@ a read after them is reported; templates are traced in their first
 instantiation; past fixed sizes it drops conditions, which reports more,
 never less. A clean run says the trace found no such read on the units it
 read, and no more than that.
+
+### The ManagedThread profile's check (managed-profile)
+
+`stxc_rewrite --rules managed-profile` reads the units compiled with
+`stxlib_managed_profile` (their command line defines
+`STXLIB_MANAGED_PROFILE`; `cmake/StxlibManagedProfile.cmake`) and says
+where the safe-point plugin (`tools/managed_safepoints`) cannot prove that a
+condemned run reaches a safe point: a call into project code no profiled
+unit defines, a virtual call that may reach one, a call through a function
+pointer, a profiled callback handed to foreign code, the address of an
+inline function, inline assembly, setjmp and longjmp, and a profiled unit
+built with exceptions. Only sites reachable from a ManagedThread entry
+count; a declared cancellation boundary (`STXLIB_MANAGED_BOUNDARY`) stops
+the walk, and STXlib's own functions decide their own safe points.
+`rewrite/managed_profile.hpp` has the graph and the blind spots.
+
+It is whole-program: facts from every unit are judged together, so
+`stxc_passes.py` runs it once over every profiled unit in scope, in shard 1
+of a sharded check, whatever a pull request's selection. Its counts
+(`managed-*`) go into `--coverage` under `(whole program)`. STXlib's own
+units are never profiled, so its gate reads none; GUI.Forms' content
+targets are what it judges. The fixtures are in `fixtures/managed_profile`
+(ManagedProfileFixtureTests).
 
 ### What the rewrites keep
 
