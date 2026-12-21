@@ -151,6 +151,7 @@
 # the poll words and slow path into the runtime.
 # 5de66ed: COFF poll words through a per-module pointer to the slot's record; condemn()
 # raises the run's poll word at once.
+# 2403dff orders the condemn wake's signal before its release (the SIGPIPE under ctest -j8).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "5de66ed58d3ef5b37cb4721b8867346526ca0722"
+commit = "2403dff61589a45d7705fa7694d65774d1a8f1e1"
