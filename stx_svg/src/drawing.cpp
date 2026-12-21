@@ -13,6 +13,18 @@
 
 namespace stx_svg {
 
+// The canonical layout. Drawing::open accepts a block laid out as the
+// reader writes it, and only that, so that every walk of an accepted block
+// is bounded by the block's size:
+// - paths: path k's verbs and points begin where path k-1's end, and the
+//   paths together are the whole of both tables (runs disjoint and in
+//   order; valid_geometry checks it in one pass);
+// - masks: only a group or a mask bracket names a mask; a table's groups
+//   name masks in increasing record order (no two share one); and a group
+//   inside the mask draws names a mask whose content begins after the
+//   group (valid_draw_run). Mask uses are then acyclic and single: a
+//   mask's content plays at most once per level of nesting.
+
 namespace {
 
 constexpr std::array<std::size_t, table_count> record_bytes{
@@ -138,10 +150,7 @@ bool valid_geometry(const Tables& tables) noexcept {
         if (!valid_verb(verb)) return false;
     }
     if (!finite_points(tables.points)) return false;
-    // The layout is canonical, as the reader writes it: path k's verbs and
-    // points start where path k-1's end, and the paths together are the
-    // whole of both tables. Runs are then disjoint, and this is one pass
-    // over the verbs whatever the paths name.
+    // The canonical layout's path rule (above): one pass over the verbs.
     std::size_t verb_at = 0U;
     std::size_t point_at = 0U;
     for (const Path& path : tables.paths) {
@@ -228,13 +237,7 @@ bool valid_gradients(const Tables& tables) noexcept {
 // (`brackets` for the mask draws) its mask brackets balanced and matching
 // their records; the main table holds no mask brackets.
 //
-// Masks are laid out as the reader writes them, which makes their uses
-// acyclic and single: only a group or a bracket names a mask; a table's
-// groups name masks in increasing record order, so no two groups of one
-// table share a mask; and a group inside the mask draws names a mask whose
-// content begins after the group, so no mask is used inside its own
-// content, directly or through others, and a mask's content is played at
-// most once per level of nesting rather than k^depth times.
+// It holds the canonical layout's mask rules (above).
 bool valid_draw_run(const Tables& tables, const std::span<const Draw> draws, const bool brackets) noexcept {
     std::size_t depth = 0U;
     // The last mask a group of this table named.
