@@ -83,6 +83,11 @@ struct Style final {
     OwnStyle own{};
 };
 
+// Whether two styles are the same in every property, floats compared by
+// their bits and borrowed text by address, so a style computed under one
+// can stand for one computed under the other.
+[[nodiscard]] bool same_style(const Style& left, const Style& right) noexcept;
+
 // The child's style before its own declarations: its parent's inherited
 // properties, initial values for the rest.
 [[nodiscard]] Style inherit_from(const Style& parent) noexcept;

@@ -114,6 +114,13 @@ struct GroupState final {
     bool ignorable = false;
     // This group itself entered its destination (its close finishes it).
     bool entered = false;
+    // The fields this group itself opened (\field): its close releases
+    // them, whatever destination it holds by then.
+    std::uint32_t owned_fields = 0;
+    // The serial of the innermost hyperlink field open around this group,
+    // or 0: set on the field's groups when its instruction makes it a
+    // link, inherited by groups opened inside, gone when they close.
+    std::uint32_t link = 0;
     // The table entry this group itself started: 1 a font, style, list or
     // override entry; 2 a list level. Never inherited by child groups.
     std::uint8_t table_part = 0;
@@ -210,10 +217,13 @@ struct Field final {
     bool hyperlink = false;
     std::string target;
     std::uint32_t serial = 0;
+    // The index in the group stack of the group that opened it.
+    std::size_t owner = 0;
 };
 
 // A run of the paragraph being assembled. field is the hyperlink field's
-// serial, or 0.
+// serial, or 0. A line break record stands for `length` consecutive
+// breaks.
 struct PendingRun final {
     RunKind kind = RunKind::text;
     std::size_t start = 0;
@@ -224,12 +234,6 @@ struct PendingRun final {
     // document's body size is known.
     std::int32_t half_points = body_half_points;
     std::size_t source = 0;
-};
-
-// A hyperlink field's link within the block being emitted.
-struct BlockLink final {
-    std::uint32_t field = 0;
-    std::uint32_t link = 0;
 };
 
 enum class Word : std::uint8_t {
@@ -509,7 +513,6 @@ struct RtfReader::Workspace final {
     // Every field's hyperlink target, indexed by serial - 1 (empty for other
     // fields); kept after the field's group closes.
     std::vector<std::string> field_targets;
-    std::vector<BlockLink> block_links;
     std::vector<SizeCount> size_counts;
     // For each document run: its absolute size (-1 where a step never
     // applies: line breaks, headings, code) and its source offset.
@@ -546,6 +549,7 @@ private:
     void finish_field_instruction();
     ReadState finish_paragraph(bool explicit_end, std::size_t offset);
     ReadState flush_code(std::size_t offset);
+    ReadState append_run(const Run& run, std::int32_t half_points, std::size_t source);
     ReadState emit_block(const Block& block, std::size_t first_pending, std::size_t end_pending,
                          bool heading, std::size_t offset);
     RunStyle style_for(const CharacterFormat& format) const;
@@ -871,6 +875,7 @@ ReadState Interpreter::push_group(std::size_t offset) {
     copy.first_token = true;
     copy.ignorable = false;
     copy.entered = false;
+    copy.owned_fields = 0;
     copy.table_part = 0;
     copy.pending_skip = 0;
     workspace_.groups.push_back(copy);
@@ -883,6 +888,13 @@ ReadState Interpreter::pop_group(std::size_t offset) {
     }
     const GroupState closing = state();
     workspace_.groups.pop_back();
+    // The fields this group opened close with it, under any destination.
+    for (std::uint32_t owned = 0; owned < closing.owned_fields && !workspace_.fields.empty(); ++owned) {
+        if (!workspace_.fields.back().hyperlink) {
+            record(LossKind::field_result_kept, offset);
+        }
+        workspace_.fields.pop_back();
+    }
     switch (closing.destination) {
     case Destination::font_table:
         if (closing.table_part == 1U || closing.entered) {
@@ -927,14 +939,6 @@ ReadState Interpreter::pop_group(std::size_t offset) {
     case Destination::field_instruction:
         if (closing.entered) {
             finish_field_instruction();
-        }
-        break;
-    case Destination::field:
-        if (closing.entered && !workspace_.fields.empty()) {
-            if (!workspace_.fields.back().hyperlink) {
-                record(LossKind::field_result_kept, offset);
-            }
-            workspace_.fields.pop_back();
         }
         break;
     default:
@@ -1048,6 +1052,13 @@ void Interpreter::finish_field_instruction() {
     if (field.serial > 0 && field.serial <= workspace_.field_targets.size()) {
         workspace_.field_targets[field.serial - 1U] = field.target;
     }
+    // Its text from here on is the link's: the groups open from the field's
+    // own to the current one take its serial (a nearer field is inner).
+    if (target_found) {
+        for (std::size_t group = field.owner; group < workspace_.groups.size(); ++group) {
+            workspace_.groups[group].link = field.serial;
+        }
+    }
 }
 
 bool Interpreter::enter_destination(Word word, std::size_t offset) {
@@ -1077,9 +1088,11 @@ bool Interpreter::enter_destination(Word word, std::size_t offset) {
         destination = Destination::field;
         Field field{};
         field.serial = next_field_serial_;
+        field.owner = workspace_.groups.size() - 1U;
         next_field_serial_ += 1U;
         workspace_.fields.push_back(field);
         workspace_.field_targets.push_back(std::string());
+        current.owned_fields += 1U;
         break;
     }
     case Word::fldinst:
@@ -1279,13 +1292,7 @@ ReadState Interpreter::scalar(std::uint32_t value, std::size_t offset) {
         return ReadState::ok;
     }
     body_started_ = true;
-    std::uint32_t field = 0;
-    for (std::size_t index = workspace_.fields.size(); index > 0; --index) {
-        if (workspace_.fields[index - 1U].hyperlink) {
-            field = workspace_.fields[index - 1U].serial;
-            break;
-        }
-    }
+    const std::uint32_t field = current.link;
     const RunStyle style = style_for(current.character);
     const std::int32_t half_points = current.character.half_points;
     count_size(half_points);
@@ -1727,10 +1734,18 @@ ReadState Interpreter::control_word(std::string_view name, bool has_parameter, s
         if (character.hidden) {
             return ReadState::ok;
         }
+        // Consecutive breaks are one record with their count.
+        std::vector<PendingRun>& runs = workspace_.paragraph_runs;
+        if (!runs.empty() && runs.back().kind == RunKind::line_break
+            && runs.back().start == workspace_.paragraph_text.size()) {
+            runs.back().length += 1U;
+            return ReadState::ok;
+        }
         PendingRun run{};
         run.kind = RunKind::line_break;
         run.start = workspace_.paragraph_text.size();
-        workspace_.paragraph_runs.push_back(run);
+        run.length = 1;
+        runs.push_back(run);
         return ReadState::ok;
     }
     case Word::tab:
@@ -1781,8 +1796,7 @@ ReadState Interpreter::flush_code(std::size_t offset) {
         record(LossKind::empty_block_dropped, code_offset_);
         return ReadState::ok;
     }
-    if (document_.blocks.size() >= limits_.blocks || document_.runs.size() >= limits_.runs
-        || document_.text.size() + text.size() > offset_capacity) {
+    if (document_.blocks.size() >= limits_.blocks || document_.text.size() + text.size() > offset_capacity) {
         return ReadState::limit_exceeded;
     }
     Block block{};
@@ -1793,13 +1807,26 @@ ReadState Interpreter::flush_code(std::size_t offset) {
     Run run{};
     run.start = TextOffset{static_cast<std::uint32_t>(document_.text.size())};
     run.length = TextLength{static_cast<std::uint32_t>(text.size())};
+    const ReadState appended = append_run(run, -1, code_offset_);
+    if (appended != ReadState::ok) {
+        return appended;
+    }
     document_.text.append(text);
-    document_.runs.push_back(run);
-    workspace_.run_half_points.push_back(-1);
-    workspace_.run_sources.push_back(code_offset_);
     document_.blocks.push_back(block);
     text.clear();
     static_cast<void>(offset);
+    return ReadState::ok;
+}
+
+// The one place a run joins the document, so Limits::runs holds for every
+// kind of run.
+ReadState Interpreter::append_run(const Run& run, std::int32_t half_points, std::size_t source) {
+    if (document_.runs.size() >= limits_.runs) {
+        return ReadState::limit_exceeded;
+    }
+    document_.runs.push_back(run);
+    workspace_.run_half_points.push_back(half_points);
+    workspace_.run_sources.push_back(source);
     return ReadState::ok;
 }
 
@@ -1811,38 +1838,55 @@ ReadState Interpreter::emit_block(const Block& planned, std::size_t first_pendin
     }
     Block block = planned;
     block.first_run = RunIndex{static_cast<std::uint32_t>(document_.runs.size())};
-    workspace_.block_links.clear();
+    // The open link span: the field whose text the last text run held and
+    // the link it was given. A link's text is one span (line breaks may
+    // interrupt it), so other text ends the span and a field resumed after
+    // it starts a new link; a field split across paragraphs is one link per
+    // block.
+    std::uint32_t open_field = 0;
+    std::uint32_t open_link = 0;
     bool merged_break = false;
     for (std::size_t index = first_pending; index < end_pending; ++index) {
         const PendingRun& pending = workspace_.paragraph_runs[index];
         if (pending.kind == RunKind::line_break) {
+            // The record's further breaks are elements too.
+            if (!workspace_.effort.charge(pending.length - 1U)) {
+                return ReadState::effort_exceeded;
+            }
             if (heading) {
                 // Headings are single lines; a line break reads as a space.
                 merged_break = true;
+                if (document_.text.size() + pending.length > offset_capacity) {
+                    return ReadState::limit_exceeded;
+                }
                 RunStyle style = document_.runs.empty() || block.run_count == 0 ? RunStyle{} : document_.runs.back().style;
                 const std::size_t start = document_.text.size();
-                document_.text.push_back(' ');
+                document_.text.append(pending.length, ' ');
                 if (block.run_count > 0 && document_.runs.back().kind == RunKind::text) {
-                    document_.runs.back().length.value += 1U;
+                    document_.runs.back().length.value += static_cast<std::uint32_t>(pending.length);
                 } else {
                     Run run{};
                     run.start = TextOffset{static_cast<std::uint32_t>(start)};
-                    run.length = TextLength{1};
+                    run.length = TextLength{static_cast<std::uint32_t>(pending.length)};
                     run.style = style;
-                    document_.runs.push_back(run);
-                    workspace_.run_half_points.push_back(-1);
-                    workspace_.run_sources.push_back(offset);
+                    const ReadState appended = append_run(run, -1, offset);
+                    if (appended != ReadState::ok) {
+                        return appended;
+                    }
                     block.run_count += 1U;
                 }
                 continue;
             }
-            Run run{};
-            run.kind = RunKind::line_break;
-            run.start = TextOffset{static_cast<std::uint32_t>(document_.text.size())};
-            document_.runs.push_back(run);
-            workspace_.run_half_points.push_back(-1);
-            workspace_.run_sources.push_back(offset);
-            block.run_count += 1U;
+            for (std::size_t count = 0; count < pending.length; ++count) {
+                Run run{};
+                run.kind = RunKind::line_break;
+                run.start = TextOffset{static_cast<std::uint32_t>(document_.text.size())};
+                const ReadState appended = append_run(run, -1, offset);
+                if (appended != ReadState::ok) {
+                    return appended;
+                }
+                block.run_count += 1U;
+            }
             continue;
         }
         RunStyle style = pending.style;
@@ -1852,28 +1896,17 @@ ReadState Interpreter::emit_block(const Block& planned, std::size_t first_pendin
             style.size_step = 0;
         }
         if (pending.field != 0) {
-            // A hyperlink split across paragraphs becomes one link per block.
-            std::uint32_t link = 0;
-            bool known = false;
-            for (std::size_t entry = 0; entry < workspace_.block_links.size(); ++entry) {
-                if (workspace_.block_links[entry].field == pending.field) {
-                    link = workspace_.block_links[entry].link;
-                    known = true;
-                    break;
-                }
-            }
-            if (!known) {
+            if (pending.field != open_field) {
                 const std::string& target = workspace_.field_targets[pending.field - 1U];
                 if (workspace_.links.count() >= limits_.links) {
                     return ReadState::limit_exceeded;
                 }
-                link = workspace_.links.add(target);
-                BlockLink entry{};
-                entry.field = pending.field;
-                entry.link = link;
-                workspace_.block_links.push_back(entry);
+                open_link = workspace_.links.add(target);
+                open_field = pending.field;
             }
-            style.link = LinkIndex{link};
+            style.link = LinkIndex{open_link};
+        } else {
+            open_field = 0;
         }
         if (document_.text.size() + pending.length > offset_capacity) {
             return ReadState::limit_exceeded;
@@ -1889,17 +1922,15 @@ ReadState Interpreter::emit_block(const Block& planned, std::size_t first_pendin
                 continue;
             }
         }
-        if (document_.runs.size() >= limits_.runs) {
-            return ReadState::limit_exceeded;
-        }
         Run run{};
         run.start = TextOffset{static_cast<std::uint32_t>(document_.text.size())};
         run.length = TextLength{static_cast<std::uint32_t>(pending.length)};
         run.style = style;
+        const ReadState appended = append_run(run, half_points, pending.source);
+        if (appended != ReadState::ok) {
+            return appended;
+        }
         document_.text.append(text);
-        document_.runs.push_back(run);
-        workspace_.run_half_points.push_back(half_points);
-        workspace_.run_sources.push_back(pending.source);
         block.run_count += 1U;
     }
     if (merged_break) {
@@ -1970,7 +2001,7 @@ ReadState Interpreter::finish_paragraph(bool explicit_end, std::size_t offset) {
         }
         for (std::size_t index = 0; index < runs.size(); ++index) {
             if (runs[index].kind == RunKind::line_break) {
-                workspace_.code_text.push_back('\n');
+                workspace_.code_text.append(runs[index].length, '\n');
             } else {
                 workspace_.code_text.append(workspace_.paragraph_text, runs[index].start, runs[index].length);
             }

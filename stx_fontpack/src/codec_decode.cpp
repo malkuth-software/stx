@@ -323,8 +323,13 @@ bool stream_open(StreamDecoder& decoder, const Allocator& allocator, const std::
         const std::uint64_t sequence_bytes = get_varint(reader);
         const std::uint64_t extra_bytes = get_varint(reader);
         const std::uint64_t literal_bytes = get_varint(reader);
+        // Every sequence but a chunk's last carries a match (kMinMatch or
+        // more) or a full run of 65535 literals, so a chunk holds at most
+        // out_length / kMinMatch + 1 of them (the encoder's parse_chunk and
+        // push_literal_overflow): the sequence array is bounded by the
+        // decoded size the container's claims already bound.
         if (reader.failed || out_length > decoder.size - out_total || sequence_count == 0 ||
-            sequence_count > out_length + 1 || sequence_bytes > blob_size || extra_bytes > blob_size ||
+            sequence_count > out_length / kMinMatch + 1 || sequence_bytes > blob_size || extra_bytes > blob_size ||
             literal_bytes > blob_size) {
             stream_close(decoder);
             return false;
@@ -788,8 +793,10 @@ bool number_open(NumberDecoder& decoder, const Allocator& allocator, const std::
         NumberChunk& chunk = decoder.chunks[c];
         const std::uint64_t out_length = get_varint(reader);
         const std::uint64_t sequence_count = get_varint(reader);
+        // As for the byte streams: every sequence but the last matches
+        // kMinMatch numbers or more, or carries 65535 literals.
         if (reader.failed || out_length > decoder.count - out_total || sequence_count == 0 ||
-            sequence_count > out_length + 1) {
+            sequence_count > out_length / kMinMatch + 1) {
             number_close(decoder);
             return false;
         }

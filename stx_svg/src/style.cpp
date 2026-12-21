@@ -3,6 +3,7 @@
 #include "style.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace stx_svg::detail {
@@ -638,6 +639,108 @@ void count_skipped(Diagnostics& diagnostics, const Skipped kind) noexcept {
     if (count != 0xFFFFFFFFU) ++count;
 }
 
+namespace {
+
+bool same_bits(const float left, const float right) noexcept {
+    const bool result = std::bit_cast<std::uint32_t>(left) == std::bit_cast<std::uint32_t>(right);
+    return result;
+}
+
+bool same_bits(const double left, const double right) noexcept {
+    const bool result = std::bit_cast<std::uint64_t>(left) == std::bit_cast<std::uint64_t>(right);
+    return result;
+}
+
+bool same_view(const std::string_view left, const std::string_view right) noexcept {
+    const bool result = left.data() == right.data() && left.size() == right.size();
+    return result;
+}
+
+bool same_colour(const Colour& left, const Colour& right) noexcept {
+    const bool result = left.red == right.red && left.green == right.green && left.blue == right.blue &&
+                        left.alpha == right.alpha;
+    return result;
+}
+
+bool same_length(const Length& left, const Length& right) noexcept {
+    const bool result = same_bits(left.value, right.value) && left.unit == right.unit;
+    return result;
+}
+
+bool same_paint(const PaintSpec& left, const PaintSpec& right) noexcept {
+    const bool result = left.kind == right.kind && same_colour(left.colour, right.colour) &&
+                        same_view(left.reference, right.reference) && left.fallback_kind == right.fallback_kind &&
+                        same_colour(left.fallback, right.fallback);
+    return result;
+}
+
+bool same_map_bits(const Map& left, const Map& right) noexcept {
+    const bool result = same_bits(left.a, right.a) && same_bits(left.b, right.b) && same_bits(left.c, right.c) &&
+                        same_bits(left.d, right.d) && same_bits(left.e, right.e) && same_bits(left.f, right.f);
+    return result;
+}
+
+bool same_text(const TextStyle& left, const TextStyle& right) noexcept {
+    const bool result =
+        left.positions.data() == right.positions.data() && left.positions.size() == right.positions.size() &&
+        same_view(left.family, right.family) && same_bits(left.size, right.size) &&
+        same_bits(left.spacing, right.spacing) && same_bits(left.word_spacing, right.word_spacing) &&
+        same_bits(left.scale, right.scale) && same_bits(left.baseline_shift, right.baseline_shift) &&
+        left.weight == right.weight && left.italic == right.italic && left.rtl == right.rtl &&
+        left.ordered == right.ordered && left.vertical == right.vertical &&
+        left.vertical_orientation == right.vertical_orientation &&
+        left.horizontal_orientation == right.horizontal_orientation && same_view(left.language, right.language) &&
+        left.kerning == right.kerning && left.alignment == right.alignment && left.decoration == right.decoration &&
+        same_view(left.path, right.path) && same_map_bits(left.path_map, right.path_map) &&
+        same_bits(left.start_offset, right.start_offset) && left.offset_fraction == right.offset_fraction &&
+        same_bits(left.path_advance, right.path_advance);
+    return result;
+}
+
+bool same_inherited(const InheritedStyle& left, const InheritedStyle& right) noexcept {
+    if (!same_text(left.text, right.text)) return false;
+    if (!same_bits(left.anchor, right.anchor) || !same_bits(left.text_align, right.text_align) ||
+        !same_bits(left.display_align, right.display_align) || !same_bits(left.line_increment, right.line_increment) ||
+        left.preserve != right.preserve || !same_bits(left.kerning, right.kerning)) {
+        return false;
+    }
+    if (!same_paint(left.fill, right.fill) || !same_paint(left.stroke, right.stroke) ||
+        !same_bits(left.fill_opacity, right.fill_opacity) || !same_bits(left.stroke_opacity, right.stroke_opacity) ||
+        !same_length(left.stroke_width, right.stroke_width) || !same_bits(left.miter_limit, right.miter_limit) ||
+        left.cap != right.cap || left.join != right.join || left.fill_rule != right.fill_rule ||
+        left.clip_rule != right.clip_rule) {
+        return false;
+    }
+    if (left.dash_count != right.dash_count || left.dash_overflow != right.dash_overflow ||
+        !same_length(left.dash_offset, right.dash_offset) || !same_colour(left.color, right.color) ||
+        left.visible != right.visible) {
+        return false;
+    }
+    for (std::size_t index = 0U; index < left.dashes.size(); ++index) {
+        if (!same_length(left.dashes[index], right.dashes[index])) return false;
+    }
+    return true;
+}
+
+bool same_own(const OwnStyle& left, const OwnStyle& right) noexcept {
+    const bool result =
+        same_bits(left.opacity, right.opacity) && left.displayed == right.displayed &&
+        same_view(left.clip_path, right.clip_path) && same_view(left.mask, right.mask) &&
+        left.filtered == right.filtered && left.non_scaling == right.non_scaling && left.blended == right.blended &&
+        left.markers == right.markers && left.has_alignment == right.has_alignment &&
+        left.alignment == right.alignment && left.unicode_bidi == right.unicode_bidi &&
+        same_paint(left.stop_color, right.stop_color) && same_bits(left.stop_opacity, right.stop_opacity) &&
+        same_paint(left.solid_color, right.solid_color) && same_bits(left.solid_opacity, right.solid_opacity);
+    return result;
+}
+
+} // namespace
+
+bool same_style(const Style& left, const Style& right) noexcept {
+    const bool result = same_inherited(left.in, right.in) && same_own(left.own, right.own);
+    return result;
+}
+
 Style inherit_from(const Style& parent) noexcept {
     Style style{};
     style.in = parent.in;
@@ -681,8 +784,9 @@ void apply_declaration(Style& style, const Style& parent, const std::string_view
         in.stroke_width = inherit ? parent.in.stroke_width : (valid ? width : in.stroke_width);
     } else if (name == "stroke-miterlimit") {
         double limit = 0.0;
-        valid = inherit || (parse_number(value, limit) && limit >= 1.0);
-        in.miter_limit = inherit ? parent.in.miter_limit : (valid ? static_cast<float>(limit) : in.miter_limit);
+        float narrow = 0.0F;
+        valid = inherit || (parse_number(value, limit) && limit >= 1.0 && narrowed(limit, narrow));
+        in.miter_limit = inherit ? parent.in.miter_limit : (valid ? narrow : in.miter_limit);
     } else if (name == "stroke-linecap") {
         if (inherit) {
             in.cap = parent.in.cap;
@@ -815,12 +919,15 @@ void read_rules(const std::string_view css, const std::span<Rule> rules, std::si
         if (css[at] == '@') {
             // At-rules (@media, @font-face, @import) are not followed.
             count_skipped(diagnostics, Skipped::unsupported_selector);
-            const std::size_t semicolon = css.find(';', at);
-            const std::size_t brace = css.find('{', at);
-            if (brace != std::string_view::npos && (semicolon == std::string_view::npos || brace < semicolon)) {
-                at = block_end(css, brace) + 1U;
+            // The rule ends at the first ';' or '{' met: one forward look,
+            // never a search past it for the other character.
+            const std::size_t end = css.find_first_of(";{", at);
+            if (end == std::string_view::npos) {
+                at = css.size();
+            } else if (css[end] == '{') {
+                at = block_end(css, end) + 1U;
             } else {
-                at = semicolon == std::string_view::npos ? css.size() : semicolon + 1U;
+                at = end + 1U;
             }
             continue;
         }

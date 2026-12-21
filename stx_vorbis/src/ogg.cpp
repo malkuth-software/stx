@@ -82,6 +82,8 @@ struct OggDemuxer::State final {
     std::size_t cursor{0};
     std::uint64_t base_offset{0};
     std::size_t skipped{0};
+    // A gap between pages is being skipped and was reported once already.
+    bool gap_open{false};
     std::size_t page_size{0};
     std::size_t page_body{0};
     std::size_t stream_index{0};
@@ -110,7 +112,11 @@ struct OggDemuxer::State final {
         base_offset += cursor;
         cursor = 0;
     }
+    static bool page_start(const std::uint8_t* const page) noexcept {
+        return std::memcmp(page, "OggS", 4) == 0 && page[4] == 0 && (page[5] & 0xf8U) == 0;
+    }
     Status bad_page(const Status status, const std::size_t advance) noexcept {
+        gap_open = false;
         const bool recoverable = recovery == Recovery::resynchronize && skipped < limits.resync_bytes;
         const Status result = report(status, recoverable);
         if (recoverable) {
@@ -123,8 +129,35 @@ struct OggDemuxer::State final {
         }
         return result;
     }
+    // The bytes from `page` to the next capture pattern after it, or, with
+    // none in the input, all but the last three (which may begin one).
+    static std::size_t gap_length(const std::uint8_t* const page, const std::size_t available) noexcept {
+        for (std::size_t at = 1; at + 4 <= available; ++at) {
+            if (page[at] == 'O' && std::memcmp(page + at, "OggS", 4) == 0) return at;
+        }
+        return available - 3;
+    }
     Status begin_page() {
-        const std::size_t available = input.size() - cursor;
+        std::size_t available = input.size() - cursor;
+        // A gap is consumed to the next capture pattern and reported once,
+        // however many input chunks it spans.
+        while (available >= 27 && !page_start(input.data() + cursor)) {
+            const std::size_t gap = gap_length(input.data() + cursor, available);
+            // The whole gap counts against the resynchronization budget.
+            const std::size_t budget = skipped < limits.resync_bytes ? limits.resync_bytes - skipped : 0;
+            if (recovery == Recovery::resynchronize && gap > budget) {
+                gap_open = false;
+                return report(Status::corrupt_page, false);
+            }
+            if (!gap_open) {
+                const Status result = bad_page(Status::corrupt_page, gap);
+                gap_open = !failed;
+                return result;
+            }
+            cursor += gap;
+            skipped += gap;
+            available = input.size() - cursor;
+        }
         if (available < 27) {
             if (!final_input) return Status::need_input;
             if (available != 0) return report(Status::truncated, false);
@@ -136,8 +169,7 @@ struct OggDemuxer::State final {
             return Status::end;
         }
         const std::uint8_t* const page = input.data() + cursor;
-        if (std::memcmp(page, "OggS", 4) != 0 || page[4] != 0 || (page[5] & 0xf8U) != 0)
-            return bad_page(Status::corrupt_page, 1);
+        gap_open = false;
         segment_count = page[26];
         const std::size_t header_size = 27 + segment_count;
         if (available < header_size) {
@@ -342,7 +374,7 @@ void OggDemuxer::reset() noexcept {
     State& state = *state_;
     state.input.clear(); state.streams.clear(); state.output.clear(); state.memory.limited = false;
     state.error = Diagnostic{};
-    state.cursor = 0; state.base_offset = 0; state.skipped = 0; state.page_size = 0;
+    state.cursor = 0; state.base_offset = 0; state.skipped = 0; state.gap_open = false; state.page_size = 0;
     state.final_input = false; state.failed = false; state.finished = false;
 }
 } // namespace stx_vorbis
