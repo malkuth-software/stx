@@ -681,8 +681,9 @@ void apply_declaration(Style& style, const Style& parent, const std::string_view
         in.stroke_width = inherit ? parent.in.stroke_width : (valid ? width : in.stroke_width);
     } else if (name == "stroke-miterlimit") {
         double limit = 0.0;
-        valid = inherit || (parse_number(value, limit) && limit >= 1.0);
-        in.miter_limit = inherit ? parent.in.miter_limit : (valid ? static_cast<float>(limit) : in.miter_limit);
+        float narrow = 0.0F;
+        valid = inherit || (parse_number(value, limit) && limit >= 1.0 && narrowed(limit, narrow));
+        in.miter_limit = inherit ? parent.in.miter_limit : (valid ? narrow : in.miter_limit);
     } else if (name == "stroke-linecap") {
         if (inherit) {
             in.cap = parent.in.cap;
@@ -815,12 +816,15 @@ void read_rules(const std::string_view css, const std::span<Rule> rules, std::si
         if (css[at] == '@') {
             // At-rules (@media, @font-face, @import) are not followed.
             count_skipped(diagnostics, Skipped::unsupported_selector);
-            const std::size_t semicolon = css.find(';', at);
-            const std::size_t brace = css.find('{', at);
-            if (brace != std::string_view::npos && (semicolon == std::string_view::npos || brace < semicolon)) {
-                at = block_end(css, brace) + 1U;
+            // The rule ends at the first ';' or '{' met: one forward look,
+            // never a search past it for the other character.
+            const std::size_t end = css.find_first_of(";{", at);
+            if (end == std::string_view::npos) {
+                at = css.size();
+            } else if (css[end] == '{') {
+                at = block_end(css, end) + 1U;
             } else {
-                at = semicolon == std::string_view::npos ? css.size() : semicolon + 1U;
+                at = end + 1U;
             }
             continue;
         }

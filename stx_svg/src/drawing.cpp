@@ -138,16 +138,27 @@ bool valid_geometry(const Tables& tables) noexcept {
         if (!valid_verb(verb)) return false;
     }
     if (!finite_points(tables.points)) return false;
+    // The layout is canonical, as the reader writes it: path k's verbs and
+    // points start where path k-1's end, and the paths together are the
+    // whole of both tables. Runs are then disjoint, and this is one pass
+    // over the verbs whatever the paths name.
+    std::size_t verb_at = 0U;
+    std::size_t point_at = 0U;
     for (const Path& path : tables.paths) {
+        if (path.first_verb != verb_at || path.first_point != point_at) return false;
         if (!run_in_range(path.first_verb, path.verb_count, tables.verbs.size())) return false;
         if (!run_in_range(path.first_point, path.point_count, tables.points.size())) return false;
+        const std::span<const Verb> run = tables.verbs.subspan(path.first_verb, path.verb_count);
         std::size_t points = 0U;
-        for (std::uint32_t index = 0U; index < path.verb_count; ++index) {
-            points += verb_points(tables.verbs[path.first_verb + index]);
+        for (const Verb verb : run) {
+            points += verb_points(verb);
         }
         if (points != path.point_count || !finite_box(path.box)) return false;
-        if (path.verb_count != 0U && tables.verbs[path.first_verb] != Verb::move) return false;
+        if (!run.empty() && run.front() != Verb::move) return false;
+        verb_at += path.verb_count;
+        point_at += path.point_count;
     }
+    if (verb_at != tables.verbs.size() || point_at != tables.points.size()) return false;
     for (const Map& map : tables.maps) {
         if (!finite_map(map)) return false;
     }

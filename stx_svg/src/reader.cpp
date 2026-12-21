@@ -778,14 +778,23 @@ private:
             return fallback;
         }
         bool font_relative = false;
-        const float result = static_cast<float>(resolve_length(value, width, height, axis, font_relative));
+        float result = fallback;
+        if (!narrowed(resolve_length(value, width, height, axis, font_relative), result)) {
+            skip(Skipped::invalid_value);
+            return fallback;
+        }
         if (font_relative) skip(Skipped::font_relative_length);
         return result;
     }
 
+    // A length beyond float's range resolves to 0, skipped as invalid.
     float resolved(const Length& value, const Axis axis, const float width, const float height) noexcept {
         bool font_relative = false;
-        const float result = static_cast<float>(resolve_length(value, width, height, axis, font_relative));
+        float result = 0.0F;
+        if (!narrowed(resolve_length(value, width, height, axis, font_relative), result)) {
+            skip(Skipped::invalid_value);
+            return 0.0F;
+        }
         if (font_relative) skip(Skipped::font_relative_length);
         return result;
     }
@@ -1308,6 +1317,17 @@ void Walker::build_d(const std::uint32_t node, PathEntry& entry) noexcept {
     if (read.verb_count < 2U) { return; }
     const std::uint32_t verb_count = static_cast<std::uint32_t>(read.verb_count);
     const std::uint32_t point_count = static_cast<std::uint32_t>(read.point_count);
+    // Every point as a float before anything is reserved: a path with a
+    // point beyond float's range is skipped as invalid.
+    for (std::uint32_t index = 0U; index < point_count; ++index) {
+        const stxlib::path_data::Point& source = tables_.scratch_points[index];
+        float x = 0.0F;
+        float y = 0.0F;
+        if (!narrowed(source.x, x) || !narrowed(source.y, y)) {
+            skip(Skipped::invalid_path);
+            return;
+        }
+    }
     std::uint32_t first_verb = 0U;
     std::uint32_t first_point = 0U;
     if (begin_path(verb_count, point_count, first_verb, first_point) == no_index) { return; }
@@ -1427,14 +1447,22 @@ void Walker::build_poly(const std::uint32_t node, const bool closed, PathEntry& 
     const std::string_view text = nodes_.attribute(node, "points");
     // Pairs up to the first error or an odd last number (SVG 1.1 F.2).
     std::size_t at = 0U;
+    // A pair beyond float's range is an error there too.
     std::uint32_t pairs = 0U;
+    bool out_of_range = false;
     while (true) {
         double x = 0.0;
         double y = 0.0;
         if (!read_number(text, at, x) || !read_number(text, at, y)) break;
+        float narrow_x = 0.0F;
+        float narrow_y = 0.0F;
+        if (!narrowed(x, narrow_x) || !narrowed(y, narrow_y)) {
+            out_of_range = true;
+            break;
+        }
         ++pairs;
     }
-    if (trimmed(text.substr(at)).size() != 0U) skip(Skipped::invalid_path);
+    if (out_of_range || trimmed(text.substr(at)).size() != 0U) skip(Skipped::invalid_path);
     if (pairs < 2U) return;
     const std::uint32_t verb_count = pairs + (closed ? 1U : 0U);
     std::uint32_t first_verb = 0U;
@@ -4121,8 +4149,35 @@ bool aligned(const std::span<std::byte> block) noexcept {
     return result;
 }
 
-// What the work block holds for this document.
-Census census_of(const stxlib::xml::Document& document, const Limits& limits, Diagnostics& diagnostics) noexcept {
+// Whether `element` holds text content as the walk reads it (Walker::visit:
+// a text element, or an anchor inside text content). `root` receives the
+// outermost text element of that content (the paragraphs' holder) and
+// `area` whether a textArea is among them. The census counts by this rule,
+// so every run the walk lays out was counted.
+bool holds_text(const detail::Nodes& nodes, const std::uint32_t element, const std::uint32_t depth, std::uint32_t& root,
+                bool& area) noexcept {
+    root = no_index;
+    area = false;
+    std::uint32_t up = element;
+    std::uint32_t steps = 0U;
+    while (up != no_index && steps <= depth) {
+        const Tag tag = detail::classify(nodes.name(up));
+        if (tag == Tag::text) {
+            root = up;
+            if (detail::text_kind(nodes.name(up)) == detail::TextKind::text_area) area = true;
+        } else if (tag != Tag::anchor) {
+            break;
+        }
+        up = nodes.parent(up);
+        ++steps;
+    }
+    return root != no_index;
+}
+
+// What the work block holds for this document. With no text provider
+// (`text` false) the walk skips all text, so nothing is held for it.
+Census census_of(const stxlib::xml::Document& document, const Limits& limits, const bool text,
+                 Diagnostics& diagnostics) noexcept {
     const detail::Nodes nodes(document);
     Census census{};
     census.nodes = nodes.node_count();
@@ -4132,7 +4187,13 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, Di
     std::size_t longest = 0U;
     std::size_t text_total = 0U;
     std::size_t text_nodes = 0U;
-    std::size_t text_elements = 0U;
+    // The bidi tables restart with each paragraph (Walker::open_paragraph),
+    // and a paragraph lies inside one outermost text element: they are
+    // sized by the largest such element. Its nodes are consecutive in
+    // document order, so one running total is folded at each change.
+    std::uint32_t paragraph_root = no_index;
+    std::size_t paragraph_bytes = 0U;
+    std::size_t largest_paragraph = 0U;
     for (std::uint32_t node = 0U; node < census.nodes; ++node) {
         if (!nodes.element(node)) {
             // A <style> sheet that sets a bidi property.
@@ -4145,28 +4206,27 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, Di
             // runs bound its segments (one a byte at most, and a carried
             // space).
             const std::uint32_t holder = nodes.parent(node);
-            if (holder == no_index || detail::classify(nodes.name(holder)) != Tag::text) continue;
+            std::uint32_t root = no_index;
+            bool area = false;
+            if (!text || holder == no_index || !holds_text(nodes, holder, limits.depth, root, area)) continue;
             const std::string_view run = nodes.text(node);
             const std::size_t bytes = run.size();
             longest = std::max(longest, bytes);
             text_total += bytes;
             ++text_nodes;
+            if (root != paragraph_root) {
+                largest_paragraph = std::max(largest_paragraph, paragraph_bytes);
+                paragraph_root = root;
+                paragraph_bytes = 0U;
+            }
+            paragraph_bytes += bytes + 1U;
             for (const char byte : run) {
                 if (static_cast<unsigned char>(byte) >= 0x80U) {
                     census.bidi = true;
                     break;
                 }
             }
-            std::uint32_t up = holder;
-            std::uint32_t steps = 0U;
-            while (up != no_index && steps <= limits.depth && detail::classify(nodes.name(up)) == Tag::text) {
-                if (detail::text_kind(nodes.name(up)) == detail::TextKind::text_area) {
-                    census.segments += bytes + 1U;
-                    break;
-                }
-                up = nodes.parent(up);
-                ++steps;
-            }
+            if (area) census.segments += bytes + 1U;
             continue;
         }
         bool has_id = false;
@@ -4195,12 +4255,25 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, Di
             ++census.kerns;
         }
         if (tag == Tag::use || tag == Tag::mask) { expands = true; }
-        if (tag == Tag::text) {
+        if ((tag == Tag::text || tag == Tag::anchor) && text) {
+            // An element of text content: its formatting characters count
+            // to its paragraph.
+            std::uint32_t root = no_index;
+            bool area = false;
+            if (holds_text(nodes, node, limits.depth, root, area)) {
+                if (root != paragraph_root) {
+                    largest_paragraph = std::max(largest_paragraph, paragraph_bytes);
+                    paragraph_root = root;
+                    paragraph_bytes = 0U;
+                }
+                paragraph_bytes += 16U;
+            }
+        }
+        if (tag == Tag::text && text) {
             // Each element may begin a chunk, and so may each value of its
             // x and y lists (at least one byte a value and a separator
             // between: no more than half the bytes and one).
             ++census.chunks;
-            ++text_elements;
             const detail::TextKind kind = detail::text_kind(nodes.name(node));
             if (kind == detail::TextKind::text_area) census.areas = true;
             if (kind == detail::TextKind::text_path) {
@@ -4266,7 +4339,8 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, Di
     if (census.bidi && census.chunks != 0U) {
         census.pieces = text_total + text_nodes + 1U;
         census.parts = census.pieces + census.segments;
-        census.bidi_bytes = text_total + text_nodes + 16U * text_elements + 64U;
+        largest_paragraph = std::max(largest_paragraph, paragraph_bytes);
+        census.bidi_bytes = largest_paragraph + 64U;
         if (expands) {
             const std::size_t instances = std::min<std::size_t>(std::min(limits.visits, limits.draws), 65536U);
             census.pieces += instances;
@@ -4436,7 +4510,7 @@ ReadFailure Reader::parse(const std::span<const char> svg, const Limits& limits,
     const detail::Nodes nodes(*document_);
     if (!(*document_).has_root() || detail::classify(nodes.name(0U)) != Tag::svg) return failure_of(ReadError::not_svg);
     Diagnostics ignored{};
-    const Census census = census_of(*document_, limits, ignored);
+    const Census census = census_of(*document_, limits, options_.text != nullptr, ignored);
     if (census.rules > limits.css_rules) return failure_of(ReadError::css_rules_exceeded);
     census_ = census;
     work_bytes_ = layout_of(census).total;

@@ -280,6 +280,7 @@ void prepare_workspace(Workspace& workspace, const Setup& setup, const Limits& l
     require(workspace.stride <= limits.output_frames, Status::resource_limit);
     const std::size_t count = product(channels, workspace.stride, limits.memory_bytes / sizeof(double));
     workspace.spectrum.resize(count); workspace.floor_curve.resize(count); workspace.previous.resize(count);
+    workspace.overlap_clear = false;
     workspace.time.resize(count * 2); workspace.pcm.resize(count); workspace.classifications.resize(count);
     if (setup.synthesis == Synthesis::automatic) {
         workspace.imdct.prepare(setup.identification.blocks[0], block);
@@ -293,7 +294,9 @@ void prepare_workspace(Workspace& workspace, const Setup& setup, const Limits& l
 }
 void reset_overlap(Workspace& workspace) noexcept {
     workspace.previous_block = 0; workspace.frames = 0;
+    if (workspace.overlap_clear) return;
     std::fill(workspace.previous.begin(), workspace.previous.end(), 0.0);
+    workspace.overlap_clear = true;
 }
 void decode_packet(Workspace& workspace, const Setup& setup, const std::span<const std::uint8_t> packet) {
     workspace.operations = 0; workspace.frames = 0;
@@ -377,6 +380,7 @@ void decode_packet(Workspace& workspace, const Setup& setup, const std::span<con
             workspace.pcm[base + index] = static_cast<float>(value);
         }
         std::copy(time.begin() + bins, time.end(), workspace.previous.begin() + static_cast<std::ptrdiff_t>(base));
+        workspace.overlap_clear = false;
     }
     workspace.previous_block = block;
     workspace.frames = frames;

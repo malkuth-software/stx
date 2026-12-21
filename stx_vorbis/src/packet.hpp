@@ -31,6 +31,8 @@ struct Workspace final {
     std::array<bool, 250> floor_active{};
     std::array<double, 255> lsp{};
     std::uint32_t previous_block{0};
+    // `previous` holds only zeros: a reset finds nothing to clear.
+    bool overlap_clear{false};
     std::uint32_t stride{0};
     std::uint32_t frames{0};
     std::uint64_t operations{0};

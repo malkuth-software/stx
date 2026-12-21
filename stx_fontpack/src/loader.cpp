@@ -133,7 +133,7 @@ struct TablePlan {
     std::uint32_t glyph_count;
     std::uint32_t loca_long;
     std::uint32_t pad;
-    std::uint32_t repeat;
+    TtRepeat repeat;
     std::uint32_t tail;
     std::uint32_t region_first;  // cff: into Loader::regions
     std::uint32_t region_count;
@@ -166,6 +166,11 @@ struct CffChunk {
     std::uint32_t item_count;
     std::uint32_t positions[kCffIndexFieldCount];
     std::uint32_t data_end;      // where the chunk's last item must end
+    // Where the chunk's operator pairs end: the next entry's start, or the
+    // pair stream's end. Entries start strictly in stream order, so the
+    // chunks' pair ranges are disjoint and the chunk walks together read
+    // the stream once.
+    std::uint32_t ops_end;
 };
 
 // Where one chunk's class walk starts: the walk's state at the last step
@@ -177,9 +182,20 @@ struct ClassStart {
     std::uint32_t position;
 };
 
+// The classes a chunk's walk derives (number_classes, coords_classes):
+// `range` bytes for the chunk, and after them kClassRowTail bytes that
+// number_classes' twelve-entry row copy may run into, taken in one block,
+// so the copy never passes the block's end. Sized only by
+// class_buffer_fit and given back only by class_buffer_give.
+constexpr std::size_t kClassRowTail = 11;
+
+struct ClassBuffer {
+    std::uint8_t* bytes;
+    std::size_t range;
+};
+
 struct Worker {
-    std::uint8_t* class_buffer;
-    std::size_t class_capacity;
+    ClassBuffer classes;
     std::uint8_t* literal_buffer;   // the stream decoder's per-chunk scratch
     std::size_t literal_capacity;
     std::uint8_t* point_bytes;   // 5 bytes per point
@@ -279,6 +295,27 @@ void scratch_give(Loader& loader, void* memory, std::size_t size) {
     if (memory != nullptr) {
         loader.scratch.release(loader.scratch.context, memory, size == 0 ? 1 : size);
     }
+}
+
+// Makes `buffer` hold at least `length` bytes of range (and its tail).
+bool class_buffer_fit(Loader& loader, ClassBuffer& buffer, std::size_t length) {
+    if (buffer.range >= length) {
+        return true;
+    }
+    scratch_give(loader, buffer.bytes, buffer.range + kClassRowTail);
+    buffer.range = length + 4096;
+    buffer.bytes = static_cast<std::uint8_t*>(scratch_take(loader, buffer.range + kClassRowTail));
+    if (buffer.bytes == nullptr) {
+        buffer.range = 0;
+        return false;
+    }
+    return true;
+}
+
+void class_buffer_give(Loader& loader, ClassBuffer& buffer) {
+    scratch_give(loader, buffer.bytes, buffer.range + kClassRowTail);
+    buffer.bytes = nullptr;
+    buffer.range = 0;
 }
 
 inline Cursor stream_cursor(const Loader& loader, std::uint32_t stream, std::uint32_t start) {
@@ -445,7 +482,8 @@ bool number_classes(const Loader& loader, const ClassStart& from, std::uint32_t 
         if (position >= start) {
             // A context row's first twelve entries are the classes of arguments 0..11.
             // Copying all twelve may run past the group (and by up to eleven bytes past
-            // the range, into the buffer's slack); the next group overwrites the excess.
+            // the range, into the ClassBuffer's tail, kClassRowTail); the next group
+            // overwrites the excess.
             std::memcpy(classes + (position - start), map + base, 12);
             for (std::uint32_t j = 12; j < count; j += 1) {
                 if (position + j < end) {
@@ -639,27 +677,21 @@ void job_decode_chunk(Loader& loader, const Job& job, Worker& worker) {
     const std::uint8_t* classes = nullptr;
     if (!decoder.stored && decoder.class_count > 1) {
         const ChunkInfo& chunk = decoder.chunks[job.b];
-        if (worker.class_capacity < chunk.out_length) {
-            scratch_give(loader, worker.class_buffer, worker.class_capacity);
-            worker.class_capacity = static_cast<std::size_t>(chunk.out_length) + 4096;
-            worker.class_buffer = static_cast<std::uint8_t*>(scratch_take(loader, worker.class_capacity));
-            if (worker.class_buffer == nullptr) {
-                worker.class_capacity = 0;
-                return;
-            }
+        if (!class_buffer_fit(loader, worker.classes, chunk.out_length)) {
+            return;
         }
         bool ok = true;
         if (stream == kStreamGlyphCoords) {
             ok = decoder.class_count == kTripletClassCount && job.b < loader.coords_starts.length &&
                  coords_classes(loader, loader.coords_starts.data[job.b], chunk.out_start, chunk.out_length,
-                                worker.class_buffer);
+                                worker.classes.bytes);
         } else if (is_period_stream(stream) && (decoder.class_count & (decoder.class_count - 1)) == 0) {
             // Periods are powers of two.
             // The buffer and the bounds in locals: a byte store through the member could
             // otherwise change the member and the chunk, so the loop would reload them each
             // step and could not count its trips; with them held it is a vector fill.
             const std::uint32_t mask = decoder.class_count - 1;
-            std::uint8_t* const buffer = worker.class_buffer;
+            std::uint8_t* const buffer = worker.classes.bytes;
             const std::uint32_t start = chunk.out_start;
             const std::uint32_t length = chunk.out_length;
             for (std::uint32_t k = 0; k < length; k += 1) {
@@ -673,7 +705,7 @@ void job_decode_chunk(Loader& loader, const Job& job, Worker& worker) {
             return;
         }
         // The codec indexes classes from the chunk's first position.
-        classes = worker.class_buffer;
+        classes = worker.classes.bytes;
     }
     if (!decoder.stored && worker.literal_capacity < static_cast<std::size_t>(decoder.chunks[job.b].out_length) + 8) {
         scratch_give(loader, worker.literal_buffer, worker.literal_capacity);
@@ -703,14 +735,8 @@ void job_decode_chunk(Loader& loader, const Job& job, Worker& worker) {
 }
 
 bool worker_buffers(Loader& loader, Worker& worker, std::size_t length) {
-    if (worker.class_capacity < length) {
-        scratch_give(loader, worker.class_buffer, worker.class_capacity);
-        worker.class_capacity = length + 4096;
-        worker.class_buffer = static_cast<std::uint8_t*>(scratch_take(loader, worker.class_capacity));
-        if (worker.class_buffer == nullptr) {
-            worker.class_capacity = 0;
-            return false;
-        }
+    if (!class_buffer_fit(loader, worker.classes, length)) {
+        return false;
     }
     if (worker.literal_capacity < length + 8) {
         scratch_give(loader, worker.literal_buffer, worker.literal_capacity);
@@ -735,11 +761,11 @@ void job_number_chunk(Loader& loader, const Job& job, Worker& worker) {
     if (decoder.class_count > 1) {
         if (job.a >= loader.number_starts.length ||
             !number_classes(loader, loader.number_starts.data[job.a], chunk.out_start, chunk.out_length,
-                            worker.class_buffer)) {
+                            worker.classes.bytes)) {
             loader.failed.store(true);
             return;
         }
-        classes = worker.class_buffer;
+        classes = worker.classes.bytes;
     }
     {
         if (!number_decode_chunk(decoder, job.a, loader.numbers, classes, worker.literal_buffer)) {
@@ -781,11 +807,14 @@ bool plan_fonts(Loader& loader) {
             return false;
         }
         if (plan.mode == 0) {
-            // A verbatim font is its own bytes in kStreamRawOther, up to the
-            // next font's start there: its size must be exactly that extent.
+            // A verbatim font is its own bytes in kStreamRawOther and their
+            // raw_padding, up to the next font's start there: that must be
+            // exactly its extent.
             const std::uint32_t raw_end =
                 f + 1 < loader.font_count ? loader.fonts[f + 1].starts[kStreamRawOther] : loader.decoders[kStreamRawOther].size;
-            if (raw_end < font.starts[kStreamRawOther] || raw_end - font.starts[kStreamRawOther] != font.size) {
+            if (raw_end < font.starts[kStreamRawOther] ||
+                raw_end - font.starts[kStreamRawOther] !=
+                    static_cast<std::uint64_t>(font.size) + raw_padding(font.size)) {
                 return false;
             }
             continue;
@@ -828,9 +857,10 @@ bool plan_fonts(Loader& loader) {
                 table.glyph_count = take_varint(meta);
                 table.loca_long = take(meta);
                 table.pad = take(meta);
-                table.repeat = take(meta);
+                const std::uint32_t repeat = take(meta);
                 table.tail = take_varint(meta);
-                if (meta.failed || loca_record >= plan.table_count || table.loca_long > 1 ||
+                if (meta.failed || !tt_repeat_of(repeat, table.repeat) || loca_record >= plan.table_count ||
+                    table.loca_long > 1 ||
                     (table.pad != 1 && table.pad != 2 && table.pad != 4) || table.tail > table.length ||
                     table.glyph_count > 65535) {
                     return false;
@@ -901,6 +931,14 @@ bool plan_fonts(Loader& loader) {
                         chunk.data_end = region.data_length;
                         if (c + 1 < chunks) {
                             chunk.data_end = le32(entry + kCffIndexEntryBytes + kCffIndexData * 4);
+                        }
+                        chunk.ops_end = loader.decoders[kStreamCffOps].size;
+                        if (index_entry + c + 1 < index_entries) {
+                            chunk.ops_end = le32(entry + kCffIndexEntryBytes + kCffIndexOps * 4);
+                        }
+                        if (chunk.positions[kCffIndexOps] >= chunk.ops_end ||
+                            chunk.ops_end > loader.decoders[kStreamCffOps].size) {
+                            return false;
                         }
                         if (chunk.positions[kCffIndexData] > chunk.data_end || chunk.data_end > region.data_length) {
                             return false;
@@ -1007,20 +1045,31 @@ bool worker_points(Loader& loader, Worker& worker, std::uint32_t points) {
     if (worker.point_capacity >= points) {
         return true;
     }
-    scratch_give(loader, worker.point_bytes, worker.point_capacity * 5);
+    scratch_give(loader, worker.point_bytes, worker.point_capacity * kTtPointBytesMax);
     scratch_give(loader, worker.point_dx, worker.point_capacity * 2);
     scratch_give(loader, worker.point_dy, worker.point_capacity * 2);
     scratch_give(loader, worker.point_flags, worker.point_capacity);
-    worker.point_capacity = static_cast<std::size_t>(points) + 1024;
-    worker.point_bytes = static_cast<std::uint8_t*>(scratch_take(loader, worker.point_capacity * 5));
-    worker.point_dx = static_cast<std::int16_t*>(scratch_take(loader, worker.point_capacity * 2));
-    worker.point_dy = static_cast<std::int16_t*>(scratch_take(loader, worker.point_capacity * 2));
-    worker.point_flags = static_cast<std::uint8_t*>(scratch_take(loader, worker.point_capacity));
+    const std::size_t capacity = static_cast<std::size_t>(points) + 1024;
+    worker.point_bytes = static_cast<std::uint8_t*>(scratch_take(loader, capacity * kTtPointBytesMax));
+    worker.point_dx = static_cast<std::int16_t*>(scratch_take(loader, capacity * 2));
+    worker.point_dy = static_cast<std::int16_t*>(scratch_take(loader, capacity * 2));
+    worker.point_flags = static_cast<std::uint8_t*>(scratch_take(loader, capacity));
     if (worker.point_bytes == nullptr || worker.point_dx == nullptr || worker.point_dy == nullptr ||
         worker.point_flags == nullptr) {
+        // Give back what was taken, with the sizes it was taken with, so
+        // nothing is left for loader_release to give back at another size.
+        scratch_give(loader, worker.point_bytes, capacity * kTtPointBytesMax);
+        scratch_give(loader, worker.point_dx, capacity * 2);
+        scratch_give(loader, worker.point_dy, capacity * 2);
+        scratch_give(loader, worker.point_flags, capacity);
+        worker.point_bytes = nullptr;
+        worker.point_dx = nullptr;
+        worker.point_dy = nullptr;
+        worker.point_flags = nullptr;
         worker.point_capacity = 0;
         return false;
     }
+    worker.point_capacity = capacity;
     return true;
 }
 
@@ -1179,6 +1228,11 @@ bool rebuild_glyf(Loader& loader, Worker& worker, const FontEntry& font, const T
             // may not exist yet then (worker_points allocates nothing for 0),
             // so nothing reaches them (A-gf-typography-01-F9).
             if (points != 0) {
+                // The point scratch holds kTtPointBytesMax bytes a point for
+                // worker_points' capacity; test it before writing.
+                if (points > worker.point_capacity) {
+                    return false;
+                }
                 tt_flags_fill(worker.point_flags, point_flags, worker.point_dx, worker.point_dy, points,
                               (kind & kGlyphOverlapBit) != 0);
                 const std::size_t point_bytes = tt_points_write(worker.point_bytes, worker.point_flags, worker.point_dx,
@@ -1313,7 +1367,7 @@ void job_font(Loader& loader, const Job& job, Worker& worker) {
                     std::memcpy(out, bytes, table.length);
                     stride_unfilter(out, table.length, table.stride);
                     // Raw streams hold each table padded to four bytes.
-                    const std::uint32_t padding = (4 - (table.length & 3u)) & 3u;
+                    const std::uint32_t padding = raw_padding(table.length);
                     ok = take_span(raw, padding) != nullptr;
                 }
             } else if (table.kind == kTableInstr) {
@@ -1359,6 +1413,10 @@ void job_cff_chunk(Loader& loader, const Job& job, Worker& worker) {
     static_cast<void>(worker);
     const CffChunk& chunk = loader.cff_chunks.data[job.a];
     Cursor pairs = stream_cursor(loader, kStreamCffOps, chunk.positions[kCffIndexOps]);
+    // The walk reads only the chunk's own pairs (plan_fonts checked the range).
+    if (pairs.end != nullptr) {
+        pairs.end = loader.decoded[kStreamCffOps] + chunk.ops_end;
+    }
     const std::uint32_t number_count = loader.number_decoder.count;
     const std::int16_t* number_at =
         loader.numbers + (chunk.positions[kCffIndexNumbers] < number_count ? chunk.positions[kCffIndexNumbers] : number_count);
@@ -1574,9 +1632,9 @@ void loader_release(Loader& loader) {
     loader.numbers = nullptr;
     for (std::uint32_t w = 0; w < loader.worker_count; w += 1) {
         Worker& worker = loader.workers[w];
-        scratch_give(loader, worker.class_buffer, worker.class_capacity);
+        class_buffer_give(loader, worker.classes);
         scratch_give(loader, worker.literal_buffer, worker.literal_capacity);
-        scratch_give(loader, worker.point_bytes, worker.point_capacity * 5);
+        scratch_give(loader, worker.point_bytes, worker.point_capacity * kTtPointBytesMax);
         scratch_give(loader, worker.point_dx, worker.point_capacity * 2);
         scratch_give(loader, worker.point_dy, worker.point_capacity * 2);
         scratch_give(loader, worker.point_flags, worker.point_capacity);
@@ -1901,7 +1959,11 @@ bool pack_load_group(const PackIndex& index, std::uint32_t group_index, const Al
     // checked by pack_open against kMaxStreamExpansion times the group's
     // font bytes, which were checked against kMaxGroupFontBytes and
     // kMaxDecodeRatio times the body size. So no decoded size below can
-    // exceed what the format allows for a body of this size.
+    // exceed what the format allows for a body of this size. The decoders'
+    // sequence arrays are tied to the same sizes: a chunk of n decoded
+    // units holds at most n / kMinMatch + 1 sequences (stream_open,
+    // number_open), so they come to at most 8 bytes for every kMinMatch
+    // declared units plus 8 bytes a chunk.
     std::uint64_t declared[kStreamCount];
     std::memset(declared, 0, sizeof(declared));
     std::uint64_t declared_total = 0;
@@ -1993,13 +2055,16 @@ bool pack_load_group(const PackIndex& index, std::uint32_t group_index, const Al
         ok = ok && loader.decoders[kStreamCffIndex].size % kCffIndexEntryBytes == 0;
         // The positions the class walks start from never decrease from one
         // entry to the next (the packer appends entries in stream order);
-        // job_class_starts relies on it to stay one forward pass.
+        // job_class_starts relies on it to stay one forward pass. Operator
+        // positions strictly increase: every chunk holds at least one item,
+        // and an item at least its End pair, so the chunks' pair ranges are
+        // disjoint (plan_fonts ends each at the next entry's start).
         const std::uint8_t* cff_entries = loader.decoded[kStreamCffIndex];
         const std::uint32_t entries = ok ? loader.decoders[kStreamCffIndex].size / kCffIndexEntryBytes : 0;
         for (std::uint32_t k = 1; k < entries && ok; k += 1) {
             const std::uint8_t* previous = cff_entries + (k - 1) * kCffIndexEntryBytes;
             const std::uint8_t* current = cff_entries + k * kCffIndexEntryBytes;
-            ok = le32(current + kCffIndexOps * 4) >= le32(previous + kCffIndexOps * 4) &&
+            ok = le32(current + kCffIndexOps * 4) > le32(previous + kCffIndexOps * 4) &&
                  le32(current + kCffIndexNumbers * 4) >= le32(previous + kCffIndexNumbers * 4);
         }
     }
