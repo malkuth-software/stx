@@ -145,6 +145,7 @@
 # c0f5181 (claude/managed-thread) is 3ee4e21 with safe points only (a run is taken only
 # at an STXlib wait, system call, stop point or heartbeat; abandoned elsewhere), the
 # review fixes and ForeignLockScope.
+# 5303b35 adds the arena rotation across the whole range before a wrap (late_releases_in_wrap).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "c0f51810ac9300cb13d5b33d20666a12e377dbb5"
+commit = "5303b358f141cb64afc54893f10417b78012fcb0"
