@@ -146,6 +146,8 @@
 # resampler tests split into ctest parts, and the IC deductions re-proved.
 # a2b1de5 is e6479bc with the last CI fixes: the audio lanes' integer widths and View-based
 # array access, and the Haiku state declarations visible to the census (no compiled change).
+# 5002b62 is a2b1de5 with the Windows exception_ptr functions touching only the first word
+# (a one-word libc++ 23 exception_ptr was written past: gui_forms_delegate_event_tests, 0xc0000409).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "a2b1de52104ecc3b28eb44c1ae1b0b2041a2cc9e"
+commit = "5002b627207f1842026f61838a53ffd0b0e33935"
