@@ -165,6 +165,22 @@ endif()
 install(DIRECTORY "${_stx_stxlib_source}/include/stxlib" DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
 install(EXPORT stxlibTargets NAMESPACE stxlib::
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stxlib)
+# stxlib_managed_profile(target): the ManagedThread safe-point profile for a
+# content target (STXlib cmake/StxlibManagedProfile.cmake). Installed beside
+# the config, which includes it, so a consumer of stx (GUI.Forms) calls it
+# after find_package(stxlib). It finds a built-in pass in the compiler, or
+# the plugin STXlib installs at lib/stxlib when built with
+# STXLIB_MANAGED_SAFEPOINTS. An older STXlib has neither file nor rule.
+set(_stx_stxlib_managed_profile "${_stx_stxlib_source}/cmake/StxlibManagedProfile.cmake")
+if(EXISTS "${_stx_stxlib_managed_profile}")
+    install(FILES "${_stx_stxlib_managed_profile}" DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stxlib)
+    set(_stx_stxlib_managed_include
+        "# stxlib_managed_profile (STXlib cmake/StxlibManagedProfile.cmake).
+include(\"\${CMAKE_CURRENT_LIST_DIR}/StxlibManagedProfile.cmake\")
+")
+else()
+    set(_stx_stxlib_managed_include "")
+endif()
 # STXlib's licence files: source path and installed name, in pairs. The
 # required ones stop the configure when missing; the notices an older STXlib
 # predates (stx_minmallocpp-NOTICE, unicode-LICENSE, glyphs-NOTICE,
@@ -242,6 +258,6 @@ include(\"\${CMAKE_CURRENT_LIST_DIR}/stxlibTargets.cmake\")
 # file names installed there (cmake/Stxlib.cmake in stx).
 get_filename_component(stxlib_LICENSE_DIR \"${_stx_stxlib_licence_reference}\" ABSOLUTE)
 set(stxlib_LICENSE_FILES \"${stxlib_LICENSE_FILES}\")
-")
+${_stx_stxlib_managed_include}")
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/stxlib-config/stxlibConfig.cmake"
         DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stxlib)

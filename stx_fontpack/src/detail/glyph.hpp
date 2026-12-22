@@ -42,13 +42,48 @@ inline void tt_flags_fill(std::uint8_t* flags, const std::uint8_t* triplet_flags
     }
 }
 
+// The flag-repeat policies a glyf recipe may name, the packer's choices:
+// never uses no repeat form; runs_of_r uses it for runs of at least r
+// equal flags (at most 256 per run). A repeat costs two bytes for r >= 2
+// flags, so under every policy a point costs at most kTtPointBytesMax
+// bytes (one flag, two x and two y); a policy of 1 would cost two bytes for
+// one flag, and is not one of these.
+enum class TtRepeat : std::uint8_t {
+    never = 0,
+    runs_of_2 = 2,
+    runs_of_3 = 3,
+    runs_of_4 = 4,
+};
+
+// The most bytes tt_points_write writes for one point.
+constexpr std::size_t kTtPointBytesMax = 5;
+
+// The policy a recipe's byte names; false for a byte that names none.
+inline bool tt_repeat_of(std::uint32_t byte, TtRepeat& policy) {
+    switch (byte) {
+    case 0:
+        policy = TtRepeat::never;
+        return true;
+    case 2:
+        policy = TtRepeat::runs_of_2;
+        return true;
+    case 3:
+        policy = TtRepeat::runs_of_3;
+        return true;
+    case 4:
+        policy = TtRepeat::runs_of_4;
+        return true;
+    default:
+        return false;
+    }
+}
+
 // Writes the flag, x and y arrays of a simple glyph and returns the byte
 // count. flags comes from tt_flags_fill; dx and dy are the deltas.
-// repeat_policy 0 never uses the repeat form; r >= 2 uses it for runs of at
-// least r equal flags (at most 256 per run).
-// out must have room for count * 5 bytes.
+// out must have room for count * kTtPointBytesMax bytes.
 inline std::size_t tt_points_write(std::uint8_t* out, const std::uint8_t* flags, const std::int16_t* dx,
-                                   const std::int16_t* dy, std::uint32_t count, std::uint32_t repeat_policy) {
+                                   const std::int16_t* dy, std::uint32_t count, TtRepeat repeat) {
+    const std::uint32_t repeat_policy = static_cast<std::uint32_t>(repeat);
     std::uint8_t* cursor = out;
     std::uint32_t index = 0;
     while (index < count) {

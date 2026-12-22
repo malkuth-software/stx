@@ -12,6 +12,7 @@
 #include "include/core/SkTypes.h"
 #include "include/private/SkDebug.h"
 #include "include/private/SkMalloc.h"
+#include "include/private/SkProcessScope.h"
 #include "src/core/SkCachedData.h"
 #include "src/core/SkChecksum.h"
 #include "src/core/SkGraphicsLifetime.h"
@@ -403,14 +404,19 @@ void SkResourceCache::checkMessages() {
 
 // The process-wide cache, made on first use. SkGraphics::Shutdown() deletes it and empties the
 // slot (SkResourceCacheRelease); every use goes through get_cache, which stops after that.
-static SkSynchronizedResourceCache*& cache_slot() {
+// Kept for the process: built in the host's process scope.
+static SkSynchronizedResourceCache* make_cache() {
+    const SkProcessScope scope;
 #if defined(SK_USE_DISCARDABLE_SCALEDIMAGECACHE)
-    static SkSynchronizedResourceCache* gResourceCache =
-            new SkSynchronizedResourceCache(SkDiscardableMemory::Create);
+    SkSynchronizedResourceCache* made = new SkSynchronizedResourceCache(SkDiscardableMemory::Create);
 #else
-    static SkSynchronizedResourceCache* gResourceCache =
-            new SkSynchronizedResourceCache(SK_DEFAULT_IMAGE_CACHE_LIMIT);
+    SkSynchronizedResourceCache* made = new SkSynchronizedResourceCache(SK_DEFAULT_IMAGE_CACHE_LIMIT);
 #endif
+    return made;
+}
+
+static SkSynchronizedResourceCache*& cache_slot() {
+    static SkSynchronizedResourceCache* gResourceCache = make_cache();
     return gResourceCache;
 }
 
@@ -446,7 +452,10 @@ SkResourceCache::DiscardableFactory SkResourceCache::GetDiscardableFactory() {
     return result;
 }
 
+// The global cache's data, filled by its caller and then added: the
+// process's from the start.
 SkCachedData* SkResourceCache::NewCachedData(size_t bytes) {
+    const SkProcessScope scope;
     SkCachedData* result = get_cache().newCachedData(bytes);
     return result;
 }

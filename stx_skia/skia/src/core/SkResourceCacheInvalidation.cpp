@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 #include "src/core/SkResourceCacheInvalidation.h"
 #include "src/core/SkGraphicsLifetime.h"
+#include "include/private/SkProcessScope.h"
 #include <cstddef>
 
 class SkResourceCacheInvalidationInbox::Registry final {
@@ -39,10 +40,17 @@ private:
     std::vector<SkResourceCacheInvalidationInbox*> fInboxes{}; // Observers, never owners.
 };
 
+// Kept for the process: built in the host's process scope.
+SkResourceCacheInvalidationInbox::Registry* SkResourceCacheInvalidationInbox::MakeRegistry() {
+    const SkProcessScope scope;
+    Registry* made = new Registry();
+    return made;
+}
+
 SkResourceCacheInvalidationInbox::Registry*& SkResourceCacheInvalidationInbox::RegistrySlot() {
     // Static initialization publishes the complete registry once across threads. It lives until
     // SkGraphics::Shutdown(), which deletes it and empties the slot.
-    static Registry* registry = new Registry();
+    static Registry* registry = MakeRegistry();
     return registry;
 }
 

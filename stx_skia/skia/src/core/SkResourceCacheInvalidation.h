@@ -40,6 +40,7 @@ private:
     std::vector<uint64_t> fPending{};
     class Registry;
     static Registry*& RegistrySlot();
+    static Registry* MakeRegistry();
     static Registry& GetRegistry();
 };
 #endif

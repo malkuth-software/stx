@@ -566,17 +566,20 @@ bool parse_transform(const std::string_view text, Map& map) noexcept {
         skip_spaces(text, at);
         if (at >= text.size() || text[at] != ')') return false;
         ++at;
+        // Every argument, and every value made from one, as a float.
+        std::array<float, 6> narrow{};
+        for (std::size_t index = 0U; index < count; ++index) {
+            if (!narrowed(arguments[index], narrow[index])) return false;
+        }
         Map next{};
         if (name == "matrix" && count == 6U) {
-            next = Map{static_cast<float>(arguments[0]), static_cast<float>(arguments[1]),
-                       static_cast<float>(arguments[2]), static_cast<float>(arguments[3]),
-                       static_cast<float>(arguments[4]), static_cast<float>(arguments[5])};
+            next = Map{narrow[0], narrow[1], narrow[2], narrow[3], narrow[4], narrow[5]};
         } else if (name == "translate" && (count == 1U || count == 2U)) {
-            next.e = static_cast<float>(arguments[0]);
-            next.f = count == 2U ? static_cast<float>(arguments[1]) : 0.0F;
+            next.e = narrow[0];
+            next.f = count == 2U ? narrow[1] : 0.0F;
         } else if (name == "scale" && (count == 1U || count == 2U)) {
-            next.a = static_cast<float>(arguments[0]);
-            next.d = count == 2U ? static_cast<float>(arguments[1]) : next.a;
+            next.a = narrow[0];
+            next.d = count == 2U ? narrow[1] : next.a;
         } else if (name == "rotate" && (count == 1U || count == 3U)) {
             double sine = 0.0;
             double cosine = 1.0;
@@ -584,8 +587,8 @@ bool parse_transform(const std::string_view text, Map& map) noexcept {
             const Map rotation{static_cast<float>(cosine), static_cast<float>(sine), static_cast<float>(-sine),
                                static_cast<float>(cosine), 0.0F, 0.0F};
             if (count == 3U) {
-                const float cx = static_cast<float>(arguments[1]);
-                const float cy = static_cast<float>(arguments[2]);
+                const float cx = narrow[1];
+                const float cy = narrow[2];
                 const Map there{1.0F, 0.0F, 0.0F, 1.0F, cx, cy};
                 const Map back{1.0F, 0.0F, 0.0F, 1.0F, -cx, -cy};
                 next = multiply(multiply(there, rotation), back);
@@ -593,9 +596,9 @@ bool parse_transform(const std::string_view text, Map& map) noexcept {
                 next = rotation;
             }
         } else if (name == "skewX" && count == 1U) {
-            next.c = static_cast<float>(stxlib::math::tan(arguments[0] * pi / 180.0));
+            if (!narrowed(stxlib::math::tan(arguments[0] * pi / 180.0), next.c)) return false;
         } else if (name == "skewY" && count == 1U) {
-            next.b = static_cast<float>(stxlib::math::tan(arguments[0] * pi / 180.0));
+            if (!narrowed(stxlib::math::tan(arguments[0] * pi / 180.0), next.b)) return false;
         } else {
             return false;
         }
@@ -613,8 +616,12 @@ bool parse_view_box(const std::string_view text, Box& box) noexcept {
     std::size_t count = 0U;
     if (!parse_number_list(text, values, count) || count != 4U) return false;
     if (!(values[2] > 0.0) || !(values[3] > 0.0)) return false;
-    box = Box{static_cast<float>(values[0]), static_cast<float>(values[1]), static_cast<float>(values[0] + values[2]),
-              static_cast<float>(values[1] + values[3])};
+    Box read{};
+    if (!narrowed(values[0], read.left) || !narrowed(values[1], read.top) || !narrowed(values[0] + values[2], read.right) ||
+        !narrowed(values[1] + values[3], read.bottom)) {
+        return false;
+    }
+    box = read;
     return true;
 }
 

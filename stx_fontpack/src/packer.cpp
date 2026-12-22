@@ -74,10 +74,8 @@ StreamId raw_stream_for(std::uint32_t tag) {
 
 void append_raw_table(Bytes& stream, const std::uint8_t* data, std::size_t size) {
     stream.insert(stream.end(), data, data + size);
-    // Raw streams keep every table 4-aligned so position-parity contexts line up.
-    while ((stream.size() & 3u) != 0) {
-        stream.push_back(0);
-    }
+    // Raw streams keep every piece 4-aligned (raw_padding).
+    stream.insert(stream.end(), raw_padding(stream.size()), std::uint8_t{0});
 }
 
 // ---- TrueType instructions -------------------------------------------------
@@ -283,7 +281,7 @@ bool glyph_parse(const std::uint8_t* data, std::uint32_t size, ParsedGlyph& glyp
 }
 
 // Whether the loader's point writer reproduces a parsed simple glyph's point bytes.
-bool glyph_points_reproduce(const std::uint8_t* data, const ParsedGlyph& glyph, std::uint32_t repeat_policy,
+bool glyph_points_reproduce(const std::uint8_t* data, const ParsedGlyph& glyph, TtRepeat repeat_policy,
                             std::vector<std::uint8_t>& scratch) {
     // The first point_count bytes hold the flags, the rest the written points.
     scratch.resize(static_cast<std::size_t>(glyph.point_count) * 6 + 8);
@@ -339,7 +337,8 @@ bool glyf_transform(const std::uint8_t* glyf, std::uint32_t glyf_size, const std
     }
     // Choose the padding and flag-repeat policies that reproduce the most glyphs.
     static const std::uint32_t pad_choices[3] = {1, 2, 4};
-    static const std::uint32_t repeat_choices[4] = {3, 2, 0, 4};
+    static const TtRepeat repeat_choices[4] = {TtRepeat::runs_of_3, TtRepeat::runs_of_2, TtRepeat::never,
+                                               TtRepeat::runs_of_4};
     std::uint32_t best_pad = 1;
     std::uint32_t best_pad_hits = 0;
     for (std::uint32_t p = 0; p < 3; p += 1) {
@@ -357,7 +356,7 @@ bool glyf_transform(const std::uint8_t* glyf, std::uint32_t glyf_size, const std
         }
     }
     std::vector<std::uint8_t> scratch;
-    std::uint32_t best_repeat = 0;
+    TtRepeat best_repeat = TtRepeat::never;
     std::uint32_t best_repeat_hits = 0;
     for (std::uint32_t r = 0; r < 4; r += 1) {
         std::uint32_t hits = 0;

@@ -99,6 +99,14 @@ enum TableKind : std::uint32_t {
 // byte from the s-th on is stored as its difference from the byte s places
 // before it. Tables of fixed-size records with slowly changing fields (cmap
 // groups, metrics) become mostly zeros.
+// The zero bytes that follow `size` bytes kept whole in a raw stream (a
+// raw table, or a verbatim font): raw streams keep every piece 4-aligned so
+// position-parity contexts line up. The packer writes them
+// (append_raw_table) and the loader steps over them.
+inline constexpr std::uint32_t raw_padding(std::uint64_t size) {
+    return static_cast<std::uint32_t>((4u - (size & 3u)) & 3u);
+}
+
 inline void stride_filter(std::uint8_t* bytes, std::size_t size, std::size_t stride) {
     if (stride == 0) {
         return;

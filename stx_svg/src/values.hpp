@@ -7,12 +7,23 @@
 
 #include "stx_svg/drawing.hpp"
 
+#include <cfloat>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <string_view>
 
 namespace stx_svg::detail {
+
+// A file's number as the tables' float: false when it is outside float's
+// range (or not a number), where the conversion would be undefined. Every
+// double the value grammar reads reaches a table through this, so a value
+// out of range is skipped as invalid rather than failing the drawing.
+[[nodiscard]] inline bool narrowed(const double value, float& result) noexcept {
+    if (!(value >= -static_cast<double>(FLT_MAX) && value <= static_cast<double>(FLT_MAX))) return false;
+    result = static_cast<float>(value);
+    return true;
+}
 
 [[nodiscard]] bool is_space(char character) noexcept;
 [[nodiscard]] std::string_view trimmed(std::string_view text) noexcept;
