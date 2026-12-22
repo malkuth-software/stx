@@ -157,6 +157,8 @@
 # f1a00e1 is the fold with the Windows ManagedThread fixes, copy_file's special bits and the hook's wait.
 # f04c79d adds the safe point tests at LLVM 23 text and the LLVM #224802 switch in STXlib's own builds.
 # 40ecbca adds the generated macOS declarations (SDK 15.4 facts for the fold's sources).
+# 8147d69 adds the ManagedThread slot fixes, the Windows C library's own data kept off a run's
+# arena, and the macOS cross-build choices alike on every build machine.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "40ecbca8fd066b6ab3dff440475f7f72f30b3324"
+commit = "8147d69ca9d89b2ba2f4b6da1047e477216ff127"
