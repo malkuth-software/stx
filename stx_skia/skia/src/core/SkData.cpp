@@ -10,8 +10,8 @@
 #include "include/core/SkStream.h"
 #include "include/private/SkAssert.h"
 #include "include/private/SkMalloc.h"
-#include "include/private/SkProcessScope.h"
 #include "src/core/SkGraphicsLifetime.h"
+#include "src/core/SkProcessSlot.h"
 #include "src/core/SkStreamPriv.h"
 #include <cstddef>
 #include <cstring>
@@ -118,16 +118,15 @@ SkBorrowedData::~SkBorrowedData() {
 }
 
 // The shared empty data holds the process's reference until SkGraphics::Shutdown() drops it.
-// Kept for the process: built in the host's process scope.
 SkData* SkData::MakeEmptySingleton() {
-    const SkProcessScope scope;
-    SkData* made = new SkData({}, nullptr, nullptr);
-    return made;
+    SkData* empty = new SkData({}, nullptr, nullptr);
+    return empty;
 }
 
 SkData*& SkData::EmptySlot() {
-    static SkData* empty = MakeEmptySingleton();
-    return empty;
+    static constinit SkProcessSlot<SkData> gEmpty;
+    SkData*& slot = gEmpty.get(&SkData::MakeEmptySingleton);
+    return slot;
 }
 
 sk_sp<SkData> SkData::MakeEmpty() {

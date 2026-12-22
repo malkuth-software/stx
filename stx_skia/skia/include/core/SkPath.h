@@ -1152,6 +1152,7 @@ private:
     // The error singleton's slot, emptied by SkGraphics::Shutdown() through the friend release
     // function (src/core/SkGraphicsLifetime.h).
     static SkPathData*& ErrorSlot();
+    static SkPathData* MakeErrorSingleton();
     friend void SkPathReleaseErrorSingleton();
 
     SkPath(sk_sp<SkPathData>, SkPathFillType, bool isVolatile);

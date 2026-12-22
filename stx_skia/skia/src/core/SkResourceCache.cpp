@@ -5,6 +5,7 @@
  * found in the LICENSE file.
  */
 
+#include "src/core/SkProcessSlot.h"
 #include "src/core/SkResourceCache.h"
 
 #include "include/core/SkString.h"
@@ -404,20 +405,21 @@ void SkResourceCache::checkMessages() {
 
 // The process-wide cache, made on first use. SkGraphics::Shutdown() deletes it and empties the
 // slot (SkResourceCacheRelease); every use goes through get_cache, which stops after that.
-// Kept for the process: built in the host's process scope.
 static SkSynchronizedResourceCache* make_cache() {
-    const SkProcessScope scope;
 #if defined(SK_USE_DISCARDABLE_SCALEDIMAGECACHE)
-    SkSynchronizedResourceCache* made = new SkSynchronizedResourceCache(SkDiscardableMemory::Create);
+    SkSynchronizedResourceCache* cache =
+            new SkSynchronizedResourceCache(SkDiscardableMemory::Create);
 #else
-    SkSynchronizedResourceCache* made = new SkSynchronizedResourceCache(SK_DEFAULT_IMAGE_CACHE_LIMIT);
+    SkSynchronizedResourceCache* cache =
+            new SkSynchronizedResourceCache(SK_DEFAULT_IMAGE_CACHE_LIMIT);
 #endif
-    return made;
+    return cache;
 }
 
 static SkSynchronizedResourceCache*& cache_slot() {
-    static SkSynchronizedResourceCache* gResourceCache = make_cache();
-    return gResourceCache;
+    static constinit SkProcessSlot<SkSynchronizedResourceCache> gResourceCache;
+    SkSynchronizedResourceCache*& slot = gResourceCache.get(&make_cache);
+    return slot;
 }
 
 static SkSynchronizedResourceCache& get_cache() {

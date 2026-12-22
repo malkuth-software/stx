@@ -12,6 +12,7 @@
 #include "src/core/SkChecksum.h"
 #include "src/core/SkColorSpacePriv.h"
 #include "src/core/SkGraphicsLifetime.h"
+#include "src/core/SkProcessSlot.h"
 
 #include <cmath>
 #include <cstring>
@@ -163,16 +164,28 @@ public:
 
 // The sRGB and linear sRGB singletons, made on first use. Each holds the process's reference
 // until SkGraphics::Shutdown() drops it; an image or paint that still shares one keeps it alive.
-static SkColorSpace*& srgb_slot() {
-    static SkColorSpace* cs = SkColorSpaceSingletonFactory::Make(SkNamedTransferFn::kSRGB,
-                                                                 SkNamedGamut::kSRGB);
+static SkColorSpace* make_srgb() {
+    SkColorSpace* cs = SkColorSpaceSingletonFactory::Make(SkNamedTransferFn::kSRGB,
+                                                          SkNamedGamut::kSRGB);
     return cs;
 }
 
-static SkColorSpace*& srgb_linear_slot() {
-    static SkColorSpace* cs = SkColorSpaceSingletonFactory::Make(SkNamedTransferFn::kLinear,
-                                                                 SkNamedGamut::kSRGB);
+static SkColorSpace* make_srgb_linear() {
+    SkColorSpace* cs = SkColorSpaceSingletonFactory::Make(SkNamedTransferFn::kLinear,
+                                                          SkNamedGamut::kSRGB);
     return cs;
+}
+
+static SkColorSpace*& srgb_slot() {
+    static constinit SkProcessSlot<SkColorSpace> gSRGB;
+    SkColorSpace*& slot = gSRGB.get(&make_srgb);
+    return slot;
+}
+
+static SkColorSpace*& srgb_linear_slot() {
+    static constinit SkProcessSlot<SkColorSpace> gSRGBLinear;
+    SkColorSpace*& slot = gSRGBLinear.get(&make_srgb_linear);
+    return slot;
 }
 
 SkColorSpace* sk_srgb_singleton() {

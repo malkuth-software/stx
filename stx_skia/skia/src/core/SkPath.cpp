@@ -21,6 +21,7 @@
 #include "src/core/SkPathPriv.h"
 #include "src/core/SkPathRawShapes.h"
 #include "src/core/SkPointPriv.h"
+#include "src/core/SkProcessSlot.h"
 #include "src/core/SkSpanPriv.h"
 
 #include <algorithm>
@@ -822,9 +823,15 @@ SkPathFirstDirection SkPathPriv::ComputeFirstDirection(const SkPath& path) {
  *  (either from the client, or after a makeTransform() call). It holds the process's reference
  *  until SkGraphics::Shutdown() drops it; a path that still shares it keeps it alive.
  */
+SkPathData* SkPath::MakeErrorSingleton() {
+    SkPathData* error = SkPathData::MakeNoCheck({}, {}, {}, {}, {}).release();
+    return error;
+}
+
 SkPathData*& SkPath::ErrorSlot() {
-    static SkPathData* gErrorSingleton = SkPathData::MakeNoCheck({}, {}, {}, {}, {}).release();
-    return gErrorSingleton;
+    static constinit SkProcessSlot<SkPathData> gErrorSingleton;
+    SkPathData*& slot = gErrorSingleton.get(&SkPath::MakeErrorSingleton);
+    return slot;
 }
 
 SkPathData* SkPath::PeekErrorSingleton() {

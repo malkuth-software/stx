@@ -19,6 +19,7 @@
 #include "src/core/SkPathPriv.h"
 #include "src/core/SkPathRawShapes.h"
 #include "src/core/SkPointPriv.h"
+#include "src/core/SkProcessSlot.h"
 #include "src/core/SkSafeMath.h"
 #include "src/core/SkSpanPriv.h"
 
@@ -28,9 +29,15 @@
 
 // The shared empty path data. It holds the process's reference until SkGraphics::Shutdown()
 // drops it; a path that still shares it keeps it alive until that path goes.
+SkPathData* SkPathData::MakeEmptySingleton() {
+    SkPathData* empty = SkPathData::MakeNoCheck({}, {}, {}, {}, {}).release();
+    return empty;
+}
+
 SkPathData*& SkPathData::EmptySlot() {
-    static SkPathData* gEmpty = SkPathData::MakeNoCheck({}, {}, {}, {}, {}).release();
-    return gEmpty;
+    static constinit SkProcessSlot<SkPathData> gEmpty;
+    SkPathData*& slot = gEmpty.get(&SkPathData::MakeEmptySingleton);
+    return slot;
 }
 
 SkPathData* SkPathData::PeekEmptySingleton() {
