@@ -150,6 +150,9 @@
 # exception runtime on macOS, Linux and, with a compiler that has the stx target, Windows
 # (src/hosted/exceptions).
 # 96da177 is b55725e with the runtime's landing after a call with pushed arguments (x86-64 Linux).
+# 9d00f05 (claude/fold-2026-12-22) folds every line of 2026-12-21: 96da177 and function tracing,
+# the preview 2535a88 (ManagedThread, safe points, no interposition), the private guest state,
+# the Windows exception_ptr fix, the web audio and minmalloc fixes and the NUC routing.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "96da177e4dab3099441121939ffe7e00cb904d4a"
+commit = "9d00f05abd20368bc7c3c34368f0ecf25945b94b"
