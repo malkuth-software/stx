@@ -156,4 +156,4 @@
 # eef373d is 9d00f05 with its proofs complete and the hottest small functions left out of the trace.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "eef373dc832e976f98ddc3b13566dae9cc705304"
+commit = "3e35d5b3000c688f07279ee67f87674fd207d15a"
