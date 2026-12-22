@@ -146,6 +146,9 @@
 # resampler tests split into ctest parts, and the IC deductions re-proved.
 # a2b1de5 is e6479bc with the last CI fixes: the audio lanes' integer widths and View-based
 # array access, and the Haiku state declarations visible to the census (no compiled change).
+# b55725e (claude/windows-stx) is STXlib main (40fb41e, a2b1de5 merged) with STXlib's own
+# exception runtime on macOS, Linux and, with a compiler that has the stx target, Windows
+# (src/hosted/exceptions).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "a2b1de52104ecc3b28eb44c1ae1b0b2041a2cc9e"
+commit = "b55725e499201a1ea48e762a9cdb315cc7cfc2a0"
