@@ -159,6 +159,7 @@
 # 40ecbca adds the generated macOS declarations (SDK 15.4 facts for the fold's sources).
 # 8147d69 adds the ManagedThread slot fixes, the Windows C library's own data kept off a run's
 # arena, and the macOS cross-build choices alike on every build machine.
+# 58ee3e5 is 8147d69 with harness.lock at template_harness b2c2c01.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "8147d69ca9d89b2ba2f4b6da1047e477216ff127"
+commit = "58ee3e5fb1ab9f22c5e600426703bf11c29f0bd5"
