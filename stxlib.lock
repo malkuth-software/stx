@@ -154,6 +154,7 @@
 # the preview 2535a88 (ManagedThread, safe points, no interposition), the private guest state,
 # the Windows exception_ptr fix, the web audio and minmalloc fixes and the NUC routing.
 # eef373d is 9d00f05 with its proofs complete and the hottest small functions left out of the trace.
+# f1a00e1 is the fold with the Windows ManagedThread fixes, copy_file's special bits and the hook's wait.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "3e35d5b3000c688f07279ee67f87674fd207d15a"
+commit = "f1a00e107e2cddb9a6efc7af0f4e484b0d588950"
