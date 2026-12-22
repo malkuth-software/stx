@@ -149,6 +149,7 @@
 # b55725e (claude/windows-stx) is STXlib main (40fb41e, a2b1de5 merged) with STXlib's own
 # exception runtime on macOS, Linux and, with a compiler that has the stx target, Windows
 # (src/hosted/exceptions).
+# 96da177 is b55725e with the runtime's landing after a call with pushed arguments (x86-64 Linux).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "b55725e499201a1ea48e762a9cdb315cc7cfc2a0"
+commit = "96da177e4dab3099441121939ffe7e00cb904d4a"
