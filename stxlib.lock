@@ -155,6 +155,7 @@
 # the Windows exception_ptr fix, the web audio and minmalloc fixes and the NUC routing.
 # eef373d is 9d00f05 with its proofs complete and the hottest small functions left out of the trace.
 # f1a00e1 is the fold with the Windows ManagedThread fixes, copy_file's special bits and the hook's wait.
+# f04c79d adds the safe point tests at LLVM 23 text and the LLVM #224802 switch in STXlib's own builds.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "f1a00e107e2cddb9a6efc7af0f4e484b0d588950"
+commit = "f04c79db31221f17fff29d60d8fce6efc3e72498"
