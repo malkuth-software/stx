@@ -166,6 +166,7 @@
 # 335ff9e is 3947096 with the fix-5-6 ManagedThread and STXlib work (claude/fix-5-6-stxlib).
 # 8307244 is 335ff9e with the STXC checks that ask only what says something, and hand_out linked.
 # 84ecfa9 is 8307244 with array-decay as it was and special-members as reviewed.
+# 685febd is 84ecfa9 with await_end returning once the run's thread is gone (state layout 21) and its IC records.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "84ecfa9a5ae4351dce5060ce833a7b8cece50693"
+commit = "685febd1c7de117ef8d46bf4c428e003655b081f"
