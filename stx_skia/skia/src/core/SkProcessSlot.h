@@ -7,8 +7,8 @@
 
 // The static slot of one process singleton, declared `static constinit` inside the function
 // that hands the slot out; a constant-initialized static takes no guard. The first get() makes
-// the object with its maker and every get() returns the same slot; a release function empties
-// it (src/core/SkGraphicsLifetime.h).
+// the object with its maker and every get() returns it; a release function takes it out
+// (src/core/SkGraphicsLifetime.h), after which the next get() makes another.
 //
 // It replaces a guarded function-local static (`static T* p = make();`). Both publish the
 // object once, but a guarded static publishes through the C++ runtime's __cxa_guard functions,
@@ -25,10 +25,21 @@ public:
     SkProcessSlot(const SkProcessSlot&) = delete;
     SkProcessSlot& operator=(const SkProcessSlot&) = delete;
 
-    // Calls make() on the first get() only; a thread that arrives while it runs waits for it.
-    T*& get(Maker make) {
+    // Calls make() on the first get() only, and on the first after a take(); a thread that
+    // arrives while it runs waits for it.
+    T* get(Maker make) {
         fOnce(&SkProcessSlot::Publish, *this, make);
         return fObject;
+    }
+
+    // Empties the slot and hands over its object, or null when none was made. The object and the
+    // flag go together: a flag left set would make every later get() return null. Called with no
+    // get() in flight (SkGraphics::Shutdown()'s contract).
+    [[nodiscard]] T* take() {
+        T* const object = fObject;
+        fObject = nullptr;
+        fOnce.reset();
+        return object;
     }
 
 private:

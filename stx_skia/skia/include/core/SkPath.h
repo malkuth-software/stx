@@ -27,6 +27,7 @@
 #include <optional>
 
 class SkData;
+template <typename T> class SkProcessSlot;
 class SkRRect;
 class SkWStream;
 enum class SkPathConvexity;
@@ -1151,7 +1152,7 @@ private:
     static SkPathData* PeekErrorSingleton();
     // The error singleton's slot, emptied by SkGraphics::Shutdown() through the friend release
     // function (src/core/SkGraphicsLifetime.h).
-    static SkPathData*& ErrorSlot();
+    static SkProcessSlot<SkPathData>& ErrorSlot();
     static SkPathData* MakeErrorSingleton();
     friend void SkPathReleaseErrorSingleton();
 

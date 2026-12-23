@@ -176,37 +176,31 @@ static SkColorSpace* make_srgb_linear() {
     return cs;
 }
 
-static SkColorSpace*& srgb_slot() {
+static SkProcessSlot<SkColorSpace>& srgb_slot() {
     static constinit SkProcessSlot<SkColorSpace> gSRGB;
-    SkColorSpace*& slot = gSRGB.get(&make_srgb);
-    return slot;
+    return gSRGB;
 }
 
-static SkColorSpace*& srgb_linear_slot() {
+static SkProcessSlot<SkColorSpace>& srgb_linear_slot() {
     static constinit SkProcessSlot<SkColorSpace> gSRGBLinear;
-    SkColorSpace*& slot = gSRGBLinear.get(&make_srgb_linear);
-    return slot;
+    return gSRGBLinear;
 }
 
 SkColorSpace* sk_srgb_singleton() {
     SkGraphicsCheckRunning();
-    SkColorSpace* cs = srgb_slot();
+    SkColorSpace* cs = srgb_slot().get(&make_srgb);
     return cs;
 }
 
 SkColorSpace* sk_srgb_linear_singleton() {
     SkGraphicsCheckRunning();
-    SkColorSpace* cs = srgb_linear_slot();
+    SkColorSpace* cs = srgb_linear_slot().get(&make_srgb_linear);
     return cs;
 }
 
 void SkColorSpaceReleaseSingletons() {
-    SkColorSpace*& srgb = srgb_slot();
-    SkSafeUnref(srgb);
-    srgb = nullptr;
-    SkColorSpace*& linear = srgb_linear_slot();
-    SkSafeUnref(linear);
-    linear = nullptr;
+    SkSafeUnref(srgb_slot().take());
+    SkSafeUnref(srgb_linear_slot().take());
 }
 
 sk_sp<SkColorSpace> SkColorSpace::MakeSRGB() {

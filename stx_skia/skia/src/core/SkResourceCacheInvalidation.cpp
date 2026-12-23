@@ -45,24 +45,22 @@ SkResourceCacheInvalidationInbox::Registry* SkResourceCacheInvalidationInbox::Ma
     return registry;
 }
 
-SkResourceCacheInvalidationInbox::Registry*& SkResourceCacheInvalidationInbox::RegistrySlot() {
+SkProcessSlot<SkResourceCacheInvalidationInbox::Registry>&
+SkResourceCacheInvalidationInbox::RegistrySlot() {
     // The slot publishes the complete registry once across threads. It lives until
     // SkGraphics::Shutdown(), which deletes it and empties the slot.
     static constinit SkProcessSlot<Registry> gRegistry;
-    Registry*& slot = gRegistry.get(&SkResourceCacheInvalidationInbox::MakeRegistry);
-    return slot;
+    return gRegistry;
 }
 
 SkResourceCacheInvalidationInbox::Registry& SkResourceCacheInvalidationInbox::GetRegistry() {
     SkGraphicsCheckRunning();
-    Registry* registry = RegistrySlot();
+    Registry* registry = RegistrySlot().get(&SkResourceCacheInvalidationInbox::MakeRegistry);
     return *registry;
 }
 
 void SkResourceCacheInvalidationInbox::ReleaseRegistry() {
-    Registry*& slot = RegistrySlot();
-    delete slot;
-    slot = nullptr;
+    delete RegistrySlot().take();
 }
 
 SkResourceCacheInvalidationInbox::SkResourceCacheInvalidationInbox() {

@@ -828,15 +828,14 @@ SkPathData* SkPath::MakeErrorSingleton() {
     return error;
 }
 
-SkPathData*& SkPath::ErrorSlot() {
+SkProcessSlot<SkPathData>& SkPath::ErrorSlot() {
     static constinit SkProcessSlot<SkPathData> gErrorSingleton;
-    SkPathData*& slot = gErrorSingleton.get(&SkPath::MakeErrorSingleton);
-    return slot;
+    return gErrorSingleton;
 }
 
 SkPathData* SkPath::PeekErrorSingleton() {
     SkGraphicsCheckRunning();
-    SkPathData* error = ErrorSlot();
+    SkPathData* error = ErrorSlot().get(&SkPath::MakeErrorSingleton);
 
     // Make sure MakeNoCheck() didn't alias us to the standard Empty instance. We want our
     // pointer to be distinct from that one.
@@ -846,9 +845,7 @@ SkPathData* SkPath::PeekErrorSingleton() {
 }
 
 void SkPathReleaseErrorSingleton() {
-    SkPathData*& slot = SkPath::ErrorSlot();
-    SkSafeUnref(slot);
-    slot = nullptr;
+    SkSafeUnref(SkPath::ErrorSlot().take());
 }
 
 SkPath SkPath::MakeNullCheck(sk_sp<SkPathData> pdata, SkPathFillType ft, bool isVolatile) {

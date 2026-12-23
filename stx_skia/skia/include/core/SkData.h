@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 
+template <typename T> class SkProcessSlot;
 class SkStream;
 
 /**
@@ -213,7 +214,7 @@ private:
     friend class SkNVRefCnt<SkData>;
     // The shared empty instance's slot, emptied by SkGraphics::Shutdown() through the
     // friend release function (src/core/SkGraphicsLifetime.h).
-    static SkData*& EmptySlot();
+    static SkProcessSlot<SkData>& EmptySlot();
     static SkData* MakeEmptySingleton();
     friend void SkDataReleaseEmpty();
     ReleaseProc         fReleaseProc;

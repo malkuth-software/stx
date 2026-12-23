@@ -123,22 +123,19 @@ SkData* SkData::MakeEmptySingleton() {
     return empty;
 }
 
-SkData*& SkData::EmptySlot() {
+SkProcessSlot<SkData>& SkData::EmptySlot() {
     static constinit SkProcessSlot<SkData> gEmpty;
-    SkData*& slot = gEmpty.get(&SkData::MakeEmptySingleton);
-    return slot;
+    return gEmpty;
 }
 
 sk_sp<SkData> SkData::MakeEmpty() {
     SkGraphicsCheckRunning();
-    sk_sp<SkData> result = sk_ref_sp(EmptySlot());
+    sk_sp<SkData> result = sk_ref_sp(EmptySlot().get(&SkData::MakeEmptySingleton));
     return result;
 }
 
 void SkDataReleaseEmpty() {
-    SkData*& slot = SkData::EmptySlot();
-    SkSafeUnref(slot);
-    slot = nullptr;
+    SkSafeUnref(SkData::EmptySlot().take());
 }
 
 sk_sp<SkData> SkData::MakeFromMalloc(const void* data, std::size_t length) {

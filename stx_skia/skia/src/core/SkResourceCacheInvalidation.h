@@ -7,6 +7,8 @@
 #include <cstdint>
 #include <vector>
 
+template <typename T> class SkProcessSlot;
+
 // Broadcast-only invalidation for live resource caches. The registry observes
 // inboxes under its mutex; each inbox owns its pending shared IDs. Post locks
 // registry then inbox. Poll takes only the inbox lock. Destruction unregisters
@@ -39,7 +41,7 @@ private:
     SkMutex fMutex{};
     std::vector<uint64_t> fPending{};
     class Registry;
-    static Registry*& RegistrySlot();
+    static SkProcessSlot<Registry>& RegistrySlot();
     static Registry* MakeRegistry();
     static Registry& GetRegistry();
 };

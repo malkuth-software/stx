@@ -34,22 +34,19 @@ SkPathData* SkPathData::MakeEmptySingleton() {
     return empty;
 }
 
-SkPathData*& SkPathData::EmptySlot() {
+SkProcessSlot<SkPathData>& SkPathData::EmptySlot() {
     static constinit SkProcessSlot<SkPathData> gEmpty;
-    SkPathData*& slot = gEmpty.get(&SkPathData::MakeEmptySingleton);
-    return slot;
+    return gEmpty;
 }
 
 SkPathData* SkPathData::PeekEmptySingleton() {
     SkGraphicsCheckRunning();
-    SkPathData* empty = EmptySlot();
+    SkPathData* empty = EmptySlot().get(&SkPathData::MakeEmptySingleton);
     return empty;
 }
 
 void SkPathDataReleaseEmpty() {
-    SkPathData*& slot = SkPathData::EmptySlot();
-    SkSafeUnref(slot);
-    slot = nullptr;
+    SkSafeUnref(SkPathData::EmptySlot().take());
 }
 
 // Returns a nonzero identity whose top two bits are clear, leaving room for a fill type.

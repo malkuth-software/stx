@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <cstring>
 
+template <typename T> class SkProcessSlot;
+
 /**
  *  Like SkData, SkDataTable holds an immutable data buffer. The data buffer is
  *  organized into a table of entries, each with a length, so the entries are
@@ -117,7 +119,7 @@ private:
     friend class SkDataTableBuilder;    // access to Dir
     // The shared empty instance's slot, emptied by SkGraphics::Shutdown() through the
     // friend release function (src/core/SkGraphicsLifetime.h).
-    static SkDataTable*& EmptySlot();
+    static SkProcessSlot<SkDataTable>& EmptySlot();
     static SkDataTable* MakeEmptySingleton();
     friend void SkDataTableReleaseEmpty();
 

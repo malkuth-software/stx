@@ -85,22 +85,19 @@ SkDataTable* SkDataTable::MakeEmptySingleton() {
     return empty;
 }
 
-SkDataTable*& SkDataTable::EmptySlot() {
+SkProcessSlot<SkDataTable>& SkDataTable::EmptySlot() {
     static constinit SkProcessSlot<SkDataTable> gEmpty;
-    SkDataTable*& slot = gEmpty.get(&SkDataTable::MakeEmptySingleton);
-    return slot;
+    return gEmpty;
 }
 
 sk_sp<SkDataTable> SkDataTable::MakeEmpty() {
     SkGraphicsCheckRunning();
-    sk_sp<SkDataTable> result = sk_ref_sp(EmptySlot());
+    sk_sp<SkDataTable> result = sk_ref_sp(EmptySlot().get(&SkDataTable::MakeEmptySingleton));
     return result;
 }
 
 void SkDataTableReleaseEmpty() {
-    SkDataTable*& slot = SkDataTable::EmptySlot();
-    SkSafeUnref(slot);
-    slot = nullptr;
+    SkSafeUnref(SkDataTable::EmptySlot().take());
 }
 
 sk_sp<SkDataTable> SkDataTable::MakeCopyArrays(const void * const * ptrs,

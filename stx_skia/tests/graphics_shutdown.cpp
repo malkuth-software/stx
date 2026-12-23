@@ -6,11 +6,18 @@
 // singleton only drops its own reference. A sanitized build's leak check then sees the clean exit,
 // since Shutdown() empties every slot it frees, so anything it missed would be unreachable.
 //
+// SkGraphics::Restart() begins a new lifetime after Shutdown(): several rounds of use, end and
+// restart draw the same pixels, with a color space, a path and an image from the round before
+// still held across each restart and released after it.
+//
 // Each stop mode uses stx_skia after Shutdown(), which a Release check must stop:
 //   --data-after     SkData::MakeEmpty();
 //   --cache-after    a resource-cache query;
 //   --surface-after  a new raster surface (the recorder and the color space);
-//   --twice          a second Shutdown().
+//   --twice          a second Shutdown();
+//   --restart-running  Restart() with no Shutdown() before it;
+//   --restart-twice    a second Restart() after one Shutdown();
+//   --data-after-second  SkData::MakeEmpty() after the second lifetime's Shutdown().
 
 #include "include/core/SkBlurTypes.h"
 #include "include/core/SkCanvas.h"
@@ -25,20 +32,24 @@
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
 #include "include/core/SkPathBuilder.h"
+#include "include/core/SkPixmap.h"
 #include "include/core/SkRect.h"
 #include "include/core/SkSamplingOptions.h"
 #include "include/core/SkSurface.h"
 #include "blur_result.hpp"
 
 #include <cmath>
+#include <cstddef>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 
 namespace {
 
 // Draws through every cache and singleton that Shutdown() frees; returns false on a wrong
-// result. Every object it makes is gone when it returns.
-bool use_everything() {
+// result. Every object it makes is gone when it returns, except what `kept` takes: the drawn
+// image.
+bool use_everything(sk_sp<SkImage>* kept = nullptr) {
     const SkImageInfo info = SkImageInfo::MakeN32Premul(64, 64, SkColorSpace::MakeSRGB());
     sk_sp<SkSurface> surface = SkSurfaces::Raster(info);
     if (!surface) return false;
@@ -77,6 +88,53 @@ bool use_everything() {
     if (SkColorSpace::MakeSRGBLinear() == nullptr) return false;
     std::printf("graphics shutdown: resource cache holds %zu bytes before shutdown\n",
                 SkGraphics::GetResourceCacheTotalBytesUsed());
+    if (kept != nullptr) *kept = (*surface).makeImageSnapshot();
+    return true;
+}
+
+bool same_pixels(const SkImage& first, const SkImage& second) {
+    const std::optional<SkPixmap> one = first.peekPixels();
+    const std::optional<SkPixmap> other = second.peekPixels();
+    if (!one || !other) return false;
+    if ((*one).width() != (*other).width() || (*one).height() != (*other).height()) return false;
+    for (int row = 0; row < (*one).height(); ++row) {
+        if (std::memcmp((*one).addr32(0, row), (*other).addr32(0, row),
+                        static_cast<std::size_t>((*one).width()) * 4U) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Lifetimes after the first (the contract ended it): what one round keeps goes in the next.
+bool restarts() {
+    constexpr int rounds = 4;
+    sk_sp<SkImage> first;
+    sk_sp<SkColorSpace> keptSpace;
+    std::optional<SkPath> keptPath;
+    for (int round = 0; round < rounds; ++round) {
+        SkGraphics::Restart();
+        sk_sp<SkImage> drawn;
+        if (!use_everything(&drawn) || !drawn) return false;
+        if (first && !same_pixels(*first, *drawn)) return false;
+        const sk_sp<SkColorSpace> space = SkColorSpace::MakeSRGB();
+        if (!(*space).isSRGB()) return false;
+        // Equal by value to the last lifetime's, though another object.
+        if (keptSpace && !SkColorSpace::Equals(keptSpace.get(), space.get())) return false;
+        const SkRect bounds = SkRect::MakeXYWH(1.0f, 2.0f, 3.0f, 4.0f);
+        if (keptPath && (*keptPath).getBounds() != bounds) return false;
+        keptSpace = space;
+        keptPath = SkPath::Rect(bounds);
+        first = drawn;
+        SkGraphics::Shutdown();
+    }
+    // The last lifetime is running when its objects go, so the clean exit is its Shutdown().
+    SkGraphics::Restart();
+    first.reset();
+    keptSpace.reset();
+    keptPath.reset();
+    SkGraphics::Shutdown();
+    std::puts("graphics shutdown: four restarted lifetimes drew the same pixels");
     return true;
 }
 
@@ -98,8 +156,23 @@ bool contract() {
 // Stops in a Release check; returning means the use after shutdown was not caught.
 int stop_mode(const char* mode) {
     if (!use_everything()) return 2;
+    if (std::strcmp(mode, "--restart-running") == 0) {
+        SkGraphics::Restart();
+        std::puts("restarted while running");
+        return 3;
+    }
     SkGraphics::Shutdown();
-    if (std::strcmp(mode, "--data-after") == 0) {
+    if (std::strcmp(mode, "--restart-twice") == 0) {
+        SkGraphics::Restart();
+        SkGraphics::Restart();
+        std::puts("restarted twice");
+    } else if (std::strcmp(mode, "--data-after-second") == 0) {
+        SkGraphics::Restart();
+        if (!use_everything()) return 2;
+        SkGraphics::Shutdown();
+        const sk_sp<SkData> data = SkData::MakeEmpty();
+        std::printf("made empty data after the second shutdown (%zu bytes)\n", (*data).size());
+    } else if (std::strcmp(mode, "--data-after") == 0) {
         const sk_sp<SkData> data = SkData::MakeEmpty();
         std::printf("made empty data after shutdown (%zu bytes)\n", (*data).size());
     } else if (std::strcmp(mode, "--cache-after") == 0) {
@@ -124,6 +197,10 @@ int main(int argc, char** argv) {
     if (argc != 1) return 2;
     if (!contract()) {
         std::puts("graphics shutdown: a draw before shutdown gave the wrong result");
+        return 1;
+    }
+    if (!restarts()) {
+        std::puts("graphics shutdown: a restarted lifetime gave the wrong result");
         return 1;
     }
     return 0;

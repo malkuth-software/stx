@@ -22,22 +22,19 @@ static Recorder* make_recorder() {
     return recorder;
 }
 
-static Recorder*& recorder_slot() {
+static SkProcessSlot<Recorder>& recorder_slot() {
     static constinit SkProcessSlot<Recorder> gRecorder;
-    Recorder*& slot = gRecorder.get(&make_recorder);
-    return slot;
+    return gRecorder;
 }
 
 Recorder* Recorder::TODO() {
     SkGraphicsCheckRunning();
-    Recorder* recorder = recorder_slot();
+    Recorder* recorder = recorder_slot().get(&make_recorder);
     return recorder;
 }
 
 }  // namespace skcpu
 
 void SkCPURecorderRelease() {
-    skcpu::Recorder*& slot = skcpu::recorder_slot();
-    delete slot;
-    slot = nullptr;
+    delete skcpu::recorder_slot().take();
 }

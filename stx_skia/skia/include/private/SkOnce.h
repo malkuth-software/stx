@@ -55,6 +55,10 @@ public:
         SK_POTENTIALLY_BLOCKING_REGION_END;
     }
 
+    // The next call runs its target again. Legal only while no call is in flight and nothing
+    // uses what the last one published (SkProcessSlot::take).
+    void reset() { fState.store(NotStarted, std::memory_order_release); }
+
 private:
     enum State : uint8_t { NotStarted, Claimed, Done};
     std::atomic<uint8_t> fState{NotStarted};

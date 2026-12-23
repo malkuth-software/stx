@@ -416,22 +416,19 @@ static SkSynchronizedResourceCache* make_cache() {
     return cache;
 }
 
-static SkSynchronizedResourceCache*& cache_slot() {
+static SkProcessSlot<SkSynchronizedResourceCache>& cache_slot() {
     static constinit SkProcessSlot<SkSynchronizedResourceCache> gResourceCache;
-    SkSynchronizedResourceCache*& slot = gResourceCache.get(&make_cache);
-    return slot;
+    return gResourceCache;
 }
 
 static SkSynchronizedResourceCache& get_cache() {
     SkGraphicsCheckRunning();
-    SkSynchronizedResourceCache* cache = cache_slot();
+    SkSynchronizedResourceCache* cache = cache_slot().get(&make_cache);
     return *cache;
 }
 
 void SkResourceCacheRelease() {
-    SkSynchronizedResourceCache*& slot = cache_slot();
-    delete slot;
-    slot = nullptr;
+    delete cache_slot().take();
 }
 
 size_t SkResourceCache::GetTotalBytesUsed() {

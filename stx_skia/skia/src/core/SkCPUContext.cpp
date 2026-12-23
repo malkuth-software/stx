@@ -32,22 +32,19 @@ static const ContextImpl* make_context() {
     return context;
 }
 
-static const ContextImpl*& context_slot() {
+static SkProcessSlot<const ContextImpl>& context_slot() {
     static constinit SkProcessSlot<const ContextImpl> gContext;
-    const ContextImpl*& slot = gContext.get(&make_context);
-    return slot;
+    return gContext;
 }
 
 const ContextImpl* ContextImpl::TODO() {
     SkGraphicsCheckRunning();
-    const ContextImpl* context = context_slot();
+    const ContextImpl* context = context_slot().get(&make_context);
     return context;
 }
 
 }  // namespace skcpu
 
 void SkCPUContextRelease() {
-    const skcpu::ContextImpl*& slot = skcpu::context_slot();
-    delete slot;
-    slot = nullptr;
+    delete skcpu::context_slot().take();
 }

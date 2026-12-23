@@ -12,6 +12,9 @@
 // reference-counted singleton that a live object may still share) and empties the slot, so
 // leak checking sees any slot a release missed.
 //
+// SkGraphics::Restart() begins a new lifetime after that: a release takes the object and the
+// once flag together (SkProcessSlot::take), so an accessor makes its object again.
+//
 // Shutdown is one call on one thread, with no other stx_skia use in flight: the checks catch
 // use after it, not use racing it.
 
