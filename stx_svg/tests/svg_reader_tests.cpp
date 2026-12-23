@@ -330,6 +330,84 @@ void test_masks() {
     CHECK(alpha_masks == 1U);
 }
 
+// A drawing's tables with one draw record replaced, reopened.
+stx_svg::OpenError reopened_with(const stx_svg::Drawing& drawing, const stx_svg::Table table, const std::size_t at,
+                                 const stx_svg::Draw& draw) {
+    const std::span<const std::byte> block = drawing.bytes();
+    std::vector<std::byte> changed(block.begin(), block.end());
+    stx_svg::DrawingHeader header{};
+    std::memcpy(&header, changed.data(), sizeof(header));
+    const std::size_t offset = header.tables[static_cast<std::size_t>(table)].offset + at * sizeof(stx_svg::Draw);
+    std::memcpy(changed.data() + offset, &draw, sizeof(draw));
+    stx_svg::OpenError error = stx_svg::OpenError::none;
+    const stx_svg::OwnedDrawing reopened = stx_svg::OwnedDrawing::adopt(changed, error);
+    CHECK(error != stx_svg::OpenError::none || reopened.drawing().valid());
+    return error;
+}
+
+// Mask uses as a class: whatever a pack holds, a mask is named only by a
+// group or its bracket, by at most one group of each table, and from the
+// mask draws only ahead of where its content begins, so a mask is never
+// played inside its own content, directly or through another mask, and
+// never once per use of a shared record (the 2026-12-20 audit's k^32,
+// R-021). Each way of breaking that layout is refused at open; the
+// reader's own layout opens.
+void test_mask_uses_refused() {
+    const stx_svg::OwnedDrawing owned = read(
+        "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'>"
+        "<mask id='m'><rect width='10' height='5' fill='white'/></mask>"
+        "<mask id='a'><circle cx='5' cy='5' r='4' fill='white' mask='url(#m)'/></mask>"
+        "<rect width='10' height='10' fill='red' mask='url(#a)'/>"
+        "<g mask='url(#m)'><rect width='10' height='10' fill='blue'/></g>"
+        "</svg>");
+    CHECK(owned.succeeded());
+    const stx_svg::Drawing& drawing = owned.drawing();
+    // The two main groups, and the group inside a's content naming m's
+    // second record.
+    std::vector<std::size_t> main_groups{};
+    for (std::size_t at = 0U; at < drawing.draws().size(); ++at) {
+        const stx_svg::Draw& draw = drawing.draws()[at];
+        if (draw.kind == stx_svg::DrawKind::begin_group && draw.mask != stx_svg::no_index) main_groups.push_back(at);
+    }
+    CHECK(main_groups.size() == 2U);
+    std::size_t inner_group = drawing.mask_draws().size();
+    std::size_t first_fill = drawing.draws().size();
+    for (std::size_t at = 0U; at < drawing.mask_draws().size(); ++at) {
+        const stx_svg::Draw& draw = drawing.mask_draws()[at];
+        if (draw.kind == stx_svg::DrawKind::begin_group && draw.mask != stx_svg::no_index) inner_group = at;
+    }
+    for (std::size_t at = 0U; at < drawing.draws().size(); ++at) {
+        if (drawing.draws()[at].kind == stx_svg::DrawKind::fill) {
+            first_fill = at;
+            break;
+        }
+    }
+    CHECK(inner_group < drawing.mask_draws().size() && first_fill < drawing.draws().size());
+    if (main_groups.size() != 2U || inner_group >= drawing.mask_draws().size() ||
+        first_fill >= drawing.draws().size()) {
+        return;
+    }
+    // The reader's layout, written back unchanged, opens.
+    CHECK(reopened_with(drawing, stx_svg::Table::draws, main_groups[0], drawing.draws()[main_groups[0]]) ==
+          stx_svg::OpenError::none);
+    // Two groups of one table sharing a mask.
+    stx_svg::Draw shared = drawing.draws()[main_groups[1]];
+    shared.mask = drawing.draws()[main_groups[0]].mask;
+    CHECK(reopened_with(drawing, stx_svg::Table::draws, main_groups[1], shared) != stx_svg::OpenError::none);
+    // A group inside a mask's content naming every mask whose content
+    // begins at or before it: its own enclosing mask among them.
+    for (std::uint32_t mask = 0U; mask < drawing.masks().size(); ++mask) {
+        if (drawing.masks()[mask].first_draw > inner_group) continue;
+        stx_svg::Draw looping = drawing.mask_draws()[inner_group];
+        looping.mask = mask;
+        CHECK(reopened_with(drawing, stx_svg::Table::mask_draws, inner_group, looping) != stx_svg::OpenError::none);
+    }
+    // A shape naming a mask: only groups and brackets name one.
+    stx_svg::Draw masked_fill = drawing.draws()[first_fill];
+    masked_fill.mask = 0U;
+    CHECK(reopened_with(drawing, stx_svg::Table::draws, first_fill, masked_fill) != stx_svg::OpenError::none);
+}
+
 // Deterministic outlines separate SVG positioning from the host font.
 struct MeasureLetters final : stx_svg::TextSource {
     bool outline(std::string_view text, const stx_svg::TextStyle& style,
@@ -1060,6 +1138,7 @@ int main() {
     test_text_selection_is_independent();
     test_selection_is_independent_of_the_rest();
     test_masks();
+    test_mask_uses_refused();
     test_shapes();
     test_cascade();
     test_use_and_slots();

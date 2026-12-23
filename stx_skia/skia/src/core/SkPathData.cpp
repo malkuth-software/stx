@@ -19,6 +19,7 @@
 #include "src/core/SkPathPriv.h"
 #include "src/core/SkPathRawShapes.h"
 #include "src/core/SkPointPriv.h"
+#include "src/core/SkProcessSlot.h"
 #include "src/core/SkSafeMath.h"
 #include "src/core/SkSpanPriv.h"
 
@@ -28,21 +29,24 @@
 
 // The shared empty path data. It holds the process's reference until SkGraphics::Shutdown()
 // drops it; a path that still shares it keeps it alive until that path goes.
-SkPathData*& SkPathData::EmptySlot() {
-    static SkPathData* gEmpty = SkPathData::MakeNoCheck({}, {}, {}, {}, {}).release();
+SkPathData* SkPathData::MakeEmptySingleton() {
+    SkPathData* empty = SkPathData::MakeNoCheck({}, {}, {}, {}, {}).release();
+    return empty;
+}
+
+SkProcessSlot<SkPathData>& SkPathData::EmptySlot() {
+    static constinit SkProcessSlot<SkPathData> gEmpty;
     return gEmpty;
 }
 
 SkPathData* SkPathData::PeekEmptySingleton() {
     SkGraphicsCheckRunning();
-    SkPathData* empty = EmptySlot();
+    SkPathData* empty = EmptySlot().get(&SkPathData::MakeEmptySingleton);
     return empty;
 }
 
 void SkPathDataReleaseEmpty() {
-    SkPathData*& slot = SkPathData::EmptySlot();
-    SkSafeUnref(slot);
-    slot = nullptr;
+    SkSafeUnref(SkPathData::EmptySlot().take());
 }
 
 // Returns a nonzero identity whose top two bits are clear, leaving room for a fill type.

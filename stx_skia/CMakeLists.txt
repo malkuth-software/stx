@@ -634,7 +634,8 @@ if(STX_SKIA_TESTS)
     add_executable(stx_skia_graphics_shutdown_tests tests/graphics_shutdown.cpp)
     target_link_libraries(stx_skia_graphics_shutdown_tests PRIVATE stx_skia)
     add_test(NAME stx_skia_graphics_shutdown_contract COMMAND stx_skia_graphics_shutdown_tests)
-    foreach(mode IN ITEMS data-after cache-after surface-after twice)
+    foreach(mode IN ITEMS data-after cache-after surface-after twice restart-running restart-twice
+                          data-after-second)
         add_test(NAME stx_skia_graphics_shutdown_stops_${mode}
                  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_graphics_shutdown_tests>
                          -DMODE=--${mode} -DTRAP=${stx_skia_release_trap}

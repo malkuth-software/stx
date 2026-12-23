@@ -21,6 +21,7 @@
 #include "src/core/SkPathPriv.h"
 #include "src/core/SkPathRawShapes.h"
 #include "src/core/SkPointPriv.h"
+#include "src/core/SkProcessSlot.h"
 #include "src/core/SkSpanPriv.h"
 
 #include <algorithm>
@@ -822,14 +823,19 @@ SkPathFirstDirection SkPathPriv::ComputeFirstDirection(const SkPath& path) {
  *  (either from the client, or after a makeTransform() call). It holds the process's reference
  *  until SkGraphics::Shutdown() drops it; a path that still shares it keeps it alive.
  */
-SkPathData*& SkPath::ErrorSlot() {
-    static SkPathData* gErrorSingleton = SkPathData::MakeNoCheck({}, {}, {}, {}, {}).release();
+SkPathData* SkPath::MakeErrorSingleton() {
+    SkPathData* error = SkPathData::MakeNoCheck({}, {}, {}, {}, {}).release();
+    return error;
+}
+
+SkProcessSlot<SkPathData>& SkPath::ErrorSlot() {
+    static constinit SkProcessSlot<SkPathData> gErrorSingleton;
     return gErrorSingleton;
 }
 
 SkPathData* SkPath::PeekErrorSingleton() {
     SkGraphicsCheckRunning();
-    SkPathData* error = ErrorSlot();
+    SkPathData* error = ErrorSlot().get(&SkPath::MakeErrorSingleton);
 
     // Make sure MakeNoCheck() didn't alias us to the standard Empty instance. We want our
     // pointer to be distinct from that one.
@@ -839,9 +845,7 @@ SkPathData* SkPath::PeekErrorSingleton() {
 }
 
 void SkPathReleaseErrorSingleton() {
-    SkPathData*& slot = SkPath::ErrorSlot();
-    SkSafeUnref(slot);
-    slot = nullptr;
+    SkSafeUnref(SkPath::ErrorSlot().take());
 }
 
 SkPath SkPath::MakeNullCheck(sk_sp<SkPathData> pdata, SkPathFillType ft, bool isVolatile) {

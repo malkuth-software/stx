@@ -27,7 +27,14 @@ the rule can be applied mechanically, a fixer. Three kinds:
   LibTooling program: `build-tool` builds it): the comma operator, public
   data in a class, the basic integer types, and the conditional-
   initialisation trace (cond-init, rewrite/cond_init.hpp); its fixes are
-  the class to struct rewrite and the integer rewrite.
+  the class to struct rewrite and the integer rewrite. The four conversion bans
+  (narrow-multiply, array-decay, dangerous-conversion, virtual-base) are
+  gates only; a pass using array-decay or virtual-base names the functions
+  that may do it in `[pass.options] helpers`, and an array-decay pass the
+  extent checks that register an array in `[pass.options] extent_checks`.
+  The ManagedThread profile's check (managed-profile,
+  rewrite/managed_profile.hpp) is a gate only and whole-program: one run
+  over every unit compiled with STXLIB_MANAGED_PROFILE, in shard 1.
 
 What no fixer can change safely is a finding the gate accepts only from the
 pass's baseline (baselines/<id>.txt): one line per site, with the
@@ -238,6 +245,16 @@ def load_config(path: Path) -> Config:
             raise PassError(f'{path}: pass {identifier}: text rules are {sorted(TEXT_RULES)}')
         if kind == 'tool' and not set(rules) <= TOOL_RULES:
             raise PassError(f'{path}: pass {identifier}: tool rules are {sorted(TOOL_RULES)}')
+        key: str
+        carried: dict[str, str]
+        for key, carried in NAME_LISTS.items():
+            if key not in options:
+                continue
+            names: tuple[str, ...] = strings(options[key], f'pass {identifier} options.{key}')
+            if kind != 'tool' or not set(rules) & set(carried):
+                raise PassError(f'{path}: pass {identifier}: only a tool pass using '
+                                f'{" or ".join(sorted(carried))} names {key}')
+            options = {**options, key: list(names)}
         checks: tuple[str, ...] = strings(entry.get('checks'), f'pass {identifier} checks')
         if kind == 'tidy' and not checks:
             raise PassError(f'{path}: pass {identifier}: a tidy pass names its checks')
@@ -750,7 +767,31 @@ TEXT_RULES: dict[str, object] = {
     'virtual-default-argument': rule_virtual_default_argument,
     'macro': rule_macro,
 }
-TOOL_RULES: frozenset[str] = frozenset(('comma', 'public-data', 'integer', 'cond-init'))
+TOOL_RULES: frozenset[str] = frozenset(('comma', 'public-data', 'integer', 'cond-init', 'narrow-multiply',
+                                        'array-decay', 'dangerous-conversion', 'virtual-base', 'managed-profile'))
+# The rules that judge a whole program (rewrite/managed_profile.hpp): one
+# stxc_rewrite run over every unit they read, in shard 1 only, never per
+# unit or per selection.
+WHOLE_PROGRAM_RULES: frozenset[str] = frozenset(('managed-profile',))
+# The define stxlib_managed_profile adds to a content unit
+# (cmake/StxlibManagedProfile.cmake): the managed-profile check reads only
+# the units that carry it.
+MANAGED_PROFILE_DEFINE: str = 'STXLIB_MANAGED_PROFILE'
+# The coverage key the whole-program run's counts are kept under.
+WHOLE_PROGRAM_KEY: str = '(whole program)'
+
+# The conversion bans (integrity upgrade, section 3): gates only, run in
+# their own stxc_rewrite invocation.
+CONVERSION_RULES: frozenset[str] = frozenset(('narrow-multiply', 'array-decay', 'dangerous-conversion',
+                                              'virtual-base'))
+# The tool rules whose pass names helpers (`[pass.options] helpers`), and the
+# stxc_rewrite option that carries them.
+HELPER_OPTIONS: dict[str, str] = {'array-decay': '--decay-helpers', 'virtual-base': '--virtual-base-helpers'}
+# The extent checks an array-decay pass names (`[pass.options]
+# extent_checks`): constructors whose local, made from an array, registers it.
+EXTENT_OPTIONS: dict[str, str] = {'array-decay': '--extent-checks'}
+# Every list of names a pass may carry, by its key in `[pass.options]`.
+NAME_LISTS: dict[str, dict[str, str]] = {'helpers': HELPER_OPTIONS, 'extent_checks': EXTENT_OPTIONS}
 # stxc_rewrite's coverage lines: stxc-coverage<TAB>key<TAB>count.
 COVERAGE_LINE: re.Pattern[str] = re.compile(r'^stxc-coverage\t(?P<key>[\w-]+)\t(?P<count>\d+)$')
 # What the cond-init trace cannot see (rewrite/cond_init.hpp), printed with
@@ -832,6 +873,37 @@ def entry_compiler(entry: dict[str, object]) -> str:
     return words[0] if words else ''
 
 
+def entry_words(entry: dict[str, object]) -> list[str]:
+    """An entry's command line, word by word."""
+    arguments: object = entry.get('arguments')
+    if isinstance(arguments, list):
+        return [str(word) for word in arguments]
+    return shlex.split(str(entry.get('command', '')))
+
+
+def managed_profiled(entry: dict[str, object]) -> bool:
+    """Whether an entry's unit is compiled under the ManagedThread profile:
+    its command line defines STXLIB_MANAGED_PROFILE (-DNAME, -DNAME=VALUE,
+    or -D NAME...)."""
+    words: list[str] = entry_words(entry)
+    index: int
+    word: str
+    for index, word in enumerate(words):
+        defined: str = ''
+        if word.startswith('-D') and len(word) > 2:
+            defined = word[2:]
+        elif word == '-D' and index + 1 < len(words):
+            defined = words[index + 1]
+        if defined == MANAGED_PROFILE_DEFINE or defined.startswith(MANAGED_PROFILE_DEFINE + '='):
+            return True
+    return False
+
+
+def profiled_units(database: list[dict[str, object]]) -> set[Path]:
+    """The units compiled under the ManagedThread profile."""
+    return {entry_path(entry) for entry in database if managed_profiled(entry)}
+
+
 def units(database: list[dict[str, object]], scope: Scope, chosen: Pass, cxx_only: bool) -> list[Path]:
     """The pass's translation units: the repository's own sources, each once."""
     seen: set[Path] = set()
@@ -873,6 +945,55 @@ def run_units(command_of, unit_list: list[Path], jobs: int) -> list[tuple[Path, 
         return list(pool.map(one, unit_list))
 
 
+# special-members (cppcoreguidelines-special-member-functions) asks a class
+# that declares one special member for all five. The rule is there for the
+# class that can be copied or moved by accident: one that frees in its
+# destructor while an implicit copy shares what it frees. Two of its asks
+# say nothing, and are not findings:
+# - the move members of a class whose copy constructor and copy assignment
+#   are deleted (passes.toml, AllowMissingMoveFunctionsWhenCopyIsDeleted): a
+#   user-declared copy suppresses the implicit move, so an rvalue finds the
+#   deleted copy and the class is not moved;
+# - the destructor of a class whose declared copy and move members are all
+#   deleted (special_members_say_nothing): it is neither copied nor moved,
+#   and its implicit destructor is the only one it can have.
+# A class with a copy or move that is not deleted, or with a destructor and
+# implicit copies, is still reported.
+SPECIAL_MEMBERS_CHECK: str = 'cppcoreguidelines-special-member-functions'
+ONLY_DESTRUCTOR_MISSING: re.Pattern[str] = re.compile(
+    r"^class '(?P<name>\w+)' defines (?P<defined>.+) but does not define a destructor$")
+
+
+def special_members_say_nothing(message: str, lines: list[str], line: int) -> bool:
+    """Whether a special-members finding asks only for the destructor of a
+    class, at `line` of the file `lines`, whose copy constructor and copy
+    assignment are deleted, and its move members too where it declares them."""
+    match: re.Match[str] | None = ONLY_DESTRUCTOR_MISSING.match(message)
+    if match is None or not 0 < line <= len(lines):
+        return False
+    defined: str = match.group('defined')
+    if 'copy constructor' not in defined or 'copy assignment operator' not in defined:
+        return False
+    blanked: str = blank_source('\n'.join(lines))
+    open_index: int = blanked.find('{', line_starts(blanked)[line - 1])
+    if open_index < 0:
+        return False
+    close_index: int = matching(blanked, open_index)
+    if close_index < 0:
+        return False
+    body: str = blanked[open_index + 1:close_index]
+    name: str = re.escape(match.group('name'))
+    deleted: str = r'\s*\)\s*=\s*delete\s*;'
+    required: list[str] = [rf'\b{name}\s*\(\s*(?:const\s+)?{name}\s*&\s*\w*' + deleted,
+                           rf'\boperator\s*=\s*\(\s*(?:const\s+)?{name}\s*&\s*\w*' + deleted]
+    if 'move constructor' in defined:
+        required.append(rf'\b{name}\s*\(\s*{name}\s*&&\s*\w*' + deleted)
+    if 'move assignment operator' in defined:
+        required.append(rf'\boperator\s*=\s*\(\s*{name}\s*&&\s*\w*' + deleted)
+    result: bool = all(re.search(pattern, body) is not None for pattern in required)
+    return result
+
+
 def parse_findings(output: str, scope: Scope, by_check: dict[str, Pass], text_cache: dict[str, list[str]],
                    passes_in_scope: dict[str, Pass]) -> tuple[list[Finding], list[str]]:
     """The findings in one unit's clang-tidy or stxc_rewrite output, and the
@@ -904,6 +1025,8 @@ def parse_findings(output: str, scope: Scope, by_check: dict[str, Pass], text_ca
             number: int = int(match.group('line'))
             lines: list[str] = text_cache[relative]
             text: str = collapse(lines[number - 1]) if 0 < number <= len(lines) else ''
+            if check == SPECIAL_MEMBERS_CHECK and special_members_say_nothing(match.group('message'), lines, number):
+                continue
             findings.append(Finding(identifier=chosen.identifier, path=relative, line=number,
                                     column=int(match.group('column')), rule=check,
                                     message=match.group('message'), text=text))
@@ -923,8 +1046,9 @@ def pass_for_check(check: str, by_check: dict[str, Pass]) -> Pass | None:
 
 
 def tidy_command(tidy: str, build: Path, chosen_passes: list[Pass], scope: Scope, fixes: Path | None,
-                 fixing: bool) -> list[str]:
-    """The clang-tidy command line (without the unit) for these passes."""
+                 fixing: bool, headers: list[str] | None = None) -> list[str]:
+    """The clang-tidy command line (without the unit) for these passes;
+    `headers`: where the build compiler's own headers are (header_arguments)."""
     checks: list[str] = []
     warnings: list[str] = []
     options: dict[str, object] = {}
@@ -950,6 +1074,7 @@ def tidy_command(tidy: str, build: Path, chosen_passes: list[Pass], scope: Scope
                                                                   str(v) for k, v in options.items()}}))
     if fixes is not None:
         command.append('--export-fixes=' + str(fixes))
+    command.extend(headers or [])
     return command
 
 
@@ -1034,6 +1159,47 @@ def tool_path(config: Config) -> Path:
     return Path(override) if override else config.root / config.tool_build / 'stxc_rewrite'
 
 
+def uses_libcxx(database: list[dict[str, object]]) -> bool:
+    """Whether the build's C++ units compile against libc++ (any unit says so:
+    the first may be a C unit, which never does)."""
+    entry: dict[str, object]
+    for entry in database:
+        arguments: object = entry.get('arguments')
+        words: list[str] = [str(argument) for argument in arguments] if isinstance(arguments, list) \
+            else str(entry.get('command', '')).split()
+        if '-stdlib=libc++' in words:
+            return True
+    return False
+
+
+def libcxx_include_directories(clang: str) -> list[str]:
+    """The libc++ header directories the build's clang searches, in its order
+    (from its own include search list): a multiarch LLVM has two, the
+    target's (its __config_site) before the shared headers; none when it names none."""
+    completed: subprocess.CompletedProcess[str] = subprocess.run(
+        [clang, '-x', 'c++', '-stdlib=libc++', '-E', '-v', os.devnull],
+        capture_output=True, text=True, errors='replace')
+    found: list[str] = []
+    searching: bool = False
+    line: str
+    for line in completed.stderr.splitlines():
+        if line.startswith('#include <...> search starts here:'):
+            searching = True
+        elif line.startswith('End of search list.'):
+            break
+        elif searching and line.strip().replace('\\', '/').endswith('c++/v1'):
+            found.append(line.strip())
+    return found
+
+
+def header_arguments(extra: list[str]) -> list[str]:
+    """tool_extra_arguments without -w, for clang-tidy, whose passes read the
+    units' warnings: LibTooling takes its install directory from the compile
+    command's first word without resolving a link, so neither it nor
+    stxc_rewrite finds a symlinked compiler's own headers unaided."""
+    return [argument for argument in extra if argument != '--extra-arg=-w']
+
+
 def tool_extra_arguments(database: list[dict[str, object]]) -> list[str]:
     """The resource directory of the build's own clang, and on macOS the SDK,
     which a LibTooling program needs to find the compiler's headers."""
@@ -1045,6 +1211,11 @@ def tool_extra_arguments(database: list[dict[str, object]]) -> list[str]:
             [clang, '-print-resource-dir'], capture_output=True, text=True)
         if completed.returncode == 0 and completed.stdout.strip():
             extra.append('--extra-arg=-resource-dir=' + completed.stdout.strip())
+        # A build on libc++ finds its headers beside the compiler's real
+        # install (the driver resolves itself); the tool does not, so it is told.
+        directory: str
+        for directory in libcxx_include_directories(clang) if uses_libcxx(database) else []:
+            extra.append('--extra-arg=-stdlib++-isystem' + directory)
     if platform.system() == 'Darwin':
         completed = subprocess.run(['xcrun', '--show-sdk-path'], capture_output=True, text=True)
         if completed.returncode == 0 and completed.stdout.strip():
@@ -1083,12 +1254,33 @@ def spelling_argument(config: Config) -> str:
     return ';'.join(f'{name}={spelling}' for name, spelling in sorted(config.spelling.items()))
 
 
+def helper_arguments(config: Config, rules: list[str]) -> list[str]:
+    """stxc_rewrite's name lists for `rules`: the `helpers` (array-decay,
+    virtual-base) and `extent_checks` (array-decay) of every pass using a
+    rule that has them, joined by ;."""
+    arguments: list[str] = []
+    key: str
+    carried: dict[str, str]
+    for key, carried in NAME_LISTS.items():
+        rule: str
+        for rule in sorted(set(rules) & set(carried)):
+            names: list[str] = []
+            chosen: Pass
+            for chosen in config.passes:
+                if rule in chosen.rules:
+                    names.extend(str(name) for name in chosen.options.get(key, []))
+            if names:
+                arguments.extend([carried[rule], ';'.join(sorted(set(names)))])
+    return arguments
+
+
 def tool_command(config: Config, build: Path, rules: list[str], mode: str, paths_file: Path,
                  extra: list[str], fixes: Path | None = None, names: Path | None = None) -> list[str]:
     """The stxc_rewrite command line (without the unit)."""
     tool: Path = tool_path(config)
     command: list[str] = [str(tool), '-p', str(build), '--mode', mode, '--rules', ','.join(rules),
                           '--paths', str(paths_file), '--spelling', spelling_argument(config)]
+    command.extend(helper_arguments(config, rules))
     if config.alias_namespace:
         command.extend(['--alias-namespace', config.alias_namespace])
     if fixes is not None:
@@ -1132,10 +1324,14 @@ def parse_coverage(output: str) -> dict[str, int]:
 
 def clang_findings(config: Config, scope: Scope, chosen_passes: list[Pass], context: BuildContext,
                    selection: set[Path] | None,
-                   coverage: dict[str, dict[str, int]] | None = None) -> tuple[list[Finding], set[str]]:
+                   coverage: dict[str, dict[str, int]] | None = None,
+                   whole_program: bool = True) -> tuple[list[Finding], set[str]]:
     """The findings of the tidy and tool passes over the build's units (only
     those in `selection`, when given), and the files the units read; the
-    tool's coverage counts per unit go into `coverage`, when given."""
+    tool's coverage counts per unit go into `coverage`, when given. A
+    whole-program rule (WHOLE_PROGRAM_RULES) runs once over every unit it
+    reads, whatever the selection, and only when `whole_program` (shard 1
+    of a sharded check)."""
     findings: list[Finding] = []
     text_cache: dict[str, list[str]] = {}
     by_identifier: dict[str, Pass] = {chosen.identifier: chosen for chosen in chosen_passes}
@@ -1153,27 +1349,37 @@ def clang_findings(config: Config, scope: Scope, chosen_passes: list[Pass], cont
         any_scope: Pass = loosest(tidy_passes)
         unit_list: list[Path] = [unit for unit in units(context.database, scope, any_scope, cxx_only=False)
                                  if selection is None or unit in selection]
-        base: list[str] = tidy_command(context.tidy, context.build, tidy_passes, scope, None, fixing=False)
+        base: list[str] = tidy_command(context.tidy, context.build, tidy_passes, scope, None, fixing=False,
+                                         headers=header_arguments(context.extra))
         result: tuple[Path, int, str]
         for result in run_units(lambda unit: [*base, str(unit)], unit_list, context.jobs):
             found, unit_broken = parse_findings(result[2], scope, by_check, text_cache, by_identifier)
             findings.extend(found)
             broken.extend(unit_broken)
             read_paths.add(scope.relative(result[0]) or '')
-    if tool_passes:
+    whole_passes: list[Pass] = [chosen for chosen in tool_passes if set(chosen.rules) <= WHOLE_PROGRAM_RULES]
+    unit_passes: list[Pass] = [chosen for chosen in tool_passes if chosen not in whole_passes]
+    tool_groups: list[list[Pass]] = [group for group in (
+        [chosen for chosen in unit_passes if set(chosen.rules) <= CONVERSION_RULES],
+        [chosen for chosen in unit_passes if not set(chosen.rules) <= CONVERSION_RULES]) if group]
+    if tool_groups or (whole_passes and whole_program):
         tool: Path = tool_path(config)
         if not tool.is_file():
             raise PassError(f'{tool} is missing: run `stxc_passes.py build-tool` first')
+    # The conversion bans run on their own invocation, with their own scope
+    # file and helper lists, apart from the rules that fix.
+    group: list[Pass]
+    for group in tool_groups:
         by_rule: dict[str, Pass] = {}
-        for chosen in tool_passes:
+        for chosen in group:
             by_rule.update({'stxc-' + rule: chosen for rule in chosen.rules})
             by_rule.update({'stxc-' + rule + '-*': chosen for rule in chosen.rules})
-        rules: list[str] = sorted({rule for chosen in tool_passes for rule in chosen.rules})
-        any_scope = loosest(tool_passes)
+        rules: list[str] = sorted({rule for chosen in group for rule in chosen.rules})
+        any_scope = loosest(group)
         unit_list = [unit for unit in units(context.database, scope, any_scope, cxx_only=True)
                      if selection is None or unit in selection]
         with tempfile.TemporaryDirectory(prefix='stxc-') as temporary:
-            paths_file: Path = write_paths_file(scope, tool_passes, Path(temporary))
+            paths_file: Path = write_paths_file(scope, group, Path(temporary))
             base = tool_command(config, context.build, rules, 'check', paths_file, context.extra)
             for result in run_units(lambda unit: [*base, str(unit)], unit_list, context.jobs):
                 found, unit_broken = parse_findings(result[2], scope, by_rule, text_cache, by_identifier)
@@ -1186,6 +1392,33 @@ def clang_findings(config: Config, scope: Scope, chosen_passes: list[Pass], cont
                     counts: dict[str, int] = parse_coverage(result[2])
                     if counts:
                         coverage[scope.relative(result[0]) or str(result[0])] = counts
+    # The whole-program rules: one run over every profiled unit in scope.
+    if whole_passes and whole_program:
+        by_rule = {}
+        for chosen in whole_passes:
+            by_rule.update({'stxc-' + rule: chosen for rule in chosen.rules})
+            by_rule.update({'stxc-' + rule + '-*': chosen for rule in chosen.rules})
+        rules = sorted({rule for chosen in whole_passes for rule in chosen.rules})
+        profiled: set[Path] = profiled_units(context.database)
+        unit_list = [unit for unit in units(context.database, scope, loosest(whole_passes), cxx_only=True)
+                     if unit in profiled]
+        if unit_list:
+            with tempfile.TemporaryDirectory(prefix='stxc-') as temporary:
+                paths_file = write_paths_file(scope, whole_passes, Path(temporary))
+                base = tool_command(config, context.build, rules, 'check', paths_file, context.extra)
+                completed: subprocess.CompletedProcess[str] = subprocess.run(
+                    [*base, *[str(unit) for unit in unit_list]], capture_output=True, text=True, errors='replace')
+            output: str = completed.stdout + completed.stderr
+            found, unit_broken = parse_findings(output, scope, by_rule, text_cache, by_identifier)
+            findings.extend(found)
+            broken.extend(unit_broken)
+            if completed.returncode != 0:
+                broken.append(f'stxc_rewrite ({", ".join(rules)}) exited {completed.returncode}')
+            read_paths.update(scope.relative(unit) or '' for unit in unit_list)
+            if coverage is not None:
+                whole_counts: dict[str, int] = parse_coverage(output)
+                if whole_counts:
+                    coverage[WHOLE_PROGRAM_KEY] = whole_counts
     if broken:
         raise PassError('units did not parse:\n  ' + '\n  '.join(sorted(set(broken))[:40]))
     unique: dict[tuple[str, str, int, int, str], Finding] = {}
@@ -1276,7 +1509,8 @@ def apply_fixes(config: Config, scope: Scope, gated: Pass, context: BuildContext
 
             def tidy_fix(unit: Path) -> list[str]:
                 return [*tidy_command(context.tidy, context.build, [chosen], scope,
-                                      directory / f'{numbering[unit]}.yaml', fixing=True), str(unit)]
+                                      directory / f'{numbering[unit]}.yaml', fixing=True,
+                                      headers=header_arguments(context.extra)), str(unit)]
 
             report_broken(run_units(tidy_fix, unit_list, context.jobs))
         elif chosen.kind == 'tool':
@@ -1758,7 +1992,8 @@ def gather_shard(config: Config, chosen_passes: list[Pass], build: Path, jobs: i
         checked = gate_shards.shard_by_cost(affected, shard[0], shard[1],
                                             gate_shards.unit_costs(context.database, build))
         print(f'stxc_passes: shard {shard[0]}/{shard[1]}: {len(checked)} of {len(affected)} unit(s)', flush=True)
-        found, read_paths = clang_findings(config, scope, clang_passes, context, set(checked), coverage)
+        found, read_paths = clang_findings(config, scope, clang_passes, context, set(checked), coverage,
+                                           whole_program=shard[0] == 1)
         findings.extend(found)
     gate_shards.write_report(
         report, 'stxc', shard, every, [scope.relative(unit) or str(unit) for unit in affected],

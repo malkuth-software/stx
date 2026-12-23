@@ -26,6 +26,7 @@
 #include <cstdint>
 #include <optional>
 
+template <typename T> class SkProcessSlot;
 struct SkPathRaw;
 
 /*
@@ -192,7 +193,8 @@ private:
     friend class SkNVRefCnt<SkPathData>;
     // The shared empty instance's slot, emptied by SkGraphics::Shutdown() through the
     // friend release function (src/core/SkGraphicsLifetime.h).
-    static SkPathData*& EmptySlot();
+    static SkProcessSlot<SkPathData>& EmptySlot();
+    static SkPathData* MakeEmptySingleton();
     friend void SkPathDataReleaseEmpty();
     friend class SkPathPriv;
     friend class SkPath;

@@ -5,6 +5,7 @@
  * found in the LICENSE file.
  */
 
+#include "src/core/SkProcessSlot.h"
 #include "src/effects/colorfilters/SkColorSpaceXformColorFilter.h"
 
 #include "include/core/SkAlphaType.h"
@@ -85,39 +86,43 @@ sk_sp<SkFlattenable> SkColorSpaceXformColorFilter::CreateProc(SkReadBuffer& buff
 
 // The two shared gamma filters, made on first use. Each holds the process's reference until
 // SkGraphics::Shutdown() drops it; a paint that still shares one keeps it alive until it goes.
-static SkColorSpaceXformColorFilter*& linear_to_srgb_slot() {
-    static SkColorSpaceXformColorFilter* gSingleton =
-            new SkColorSpaceXformColorFilter(SkColorSpace::MakeSRGBLinear(),
-                                             SkColorSpace::MakeSRGB());
+static SkColorSpaceXformColorFilter* make_linear_to_srgb() {
+    SkColorSpaceXformColorFilter* filter = new SkColorSpaceXformColorFilter(
+            SkColorSpace::MakeSRGBLinear(), SkColorSpace::MakeSRGB());
+    return filter;
+}
+
+static SkColorSpaceXformColorFilter* make_srgb_to_linear() {
+    SkColorSpaceXformColorFilter* filter = new SkColorSpaceXformColorFilter(
+            SkColorSpace::MakeSRGB(), SkColorSpace::MakeSRGBLinear());
+    return filter;
+}
+
+static SkProcessSlot<SkColorSpaceXformColorFilter>& linear_to_srgb_slot() {
+    static constinit SkProcessSlot<SkColorSpaceXformColorFilter> gSingleton;
     return gSingleton;
 }
 
-static SkColorSpaceXformColorFilter*& srgb_to_linear_slot() {
-    static SkColorSpaceXformColorFilter* gSingleton =
-            new SkColorSpaceXformColorFilter(SkColorSpace::MakeSRGB(),
-                                             SkColorSpace::MakeSRGBLinear());
+static SkProcessSlot<SkColorSpaceXformColorFilter>& srgb_to_linear_slot() {
+    static constinit SkProcessSlot<SkColorSpaceXformColorFilter> gSingleton;
     return gSingleton;
 }
 
 sk_sp<SkColorFilter> SkColorFilters::LinearToSRGBGamma() {
     SkGraphicsCheckRunning();
-    sk_sp<SkColorFilter> filter = sk_ref_sp(linear_to_srgb_slot());
+    sk_sp<SkColorFilter> filter = sk_ref_sp(linear_to_srgb_slot().get(&make_linear_to_srgb));
     return filter;
 }
 
 sk_sp<SkColorFilter> SkColorFilters::SRGBToLinearGamma() {
     SkGraphicsCheckRunning();
-    sk_sp<SkColorFilter> filter = sk_ref_sp(srgb_to_linear_slot());
+    sk_sp<SkColorFilter> filter = sk_ref_sp(srgb_to_linear_slot().get(&make_srgb_to_linear));
     return filter;
 }
 
 void SkColorFiltersReleaseGamma() {
-    SkColorSpaceXformColorFilter*& toSRGB = linear_to_srgb_slot();
-    SkSafeUnref(toSRGB);
-    toSRGB = nullptr;
-    SkColorSpaceXformColorFilter*& toLinear = srgb_to_linear_slot();
-    SkSafeUnref(toLinear);
-    toLinear = nullptr;
+    SkSafeUnref(linear_to_srgb_slot().take());
+    SkSafeUnref(srgb_to_linear_slot().take());
 }
 
 sk_sp<SkColorFilter> SkColorFilterPriv::MakeColorSpaceXform(sk_sp<SkColorSpace> src,

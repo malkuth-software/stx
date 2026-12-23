@@ -5,6 +5,7 @@
  * found in the LICENSE file.
  */
 
+#include "src/core/SkProcessSlot.h"
 #include "src/core/SkResourceCache.h"
 
 #include "include/core/SkString.h"
@@ -12,6 +13,7 @@
 #include "include/core/SkTypes.h"
 #include "include/private/SkDebug.h"
 #include "include/private/SkMalloc.h"
+#include "include/private/SkProcessScope.h"
 #include "src/core/SkCachedData.h"
 #include "src/core/SkChecksum.h"
 #include "src/core/SkGraphicsLifetime.h"
@@ -403,27 +405,30 @@ void SkResourceCache::checkMessages() {
 
 // The process-wide cache, made on first use. SkGraphics::Shutdown() deletes it and empties the
 // slot (SkResourceCacheRelease); every use goes through get_cache, which stops after that.
-static SkSynchronizedResourceCache*& cache_slot() {
+static SkSynchronizedResourceCache* make_cache() {
 #if defined(SK_USE_DISCARDABLE_SCALEDIMAGECACHE)
-    static SkSynchronizedResourceCache* gResourceCache =
+    SkSynchronizedResourceCache* cache =
             new SkSynchronizedResourceCache(SkDiscardableMemory::Create);
 #else
-    static SkSynchronizedResourceCache* gResourceCache =
+    SkSynchronizedResourceCache* cache =
             new SkSynchronizedResourceCache(SK_DEFAULT_IMAGE_CACHE_LIMIT);
 #endif
+    return cache;
+}
+
+static SkProcessSlot<SkSynchronizedResourceCache>& cache_slot() {
+    static constinit SkProcessSlot<SkSynchronizedResourceCache> gResourceCache;
     return gResourceCache;
 }
 
 static SkSynchronizedResourceCache& get_cache() {
     SkGraphicsCheckRunning();
-    SkSynchronizedResourceCache* cache = cache_slot();
+    SkSynchronizedResourceCache* cache = cache_slot().get(&make_cache);
     return *cache;
 }
 
 void SkResourceCacheRelease() {
-    SkSynchronizedResourceCache*& slot = cache_slot();
-    delete slot;
-    slot = nullptr;
+    delete cache_slot().take();
 }
 
 size_t SkResourceCache::GetTotalBytesUsed() {
@@ -446,7 +451,10 @@ SkResourceCache::DiscardableFactory SkResourceCache::GetDiscardableFactory() {
     return result;
 }
 
+// The global cache's data, filled by its caller and then added: the
+// process's from the start.
 SkCachedData* SkResourceCache::NewCachedData(size_t bytes) {
+    const SkProcessScope scope;
     SkCachedData* result = get_cache().newCachedData(bytes);
     return result;
 }

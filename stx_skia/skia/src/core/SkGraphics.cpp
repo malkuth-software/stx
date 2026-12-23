@@ -29,7 +29,8 @@ enum class Lifetime : uint8_t {
     kShutDown,
 };
 
-// Process lifetime: read by every cache and singleton accessor, written by Shutdown() alone.
+// Process lifetime: read by every cache and singleton accessor, written by Shutdown() and
+// Restart() alone.
 std::atomic<Lifetime> gLifetime{Lifetime::kRunning};
 
 }  // namespace
@@ -60,6 +61,14 @@ void SkGraphics::Shutdown() {
     SkColorFiltersReleaseGamma();
     SkColorSpaceReleaseSingletons();
     gLifetime.store(Lifetime::kShutDown, std::memory_order_release);
+}
+
+void SkGraphics::Restart() {
+    // Every slot is empty (SkProcessSlot::take), so each accessor makes its object again.
+    Lifetime expected = Lifetime::kShutDown;
+    const bool ended = gLifetime.compare_exchange_strong(expected, Lifetime::kRunning,
+                                                         std::memory_order_acq_rel);
+    SkASSERT_RELEASE(ended);
 }
 
 void SkGraphics::Init() {

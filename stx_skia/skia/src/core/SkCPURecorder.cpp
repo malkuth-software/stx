@@ -9,6 +9,7 @@
 #include "include/core/SkTypes.h"
 #include "src/core/SkCPUContextImpl.h"
 #include "src/core/SkGraphicsLifetime.h"
+#include "src/core/SkProcessSlot.h"
 
 #include <memory>
 
@@ -16,21 +17,24 @@ namespace skcpu {
 
 // The process-wide recorder, made on first use; surfaces and devices borrow it.
 // SkGraphics::Shutdown() deletes it, before the context that made it.
-static Recorder*& recorder_slot() {
-    static Recorder* gRecorder = (*ContextImpl::TODO()).makeRecorder().release();
+static Recorder* make_recorder() {
+    Recorder* recorder = (*ContextImpl::TODO()).makeRecorder().release();
+    return recorder;
+}
+
+static SkProcessSlot<Recorder>& recorder_slot() {
+    static constinit SkProcessSlot<Recorder> gRecorder;
     return gRecorder;
 }
 
 Recorder* Recorder::TODO() {
     SkGraphicsCheckRunning();
-    Recorder* recorder = recorder_slot();
+    Recorder* recorder = recorder_slot().get(&make_recorder);
     return recorder;
 }
 
 }  // namespace skcpu
 
 void SkCPURecorderRelease() {
-    skcpu::Recorder*& slot = skcpu::recorder_slot();
-    delete slot;
-    slot = nullptr;
+    delete skcpu::recorder_slot().take();
 }

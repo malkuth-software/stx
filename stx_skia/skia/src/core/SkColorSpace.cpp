@@ -12,6 +12,7 @@
 #include "src/core/SkChecksum.h"
 #include "src/core/SkColorSpacePriv.h"
 #include "src/core/SkGraphicsLifetime.h"
+#include "src/core/SkProcessSlot.h"
 
 #include <cmath>
 #include <cstring>
@@ -163,37 +164,43 @@ public:
 
 // The sRGB and linear sRGB singletons, made on first use. Each holds the process's reference
 // until SkGraphics::Shutdown() drops it; an image or paint that still shares one keeps it alive.
-static SkColorSpace*& srgb_slot() {
-    static SkColorSpace* cs = SkColorSpaceSingletonFactory::Make(SkNamedTransferFn::kSRGB,
-                                                                 SkNamedGamut::kSRGB);
+static SkColorSpace* make_srgb() {
+    SkColorSpace* cs = SkColorSpaceSingletonFactory::Make(SkNamedTransferFn::kSRGB,
+                                                          SkNamedGamut::kSRGB);
     return cs;
 }
 
-static SkColorSpace*& srgb_linear_slot() {
-    static SkColorSpace* cs = SkColorSpaceSingletonFactory::Make(SkNamedTransferFn::kLinear,
-                                                                 SkNamedGamut::kSRGB);
+static SkColorSpace* make_srgb_linear() {
+    SkColorSpace* cs = SkColorSpaceSingletonFactory::Make(SkNamedTransferFn::kLinear,
+                                                          SkNamedGamut::kSRGB);
     return cs;
+}
+
+static SkProcessSlot<SkColorSpace>& srgb_slot() {
+    static constinit SkProcessSlot<SkColorSpace> gSRGB;
+    return gSRGB;
+}
+
+static SkProcessSlot<SkColorSpace>& srgb_linear_slot() {
+    static constinit SkProcessSlot<SkColorSpace> gSRGBLinear;
+    return gSRGBLinear;
 }
 
 SkColorSpace* sk_srgb_singleton() {
     SkGraphicsCheckRunning();
-    SkColorSpace* cs = srgb_slot();
+    SkColorSpace* cs = srgb_slot().get(&make_srgb);
     return cs;
 }
 
 SkColorSpace* sk_srgb_linear_singleton() {
     SkGraphicsCheckRunning();
-    SkColorSpace* cs = srgb_linear_slot();
+    SkColorSpace* cs = srgb_linear_slot().get(&make_srgb_linear);
     return cs;
 }
 
 void SkColorSpaceReleaseSingletons() {
-    SkColorSpace*& srgb = srgb_slot();
-    SkSafeUnref(srgb);
-    srgb = nullptr;
-    SkColorSpace*& linear = srgb_linear_slot();
-    SkSafeUnref(linear);
-    linear = nullptr;
+    SkSafeUnref(srgb_slot().take());
+    SkSafeUnref(srgb_linear_slot().take());
 }
 
 sk_sp<SkColorSpace> SkColorSpace::MakeSRGB() {

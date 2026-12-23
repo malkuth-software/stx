@@ -183,6 +183,9 @@ exempt = ["generated"]
 [pass.options]
 "cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor" = false
 "cppcoreguidelines-special-member-functions.AllowMissingMoveFunctions" = false
+# A class whose copy is deleted gets no implicit move: its move members say
+# nothing (stxc_passes.py, special_members_say_nothing, says why).
+"cppcoreguidelines-special-member-functions.AllowMissingMoveFunctionsWhenCopyIsDeleted" = true
 
 [[pass]]
 id = "unused"
@@ -217,3 +220,16 @@ verdicts = "required"
 gate = "after-review"
 what = "every path reaching a read establishes its write (the conditional-initialisation trace)"
 exempt = ["generated", "objc"]
+
+[[pass]]
+id = "managed-profile"
+item = "MT1"
+kind = "tool"
+rules = ["managed-profile"]
+what = "every loop and call reachable from a ManagedThread entry in the profiled units reaches a safe point the profile can prove, or sits behind a declared cancellation boundary (STXlib tools/managed_safepoints/README.md)"
+verdicts = "required"
+# Whole-program: one run over the units compiled with STXLIB_MANAGED_PROFILE
+# (stxlib_managed_profile). Out of the every-pass check until its first
+# recorded baseline has a verdict on every entry, as content targets opt in.
+gate = "after-review"
+exempt = ["generated"]

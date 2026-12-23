@@ -85,6 +85,20 @@ public:
      */
     static void Shutdown();
 
+    /**
+     *  Begins a new lifetime after Shutdown() has finished, for a module that ends stx_skia with
+     *  its last user and may be used again without being unloaded (a plug-in). Each cache and
+     *  singleton is made again on first use. A program that calls only Shutdown() keeps its rule:
+     *  any later use stops the program.
+     *
+     *  Legal only after Shutdown() has returned, on the same thread, with no other stx_skia call
+     *  in flight; at any other time it stops the program. An object from before Shutdown() may be
+     *  destroyed after this, but not used: a surface or canvas borrows the recorder that
+     *  Shutdown() deleted, and a kept color space or path is equal to the new shared one by value,
+     *  no longer the same object.
+     */
+    static void Restart();
+
     using ImageGeneratorFromEncodedDataFactory =
             std::unique_ptr<SkImageGenerator> (*)(sk_sp<const SkData>);
 

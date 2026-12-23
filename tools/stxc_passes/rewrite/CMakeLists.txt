@@ -17,7 +17,7 @@ if(NOT LLVM_VERSION_MAJOR STREQUAL "23")
     message(FATAL_ERROR "stxc_rewrite is written for Clang 23; LLVM_DIR found LLVM ${LLVM_PACKAGE_VERSION}")
 endif()
 
-add_executable(stxc_rewrite stxc_rewrite.cpp cond_init.cpp)
+add_executable(stxc_rewrite stxc_rewrite.cpp cond_init.cpp managed_profile.cpp)
 target_include_directories(stxc_rewrite SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS} ${CLANG_INCLUDE_DIRS})
 target_compile_definitions(stxc_rewrite PRIVATE ${LLVM_DEFINITIONS})
 # LLVM's own Linux release archive (the pinned LLVM on Linux, template_harness

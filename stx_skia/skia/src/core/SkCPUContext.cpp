@@ -10,6 +10,7 @@
 #include "src/core/SkCPUContextImpl.h"
 #include "src/core/SkGraphicsLifetime.h"
 #include "src/core/SkCPURecorderImpl.h"
+#include "src/core/SkProcessSlot.h"
 
 namespace skcpu {
 
@@ -26,21 +27,24 @@ std::unique_ptr<Recorder> Context::makeRecorder() const {
 }
 
 // The process-wide context, made on first use; SkGraphics::Shutdown() deletes it.
-static const ContextImpl*& context_slot() {
-    static const ContextImpl* gContext = static_cast<const ContextImpl*>(Context::Make().release());
+static const ContextImpl* make_context() {
+    const ContextImpl* context = static_cast<const ContextImpl*>(Context::Make().release());
+    return context;
+}
+
+static SkProcessSlot<const ContextImpl>& context_slot() {
+    static constinit SkProcessSlot<const ContextImpl> gContext;
     return gContext;
 }
 
 const ContextImpl* ContextImpl::TODO() {
     SkGraphicsCheckRunning();
-    const ContextImpl* context = context_slot();
+    const ContextImpl* context = context_slot().get(&make_context);
     return context;
 }
 
 }  // namespace skcpu
 
 void SkCPUContextRelease() {
-    const skcpu::ContextImpl*& slot = skcpu::context_slot();
-    delete slot;
-    slot = nullptr;
+    delete skcpu::context_slot().take();
 }

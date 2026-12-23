@@ -6,6 +6,7 @@
  */
 
 #include "src/core/SkBitmapCache.h"
+#include "include/private/SkProcessScope.h"
 
 #include "include/core/SkBitmap.h"
 #include "include/core/SkFourByteTag.h"
@@ -202,6 +203,8 @@ SkBitmapCache::RecPtr SkBitmapCache::Alloc(const SkBitmapCacheDesc& description,
         !SkImageInfoIsValid(info)) {
         return nullptr;
     }
+    // The record and its pixels go to the global cache: the process's.
+    const SkProcessScope scope;
     const size_t rowBytes = info.minRowBytes();
     const std::optional<size_t> pixelBytes = info.checkedByteSize(rowBytes);
     if (!pixelBytes) {
@@ -303,6 +306,8 @@ const SkMipmap* SkMipmapCache::FindAndRef(const SkBitmapCacheDesc& description,
 }
 
 const SkMipmap* SkMipmapCache::AddAndRef(const SkImage_Base* image, SkResourceCache* localCache) {
+    // The levels and their record are kept by the cache: the process's.
+    const SkProcessScope scope;
     SkBitmap source{};
     if (!(*image).getROPixels(&source)) return nullptr;
     SkResourceCache::DiscardableFactory factory = nullptr;

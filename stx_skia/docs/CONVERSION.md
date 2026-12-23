@@ -1922,7 +1922,7 @@ reference to every reference-counted singleton: the empty SkData, SkDataTable an
 the error SkPathData, the sRGB and linear sRGB color spaces and the two gamma color filters
 (which moved from SkNoDestructor storage to the heap so that they can be freed). An object that
 still shares one of them keeps it alive until that object goes, so releasing it after Shutdown()
-is safe. Each singleton's static slot is emptied after its release, so a release that missed
+is safe. Each singleton's static slot is emptied by its release, so a release that missed
 something would leave unreachable memory for the leak checker to report.
 - Every accessor of those slots (and of the static-storage blend-mode blenders, which hold no
   other memory) calls `SkGraphicsCheckRunning()` first, which stops the program once Shutdown()
@@ -1936,6 +1936,26 @@ something would leave unreachable memory for the leak checker to report.
 - `src/core/SkGraphicsLifetime.h` declares the check and the release functions; the four whose
   singletons need a private constructor are friends of SkData, SkDataTable, SkPathData and
   SkPath, with a private slot accessor each.
+- Each slot is an `SkProcessSlot` (`src/core/SkProcessSlot.h`): a `static constinit` holder
+  that makes its object once through SkOnce and a named maker (a private static member where
+  the constructor is private), not a guarded function-local static. GUI.Forms links its C++
+  runtime statically, so ThreadSanitizer neither intercepts nor instruments `__cxa_guard_*` and
+  reported two frame-render workers first reading `SkPath::PeekErrorSingleton()` as a data race
+  (2026-12-15). SkOnce's atomics are compiled into stx_skia, so the sanitizer sees the
+  publication; the read path stays one acquire load with no lock. The blend-mode blenders
+  (`SkNoDestructor` statics in `GetBlendModeSingleton`) are still guarded statics.
+- `SkGraphics::Restart()` begins a new lifetime, and is legal only after `Shutdown()` has
+  returned; at any other time it stops the program (coordinator, 2026-12-22, for GUI.Forms'
+  guests: a plug-in's last editor closes and another opens without the module being unloaded).
+  A release empties its slot with `SkProcessSlot::take`, which hands over the object and resets
+  the once flag together: with the flag left set, every accessor would return null in the next
+  lifetime. What stays across lifetimes points into nothing `Shutdown()` frees: the identity
+  counters, the CPU feature and dispatch tables, the ProPhoto matrix and the blend-mode
+  blenders. A surface or canvas from an earlier lifetime borrows the recorder that `Shutdown()`
+  deleted and must not be used; destroying one reads nothing of it. A kept color space is equal
+  to the new sRGB space by value but `isSRGB()` answers false for it. The test runs four
+  restarted lifetimes and compares their pixels, and three more stop tests cover `Restart()`
+  while running, `Restart()` twice, and a use after the second lifetime's `Shutdown()`.
 - Test: `graphics_shutdown.cpp` uses every cache and singleton (the cache held 7493 bytes before
   shutdown), keeps a color space and paths alive across Shutdown() and releases them after it,
   and four stop tests (`stx_skia_graphics_shutdown_stops_*`: empty data, a cache query, a new

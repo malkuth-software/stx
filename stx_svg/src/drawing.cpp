@@ -13,6 +13,18 @@
 
 namespace stx_svg {
 
+// The canonical layout. Drawing::open accepts a block laid out as the
+// reader writes it, and only that, so that every walk of an accepted block
+// is bounded by the block's size:
+// - paths: path k's verbs and points begin where path k-1's end, and the
+//   paths together are the whole of both tables (runs disjoint and in
+//   order; valid_geometry checks it in one pass);
+// - masks: only a group or a mask bracket names a mask; a table's groups
+//   name masks in increasing record order (no two share one); and a group
+//   inside the mask draws names a mask whose content begins after the
+//   group (valid_draw_run). Mask uses are then acyclic and single: a
+//   mask's content plays at most once per level of nesting.
+
 namespace {
 
 constexpr std::array<std::size_t, table_count> record_bytes{
@@ -138,16 +150,24 @@ bool valid_geometry(const Tables& tables) noexcept {
         if (!valid_verb(verb)) return false;
     }
     if (!finite_points(tables.points)) return false;
+    // The canonical layout's path rule (above): one pass over the verbs.
+    std::size_t verb_at = 0U;
+    std::size_t point_at = 0U;
     for (const Path& path : tables.paths) {
+        if (path.first_verb != verb_at || path.first_point != point_at) return false;
         if (!run_in_range(path.first_verb, path.verb_count, tables.verbs.size())) return false;
         if (!run_in_range(path.first_point, path.point_count, tables.points.size())) return false;
+        const std::span<const Verb> run = tables.verbs.subspan(path.first_verb, path.verb_count);
         std::size_t points = 0U;
-        for (std::uint32_t index = 0U; index < path.verb_count; ++index) {
-            points += verb_points(tables.verbs[path.first_verb + index]);
+        for (const Verb verb : run) {
+            points += verb_points(verb);
         }
         if (points != path.point_count || !finite_box(path.box)) return false;
-        if (path.verb_count != 0U && tables.verbs[path.first_verb] != Verb::move) return false;
+        if (!run.empty() && run.front() != Verb::move) return false;
+        verb_at += path.verb_count;
+        point_at += path.point_count;
     }
+    if (verb_at != tables.verbs.size() || point_at != tables.points.size()) return false;
     for (const Map& map : tables.maps) {
         if (!finite_map(map)) return false;
     }
@@ -216,8 +236,12 @@ bool valid_gradients(const Tables& tables) noexcept {
 // One draws table: its records in range, its group brackets balanced, and
 // (`brackets` for the mask draws) its mask brackets balanced and matching
 // their records; the main table holds no mask brackets.
+//
+// It holds the canonical layout's mask rules (above).
 bool valid_draw_run(const Tables& tables, const std::span<const Draw> draws, const bool brackets) noexcept {
     std::size_t depth = 0U;
+    // The last mask a group of this table named.
+    std::uint32_t last_named = no_index;
     // The end_mask index each open mask's record names, innermost last.
     std::array<std::size_t, maximum_mask_nesting> mask_ends{};
     std::size_t masks_open = 0U;
@@ -228,6 +252,13 @@ bool valid_draw_run(const Tables& tables, const std::span<const Draw> draws, con
         if (!optional_in_range(draw.clip, tables.clips.size())) return false;
         if (!optional_in_range(draw.label, tables.labels.size())) return false;
         if (!optional_in_range(draw.mask, tables.masks.size())) return false;
+        const bool names_mask = draw.kind == DrawKind::begin_group || draw.kind == DrawKind::begin_mask;
+        if (draw.mask != no_index && !names_mask) return false;
+        if (draw.kind == DrawKind::begin_group && draw.mask != no_index) {
+            if (last_named != no_index && draw.mask <= last_named) return false;
+            last_named = draw.mask;
+            if (brackets && static_cast<std::size_t>(tables.masks[draw.mask].first_draw) <= at) return false;
+        }
         switch (draw.kind) {
         case DrawKind::stroke:
             if (!in_range(draw.stroke, tables.strokes.size())) return false;

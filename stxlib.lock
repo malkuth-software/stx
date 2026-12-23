@@ -146,6 +146,28 @@
 # resampler tests split into ctest parts, and the IC deductions re-proved.
 # a2b1de5 is e6479bc with the last CI fixes: the audio lanes' integer widths and View-based
 # array access, and the Haiku state declarations visible to the census (no compiled change).
+# b55725e (claude/windows-stx) is STXlib main (40fb41e, a2b1de5 merged) with STXlib's own
+# exception runtime on macOS, Linux and, with a compiler that has the stx target, Windows
+# (src/hosted/exceptions).
+# 96da177 is b55725e with the runtime's landing after a call with pushed arguments (x86-64 Linux).
+# 9d00f05 (claude/fold-2026-12-22) folds every line of 2026-12-21: 96da177 and function tracing,
+# the preview 2535a88 (ManagedThread, safe points, no interposition), the private guest state,
+# the Windows exception_ptr fix, the web audio and minmalloc fixes and the NUC routing.
+# eef373d is 9d00f05 with its proofs complete and the hottest small functions left out of the trace.
+# f1a00e1 is the fold with the Windows ManagedThread fixes, copy_file's special bits and the hook's wait.
+# f04c79d adds the safe point tests at LLVM 23 text and the LLVM #224802 switch in STXlib's own builds.
+# 40ecbca adds the generated macOS declarations (SDK 15.4 facts for the fold's sources).
+# 8147d69 adds the ManagedThread slot fixes, the Windows C library's own data kept off a run's
+# arena, and the macOS cross-build choices alike on every build machine.
+# 58ee3e5 is 8147d69 with harness.lock at template_harness b2c2c01.
+# 77723e4 is 58ee3e5 with comctl32's subclassing calls declared, not exported, in the Windows API headers.
+# 189f8fb is 77723e4 with a guest module's writes to a closed peer leaving the host's SIGPIPE alone.
+# 3947096 is 189f8fb with macOS declarations for what the applications and Plan Paint's codecs use.
+# 335ff9e is 3947096 with the fix-5-6 ManagedThread and STXlib work (claude/fix-5-6-stxlib).
+# 8307244 is 335ff9e with the STXC checks that ask only what says something, and hand_out linked.
+# 84ecfa9 is 8307244 with array-decay as it was and special-members as reviewed.
+# 685febd is 84ecfa9 with await_end returning once the run's thread is gone (state layout 21) and its IC records.
+# 0cfb7dc is STXlib main (stxlib#40): 685febd with a reservation that never fails because another thread took its address, the web audio rings fix and their IC records; layout 21.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "a2b1de52104ecc3b28eb44c1ae1b0b2041a2cc9e"
+commit = "0cfb7dcc931e2335adbfc2235f90efd795bc39a4"

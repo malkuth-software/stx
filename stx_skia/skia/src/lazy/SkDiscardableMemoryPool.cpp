@@ -9,6 +9,7 @@
 #include "include/private/SkMutex.h"
 #include "include/private/SkTemplates.h"
 #include "include/private/chromium/SkDiscardableMemory.h"
+#include "src/core/SkProcessSlot.h"
 #include "src/core/SkTInternalLList.h"
 #include "src/lazy/SkDiscardableMemoryPool.h"
 #include <limits>
@@ -267,9 +268,15 @@ sk_sp<SkDiscardableMemoryPool> SkDiscardableMemoryPool::Make(size_t size) {
     return pool;
 }
 
+static SkDiscardableMemoryPool* make_global_pool() {
+    SkDiscardableMemoryPool* pool =
+            new DiscardableMemoryPool(SK_DEFAULT_GLOBAL_DISCARDABLE_MEMORY_POOL_SIZE);
+    return pool;
+}
+
 SkDiscardableMemoryPool* SkGetGlobalDiscardableMemoryPool() {
     // Process-lifetime owner: blocks may release from other static destructors.
-    static SkDiscardableMemoryPool* global =
-            new DiscardableMemoryPool(SK_DEFAULT_GLOBAL_DISCARDABLE_MEMORY_POOL_SIZE);
+    static constinit SkProcessSlot<SkDiscardableMemoryPool> gGlobal;
+    SkDiscardableMemoryPool* global = gGlobal.get(&make_global_pool);
     return global;
 }

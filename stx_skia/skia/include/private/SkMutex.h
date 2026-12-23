@@ -10,6 +10,7 @@
 
 #include "include/private/SkAssert.h"
 #include "include/private/SkDebug.h"
+#include "include/private/SkProcessScope.h"
 #include "include/private/SkSemaphore.h"
 #include "include/private/SkThreadAnnotations.h"
 #include "include/private/SkThreadID.h"
@@ -17,6 +18,9 @@
 // Non-recursive exclusive lock. Uncontended acquisition/release use the semaphore's
 // acquire/release atomic path; contention may block in the OS. The releasing
 // thread must own the lock. Finish all holders/waiters before destruction.
+// Every SkMutex guards state kept for the process, so its holder runs in the
+// host's process scope (SkProcessScope.h): opened once the lock is taken,
+// closed before it is let go.
 
 class SK_CAPABILITY("mutex") SkMutex {
 public:
@@ -29,10 +33,12 @@ public:
     void acquire() SK_ACQUIRE() {
         fSemaphore.wait();
         SkDEBUGCODE(fOwner = SkGetThreadID();)
+        fScope.open();
     }
 
     void release() SK_RELEASE_CAPABILITY() {
         assertHeld();
+        fScope.close();
         SkDEBUGCODE(fOwner = kIllegalThreadID;)
         fSemaphore.signal();
     }
@@ -47,6 +53,8 @@ public:
 
 private:
     SkSemaphore fSemaphore{1};
+    // The holder's process scope; written only by the holder.
+    SkProcessScopeSlot fScope{};
     SkDEBUGCODE(SkThreadID fOwner{kIllegalThreadID};)
 };
 
