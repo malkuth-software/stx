@@ -4,8 +4,7 @@
 // a named helper (fixtures::Bounded, in the test's helper list) keeps it
 // beside the pointer, and an extent check (a local Bounded made from the
 // array: the test also names it an extent check) registers the array for
-// the rest of its block. A plain call that passes the array's own element
-// count beside it keeps the bound with the pointer.
+// the rest of its block.
 namespace fixtures {
 
 struct Bounded final {
@@ -110,33 +109,6 @@ int registered_in_a_block() {
         total = sum_pointer(table, extent.count);
     }
     return total;
-}
-
-int passed_with_its_own_size() {
-    const int table[4] = {1, 2, 3, 4};
-    const int total = sum_pointer(table, 4U);
-    return total;
-}
-
-constexpr unsigned long chunk_count = 3U;
-
-int passed_with_its_named_size() {
-    int table[chunk_count] = {1, 2, 3};
-    const int total = sum_pointer(table, chunk_count);
-    return total;
-}
-
-unsigned long fill(char* const bytes, const unsigned long count) {
-    for (unsigned long index = 0U; index < count; ++index) {
-        bytes[index] = 'x';
-    }
-    return count;
-}
-
-unsigned long passed_with_sizeof_of_chars() {
-    char buffer[8] = {};
-    const unsigned long filled = fill(buffer, sizeof(buffer));
-    return filled + static_cast<unsigned long>(buffer[0]);
 }
 
 int reference_parameter(const int (&values)[4]) {

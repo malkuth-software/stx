@@ -67,13 +67,7 @@
 //   (--extent-checks) taking the array (the FFT kernels'
 //   CheckedLocalExtent, which the checked-lane build checks every access
 //   against: STXC C2). A helper that is not an extent check registers
-//   nothing. The danger is the bound's loss: once the array is a bare
-//   pointer, nothing keeps a later read or write within it. So not reported
-//   either: the plain call that passes the array's own element count beside
-//   it (`fill(buffer, 8U)`, `sum(table, table_count)`; the next argument, a
-//   constant equal to the array's extent), where the bound travels with the
-//   pointer as a view's count does. A smaller or computed count is still
-//   reported. Not reported: the base of a subscript
+//   nothing. Not reported: the base of a subscript
 //   (a[i] indexes within the bound), a string literal or __func__ (its bound
 //   travels as its terminator), a conditional of those (`c ? "on" : "no"`,
 //   whose arms of one length make the conditional the array), and code the
@@ -2163,64 +2157,12 @@ private:
         return true;
     }
 
-    // Whether the decayed array is an argument of a call whose next
-    // argument is a constant equal to the array's element count: the plain
-    // call that passes the array with its own size beside it. Implicit
-    // conversions after the decay (to a const pointer) are looked through.
-    [[nodiscard]] bool sized_beside(const clang::CastExpr& cast) {
-        const clang::ConstantArrayType* array =
-            context_.getAsConstantArrayType((*cast.getSubExpr()).getType());
-        if (array == nullptr) {
-            return false;
-        }
-        const clang::Expr* argument = &cast;
-        const clang::CallExpr* call = nullptr;
-        for (;;) {
-            const clang::DynTypedNodeList parents = context_.getParents(*argument);
-            if (parents.empty()) {
-                return false;
-            }
-            const clang::Expr* above = parents[0].get<clang::Expr>();
-            if (above == nullptr) {
-                return false;
-            }
-            if (llvm::isa<clang::ImplicitCastExpr>(above) || llvm::isa<clang::ParenExpr>(above)) {
-                argument = above;
-                continue;
-            }
-            call = llvm::dyn_cast<clang::CallExpr>(above);
-            break;
-        }
-        if (call == nullptr) {
-            return false;
-        }
-        for (unsigned index = 0U; index + 1U < (*call).getNumArgs(); ++index) {
-            if ((*call).getArg(index) != argument) {
-                continue;
-            }
-            const clang::Expr& count = *(*(*call).getArg(index + 1U)).IgnoreImpCasts();
-            if (count.isTypeDependent() || count.isValueDependent()) {
-                return false;
-            }
-            clang::Expr::EvalResult evaluated;
-            if (!count.EvaluateAsInt(evaluated, context_)) {
-                return false;
-            }
-            const llvm::APSInt value = evaluated.Val.getInt();
-            const bool result = !(value.isSigned() && value.isNegative()) && value.getActiveBits() <= 64U
-                                && value.getZExtValue() == (*array).getSize().getZExtValue();
-            return result;
-        }
-        return false;
-    }
-
     void check_decay(const clang::CastExpr& cast) {
         const clang::Expr* operand = (*cast.getSubExpr()).IgnoreParens();
         if (terminated_text(*operand)) {
             return;
         }
-        if (subscripted(cast) || in_helper(settings_.decay_helpers) || extent_registered(cast)
-            || sized_beside(cast)) {
+        if (subscripted(cast) || in_helper(settings_.decay_helpers) || extent_registered(cast)) {
             return;
         }
         sites_.report(sites_.site_of(cast.getExprLoc()), "array-decay",
