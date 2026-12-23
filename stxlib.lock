@@ -164,6 +164,7 @@
 # 189f8fb is 77723e4 with a guest module's writes to a closed peer leaving the host's SIGPIPE alone.
 # 3947096 is 189f8fb with macOS declarations for what the applications and Plan Paint's codecs use.
 # 335ff9e is 3947096 with the fix-5-6 ManagedThread and STXlib work (claude/fix-5-6-stxlib).
+# 8307244 is 335ff9e with the STXC checks that ask only what says something, and hand_out linked.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "335ff9eaf7e01e6c696f016b41e017931fb32b98"
+commit = "83072444d9616938346d836c66125b2144c1f771"
