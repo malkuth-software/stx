@@ -163,6 +163,7 @@
 # 77723e4 is 58ee3e5 with comctl32's subclassing calls declared, not exported, in the Windows API headers.
 # 189f8fb is 77723e4 with a guest module's writes to a closed peer leaving the host's SIGPIPE alone.
 # 3947096 is 189f8fb with macOS declarations for what the applications and Plan Paint's codecs use.
+# 335ff9e is 3947096 with the fix-5-6 ManagedThread and STXlib work (claude/fix-5-6-stxlib).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "39470964e7704e86b453badef5de4129708e76d5"
+commit = "335ff9eaf7e01e6c696f016b41e017931fb32b98"
