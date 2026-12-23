@@ -945,6 +945,55 @@ def run_units(command_of, unit_list: list[Path], jobs: int) -> list[tuple[Path, 
         return list(pool.map(one, unit_list))
 
 
+# special-members (cppcoreguidelines-special-member-functions) asks a class
+# that declares one special member for all five. The rule is there for the
+# class that can be copied or moved by accident: one that frees in its
+# destructor while an implicit copy shares what it frees. Two of its asks
+# say nothing, and are not findings:
+# - the move members of a class whose copy constructor and copy assignment
+#   are deleted (passes.toml, AllowMissingMoveFunctionsWhenCopyIsDeleted): a
+#   user-declared copy suppresses the implicit move, so an rvalue finds the
+#   deleted copy and the class is not moved;
+# - the destructor of a class whose declared copy and move members are all
+#   deleted (special_members_say_nothing): it is neither copied nor moved,
+#   and its implicit destructor is the only one it can have.
+# A class with a copy or move that is not deleted, or with a destructor and
+# implicit copies, is still reported.
+SPECIAL_MEMBERS_CHECK: str = 'cppcoreguidelines-special-member-functions'
+ONLY_DESTRUCTOR_MISSING: re.Pattern[str] = re.compile(
+    r"^class '(?P<name>\w+)' defines (?P<defined>.+) but does not define a destructor$")
+
+
+def special_members_say_nothing(message: str, lines: list[str], line: int) -> bool:
+    """Whether a special-members finding asks only for the destructor of a
+    class, at `line` of the file `lines`, whose copy constructor and copy
+    assignment are deleted, and its move members too where it declares them."""
+    match: re.Match[str] | None = ONLY_DESTRUCTOR_MISSING.match(message)
+    if match is None or not 0 < line <= len(lines):
+        return False
+    defined: str = match.group('defined')
+    if 'copy constructor' not in defined or 'copy assignment operator' not in defined:
+        return False
+    blanked: str = blank_source('\n'.join(lines))
+    open_index: int = blanked.find('{', line_starts(blanked)[line - 1])
+    if open_index < 0:
+        return False
+    close_index: int = matching(blanked, open_index)
+    if close_index < 0:
+        return False
+    body: str = blanked[open_index + 1:close_index]
+    name: str = re.escape(match.group('name'))
+    deleted: str = r'\s*\)\s*=\s*delete\s*;'
+    required: list[str] = [rf'\b{name}\s*\(\s*(?:const\s+)?{name}\s*&\s*\w*' + deleted,
+                           rf'\boperator\s*=\s*\(\s*(?:const\s+)?{name}\s*&\s*\w*' + deleted]
+    if 'move constructor' in defined:
+        required.append(rf'\b{name}\s*\(\s*{name}\s*&&\s*\w*' + deleted)
+    if 'move assignment operator' in defined:
+        required.append(rf'\boperator\s*=\s*\(\s*{name}\s*&&\s*\w*' + deleted)
+    result: bool = all(re.search(pattern, body) is not None for pattern in required)
+    return result
+
+
 def parse_findings(output: str, scope: Scope, by_check: dict[str, Pass], text_cache: dict[str, list[str]],
                    passes_in_scope: dict[str, Pass]) -> tuple[list[Finding], list[str]]:
     """The findings in one unit's clang-tidy or stxc_rewrite output, and the
@@ -976,6 +1025,8 @@ def parse_findings(output: str, scope: Scope, by_check: dict[str, Pass], text_ca
             number: int = int(match.group('line'))
             lines: list[str] = text_cache[relative]
             text: str = collapse(lines[number - 1]) if 0 < number <= len(lines) else ''
+            if check == SPECIAL_MEMBERS_CHECK and special_members_say_nothing(match.group('message'), lines, number):
+                continue
             findings.append(Finding(identifier=chosen.identifier, path=relative, line=number,
                                     column=int(match.group('column')), rule=check,
                                     message=match.group('message'), text=text))

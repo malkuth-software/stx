@@ -1498,6 +1498,67 @@ class ConversionBanTests(unittest.TestCase):
                 self.assertEqual(self.findings(unit), set())
 
 
+# The fixtures of the special-members pass (fixtures/special_members/README.md).
+SPECIAL_MEMBER_FIXTURES: Path = Path(__file__).resolve().parent / 'fixtures' / 'special_members'
+SPECIAL_MEMBER_MARK: re.Pattern[str] = re.compile(r'// expect: (cppcoreguidelines-special-member-functions)')
+
+
+@unittest.skipUnless(llvm_bin() is not None, 'needs LLVM 23 (STXC_LLVM_BIN)')
+class SpecialMemberTests(unittest.TestCase):
+    """clang-tidy's special-member check with the repository's options, then
+    special_members_say_nothing: each class that can be copied or moved by
+    accident found on its head line, nothing found for an ask that says
+    nothing."""
+
+    def findings(self, unit: Path) -> set[tuple[int, str]]:
+        llvm: Path = llvm_bin() or Path()
+        chosen: passes.Pass = passes.load_config(passes.DEFAULT_CONFIG).pass_named('special-members')
+        options: dict[str, str] = {key: str(value).lower() if isinstance(value, bool) else str(value)
+                                   for key, value in chosen.options.items()}
+        command: list[str] = [str(llvm / 'clang-tidy'), '--quiet', '--checks=-*,' + ','.join(chosen.checks),
+                              '--config=' + json.dumps({'CheckOptions': options}), str(unit), '--',
+                              '-std=c++20']
+        sdk: str = sdk_path()
+        if sdk:
+            command.extend(['-isysroot', sdk])
+        completed: subprocess.CompletedProcess[str] = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(completed.returncode, 0, completed.stdout + completed.stderr)
+        lines: list[str] = unit.read_text(encoding='utf-8').splitlines()
+        found: set[tuple[int, str]] = set()
+        line: str
+        for line in completed.stdout.splitlines():
+            match: re.Match[str] | None = passes.FINDING_LINE.match(line.strip())
+            if match is None or Path(match.group('path')).name != unit.name:
+                continue
+            number: int = int(match.group('line'))
+            if passes.special_members_say_nothing(match.group('message'), lines, number):
+                continue
+            found.add((number, match.group('checks')))
+        return found
+
+    @staticmethod
+    def expected(unit: Path) -> set[tuple[int, str]]:
+        marks: set[tuple[int, str]] = set()
+        number: int
+        text: str
+        for number, text in enumerate(unit.read_text(encoding='utf-8').splitlines(), 1):
+            match: re.Match[str] | None = SPECIAL_MEMBER_MARK.search(text)
+            if match:
+                marks.add((number, match.group(1)))
+        return marks
+
+    def test_accidental_copies_and_moves_are_found_where_marked(self) -> None:
+        unit: Path = SPECIAL_MEMBER_FIXTURES / 'special_members.fail.cpp'
+        marks: set[tuple[int, str]] = self.expected(unit)
+        self.assertTrue(marks)
+        self.assertEqual(self.findings(unit), marks)
+
+    def test_asks_that_say_nothing_are_not_findings(self) -> None:
+        unit: Path = SPECIAL_MEMBER_FIXTURES / 'special_members.pass.cpp'
+        self.assertEqual(self.expected(unit), set())
+        self.assertEqual(self.findings(unit), set())
+
+
 COND_INIT_FIXTURES: Path = Path(__file__).resolve().parent / 'fixtures' / 'cond_init'
 EXPECT: re.Pattern[str] = re.compile(r'//\s*expect:\s*(?P<rule>cond-init[\w-]*)\s*$')
 

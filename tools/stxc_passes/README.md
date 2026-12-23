@@ -30,11 +30,11 @@ In apply order (`passes.toml`):
 | `public-data-struct` | D1 | tool | rewrite | a class with public data is a struct |
 | `shadow` | D1 | tidy | verdicts | `-Wshadow-all` |
 | `narrowing` | D1 | tidy | verdicts | implicit narrowing and sign changes (`-Wconversion -Wsign-conversion -Wdouble-promotion`, `bugprone-narrowing-conversions`) |
-| `special-members` | D1 | tidy | verdicts | special members all or none (`cppcoreguidelines-special-member-functions`) |
+| `special-members` | D1 | tidy | verdicts | special members all or none (`cppcoreguidelines-special-member-functions`), save what says nothing (below) |
 | `unused` | D1 | tidy | verdicts | no unused variable, parameter or function (`-Wunused*`) |
 | `integer-types` | D2 | tool | rewrite | fixed-width integers; container loop counters `std::size_t` |
 | `narrow-multiply` | IU3 | tool | gate | no `*` computed in `int` from a promoted unsigned operand narrower than int that can overflow it |
-| `array-decay` | IU3 | tool | gate | no array-to-pointer decay that no extent check or named helper covers |
+| `array-decay` | IU3 | tool | gate | no array-to-pointer decay that no extent check, named helper or count of the array's own size beside it covers |
 | `dangerous-conversion` | IU3 | tool | gate | no view made implicitly from a temporary that outlives the statement (where -Wdangling does not see it), no `std::unique_ptr` upcast to a base without a virtual destructor, no text from a character pointer that may be null |
 | `virtual-base` | IU3 | tool | gate | no derived-to-base conversion through a virtual base |
 | `cond-init` | I2 | tool | by hand, verdicts required | every path reaching a read establishes its write (below) |
@@ -82,7 +82,14 @@ they do not:
   type; it does not follow values through variables, so `u16 * int` is
   reported whatever the int holds. Addition, subtraction and shifts are not
   reported (16-bit sums cannot overflow `int`; shifts are defined).
-- `array-decay` leaves out a subscript's base, a string literal,
+- `array-decay` is there for the bound's loss: once an array is a bare
+  pointer, nothing keeps a later read or write within it. It leaves out the
+  plain call that passes the array's own element count beside it, as the
+  next argument, a constant (`fill(buffer, sizeof(buffer))` for a `char`
+  array, `sum(table, table_count)`): the bound travels with the pointer as
+  a view's count does. A smaller or computed count, a size in bytes of
+  wider elements, or the size given before the array is reported. It also
+  leaves out a subscript's base, a string literal,
   `__func__`, a constant character array a string literal initializes
   (`constexpr char message[] = "..."`: the literal under a name), a
   conditional of those (`c ? "on" : "no"`: arms of one
@@ -198,6 +205,25 @@ of a sharded check, whatever a pull request's selection. Its counts
 units are never profiled, so its gate reads none; GUI.Forms' content
 targets are what it judges. The fixtures are in `fixtures/managed_profile`
 (ManagedProfileFixtureTests).
+
+### What special-members does not ask (special-members)
+
+The rule is there for a class that can be copied or moved by accident: one
+that frees in its destructor while an implicit copy shares what it frees.
+clang-tidy asks every class that declares one special member for all five;
+two of its asks say nothing and are not findings:
+
+- the move members of a class whose copy constructor and copy assignment
+  are deleted (`AllowMissingMoveFunctionsWhenCopyIsDeleted`): a
+  user-declared copy suppresses the implicit move, so an rvalue finds the
+  deleted copy;
+- the destructor of a class whose declared copy and move members are all
+  deleted (`special_members_say_nothing` in `stxc_passes.py`, read from the
+  class's text): it is neither copied nor moved, and its implicit
+  destructor is the only one it can have.
+
+`fixtures/special_members` holds both shapes and the classes still
+reported (`SpecialMemberTests`).
 
 ### What the rewrites keep
 

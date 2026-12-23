@@ -183,6 +183,9 @@ exempt = ["generated"]
 [pass.options]
 "cppcoreguidelines-special-member-functions.AllowSoleDefaultDtor" = false
 "cppcoreguidelines-special-member-functions.AllowMissingMoveFunctions" = false
+# A class whose copy is deleted gets no implicit move: its move members say
+# nothing (stxc_passes.py, special_members_say_nothing, says why).
+"cppcoreguidelines-special-member-functions.AllowMissingMoveFunctionsWhenCopyIsDeleted" = true
 
 [[pass]]
 id = "unused"
