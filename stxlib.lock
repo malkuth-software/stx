@@ -161,6 +161,7 @@
 # arena, and the macOS cross-build choices alike on every build machine.
 # 58ee3e5 is 8147d69 with harness.lock at template_harness b2c2c01.
 # 77723e4 is 58ee3e5 with comctl32's subclassing calls declared, not exported, in the Windows API headers.
+# 189f8fb is 77723e4 with a guest module's writes to a closed peer leaving the host's SIGPIPE alone.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "77723e4558d002d07a043bfd680b33abdd16e256"
+commit = "189f8fb413ef6eda0a996dbdbedb6d41922338a9"
