@@ -162,6 +162,7 @@
 # 58ee3e5 is 8147d69 with harness.lock at template_harness b2c2c01.
 # 77723e4 is 58ee3e5 with comctl32's subclassing calls declared, not exported, in the Windows API headers.
 # 189f8fb is 77723e4 with a guest module's writes to a closed peer leaving the host's SIGPIPE alone.
+# 3947096 is 189f8fb with macOS declarations for what the applications and Plan Paint's codecs use.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "189f8fb413ef6eda0a996dbdbedb6d41922338a9"
+commit = "39470964e7704e86b453badef5de4129708e76d5"
