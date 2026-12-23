@@ -165,6 +165,7 @@
 # 3947096 is 189f8fb with macOS declarations for what the applications and Plan Paint's codecs use.
 # 335ff9e is 3947096 with the fix-5-6 ManagedThread and STXlib work (claude/fix-5-6-stxlib).
 # 8307244 is 335ff9e with the STXC checks that ask only what says something, and hand_out linked.
+# 84ecfa9 is 8307244 with array-decay as it was and special-members as reviewed.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "83072444d9616938346d836c66125b2144c1f771"
+commit = "84ecfa9a5ae4351dce5060ce833a7b8cece50693"
