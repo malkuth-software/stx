@@ -1,6 +1,6 @@
 // STXC array-decay, forbidden forms: an array becomes a pointer to its
-// first element and its bound is lost, and no extent check, named helper or
-// count of its own size beside it re-establishes it.
+// first element and its bound is lost, and no extent check or named
+// helper re-establishes it.
 #include <string>
 
 namespace fixtures {
@@ -43,33 +43,8 @@ const char* mutable_literal_copy() {
 
 int passed_as_pointer() {
     const int table[4] = {1, 2, 3, 4};
-    const int total = sum_pointer(table, 3U); // expect: stxc-array-decay
+    const int total = sum_pointer(table, 4U); // expect: stxc-array-decay
     return total;
-}
-
-// A count beside the array that is not its size: computed, or the size
-// in bytes of an array of wider elements.
-int passed_with_a_computed_count(const unsigned long count) {
-    const int table[4] = {1, 2, 3, 4};
-    const int total = sum_pointer(table, count); // expect: stxc-array-decay
-    return total;
-}
-
-int passed_with_its_size_in_bytes() {
-    const int table[4] = {1, 2, 3, 4};
-    const int total = sum_pointer(table, sizeof(table)); // expect: stxc-array-decay
-    return total;
-}
-
-// The size given, but not beside it: the count comes first.
-int count_first(const unsigned long count, const int* const values) {
-    return count == 0U ? 0 : values[0];
-}
-
-int passed_after_its_size() {
-    const int table[2] = {1, 2};
-    const int first = count_first(2U, table); // expect: stxc-array-decay
-    return first;
 }
 
 int held_as_pointer() {
@@ -104,14 +79,14 @@ int use_start() {
 #define FIXTURE_FIRST(values) sum_pointer(values, 1U)
 
 int decayed_in_macro() {
-    const int table[2] = {7, 8};
+    const int table[1] = {7};
     const int first = FIXTURE_FIRST(table); // expect: stxc-array-decay
     return first;
 }
 
 int decayed_before_its_check() {
     const int table[2] = {1, 2};
-    const int total = sum_pointer(table, 1U); // expect: stxc-array-decay
+    const int total = sum_pointer(table, 2U); // expect: stxc-array-decay
     const Bounded extent(table);
     return total + static_cast<int>(extent.count);
 }
@@ -122,7 +97,7 @@ int decayed_after_its_check_ended() {
         const Bounded extent(table);
         static_cast<void>(extent);
     }
-    const int total = sum_pointer(table, 1U); // expect: stxc-array-decay
+    const int total = sum_pointer(table, 2U); // expect: stxc-array-decay
     return total;
 }
 
@@ -130,7 +105,7 @@ int other_array_registered() {
     const int table[2] = {1, 2};
     const int other[2] = {3, 4};
     const Bounded extent(other);
-    const int total = sum_pointer(table, 1U) + static_cast<int>(extent.count); // expect: stxc-array-decay
+    const int total = sum_pointer(table, 2U) + static_cast<int>(extent.count); // expect: stxc-array-decay
     return total;
 }
 
