@@ -5,4 +5,4 @@
 # locally: python3 template_harness/harness/lock.py --lock harness.lock checkout template_harness
 [harness]
 repository = "malkuth-software/template_harness"
-commit = "2ced477e5259893ca2510684dee674cbaa77496d"
+commit = "d53b8e2c74fb4fbd7f40d38803ba4991dd41483f"
