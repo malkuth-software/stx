@@ -98,9 +98,11 @@ change.
 
 ## Cross-platform status
 
-The focused workflow `.github/workflows/stx-vorbis.yml` runs LLVM 22 builds and the
-same tests/differential corpus on macos-15 arm64, ubuntu-24.04 x64,
-ubuntu-24.04-arm, and windows-2022 CLANG64. Linux jobs also run sanitizer tests and
+The focused workflow `.github/workflows/stx-vorbis.yml` runs the same
+tests/differential corpus on macOS arm64, ubuntu-24.04 x64, ubuntu-24.04-arm and
+windows-2022. The macOS arm64 build is cross-compiled on the Linux build host for
+macOS 14.0 (STXlib's `cmake/macos-from-linux.cmake`), with the libvorbis oracle built
+from xiph.org's releases, and a hosted macos-15 runner runs it without compiling. Linux jobs also run sanitizer tests and
 all six fuzz entry points. Actual CI results are recorded in the pull request;
 workflow presence alone is not a passing-platform claim. The first complete focused
 matrix passed on all four platforms at revision `65e2674`:

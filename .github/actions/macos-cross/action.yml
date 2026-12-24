@@ -1,0 +1,111 @@
+name: macOS from the NUC
+description: >-
+  Owner ruling (2026-12-23, option 1): the NUC builds every macOS target and
+  GitHub's hosted Macs only run what it built. This action sets a Linux job up
+  to build for macOS 14.0 (arm64-apple-macos14.0) by the Go method
+  (CrossCompileOSX policy, amendment 4): STXlib's cmake/macos-from-linux.cmake
+  with STXlib's generated macOS declarations, link by name, and LLVM 23.1.7's
+  libc++, libc++abi, libunwind and builtins built against those declarations
+  (STXlib tools/macos_runtimes). Nothing from Apple is read. It checks STXlib
+  out at the commit stxlib.lock names, restores the runtimes from a cache keyed
+  by their inputs (built on a miss from LLVM's sha256-pinned source release),
+  points CMAKE_TOOLCHAIN_FILE at the toolchain file for every later configure,
+  and makes the job's fixed root (/tmp/macos-nuc/src, a link to the workspace):
+  every build tree is configured through it, so the paths CTest records are
+  the same on the Mac, where macos-run links the root to its own checkout of
+  the same commit. Use it after the pinned LLVM is on PATH (linux_llvm.py
+  install).
+inputs:
+  arch:
+    description: The macOS architecture, arm64 (x86_64 is not a target).
+    default: arm64
+outputs:
+  root:
+    description: The fixed root, /tmp/macos-nuc/src.
+    value: ${{ steps.root.outputs.root }}
+runs:
+  using: composite
+  steps:
+    - id: root
+      shell: bash
+      run: |
+        set -eu
+        mkdir -p /tmp/macos-nuc
+        ln -sfn "$GITHUB_WORKSPACE" /tmp/macos-nuc/src
+        echo "MACOS_ROOT=/tmp/macos-nuc/src" >> "$GITHUB_ENV"
+        echo "root=/tmp/macos-nuc/src" >> "$GITHUB_OUTPUT"
+    # The same read as cmake/Stxlib.cmake: one repository and one 40-character commit line.
+    - id: lock
+      shell: bash
+      run: |
+        repository=$(sed -n 's/^repository = "\([A-Za-z0-9_.-]*\/[A-Za-z0-9_.-]*\)"$/\1/p' stxlib.lock)
+        commit=$(sed -n 's/^commit = "\([0-9a-f]\{40\}\)"$/\1/p' stxlib.lock)
+        if [ -z "$repository" ] || [ -z "$commit" ]; then
+          echo "macos-cross: stxlib.lock needs repository = \"owner/name\" and a 40-character commit" >&2
+          exit 1
+        fi
+        echo "repository=$repository" >> "$GITHUB_OUTPUT"
+        echo "commit=$commit" >> "$GITHUB_OUTPUT"
+    - uses: actions/checkout@v4
+      with:
+        repository: ${{ steps.lock.outputs.repository }}
+        ref: ${{ steps.lock.outputs.commit }}
+        path: .build/stxlib-macos-source
+        persist-credentials: false
+    # The runtimes depend on the toolchain file, the runtime recipe, the link
+    # launcher, the generated declarations and the compiler, nothing else of
+    # STXlib: an STXlib bump that leaves those alone reuses them.
+    - id: key
+      shell: bash
+      env:
+        ARCH: ${{ inputs.arch }}
+      run: |
+        set -eu
+        case "$ARCH" in arm64) ;; *) echo "macos-cross: arch is arm64, not $ARCH" >&2; exit 2 ;; esac
+        clang=$(command -v clang)
+        bin=$(dirname "$(readlink -f "$clang")")
+        test -x "$bin/ld64.lld" || { echo "::error::macos-cross: no ld64.lld beside $clang"; exit 1; }
+        compiler=$({ "$bin/clang" --version; sha256sum "$bin/clang" "$bin/ld64.lld"; } | sha256sum | cut -c1-16)
+        echo "STXMAC_ARCH=$ARCH" >> "$GITHUB_ENV"
+        echo "STXMAC_LLVM_BIN=$bin" >> "$GITHUB_ENV"
+        echo "compiler=$compiler" >> "$GITHUB_OUTPUT"
+        echo "path=.build/macos-runtimes-$ARCH" >> "$GITHUB_OUTPUT"
+    - uses: actions/cache@v4
+      id: runtimes
+      with:
+        path: ${{ steps.key.outputs.path }}
+        key: stx-macos-runtimes-v1-${{ inputs.arch }}-${{ steps.key.outputs.compiler }}-${{ hashFiles('.build/stxlib-macos-source/cmake/macos-from-linux*.cmake', '.build/stxlib-macos-source/tools/macos_runtimes/**', '.build/stxlib-macos-source/tools/macos_api/link_by_name.py', '.build/stxlib-macos-source/src/hosted/macos/api/**') }}
+    # LLVM 23.1.7's source release, the sha256 STXlib's build_runtimes.sh and
+    # template_harness's toolchain-volume.sh pin, fetched only on a miss.
+    - if: steps.runtimes.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        RUNTIMES: ${{ steps.key.outputs.path }}
+      run: |
+        set -eu
+        archive="$RUNNER_TEMP/llvm-project-23.1.7.src.tar.xz"
+        curl -fsSL --retry 3 -o "$archive" https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.7/llvm-project-23.1.7.src.tar.xz
+        echo "dad1251bcc0b96000c6dc68097b571b7de9794cb77c30c0adbd35d297de6923c  $archive" | sha256sum -c -
+        tar -xJf "$archive" -C "$RUNNER_TEMP"
+        rm -f "$archive"
+        rm -rf "$RUNTIMES"
+        LLVM_SRC="$RUNNER_TEMP/llvm-project-23.1.7.src" BUILD_DIR="$RUNNER_TEMP/macos-runtimes-tree" \
+          PREFIX="$GITHUB_WORKSPACE/$RUNTIMES" JOBS=4 \
+          sh .build/stxlib-macos-source/tools/macos_runtimes/build_runtimes.sh
+        rm -rf "$RUNNER_TEMP/llvm-project-23.1.7.src" "$RUNNER_TEMP/macos-runtimes-tree"
+    - shell: bash
+      env:
+        RUNTIMES: ${{ steps.key.outputs.path }}
+      run: |
+        set -eu
+        toolchain="$GITHUB_WORKSPACE/.build/stxlib-macos-source/cmake/macos-from-linux.cmake"
+        test -f "$toolchain"
+        test -f "$GITHUB_WORKSPACE/$RUNTIMES/lib/libc++.a"
+        {
+          echo "CMAKE_TOOLCHAIN_FILE=$toolchain"
+          echo "STXMAC_RUNTIMES_PREFIX=$GITHUB_WORKSPACE/$RUNTIMES"
+          # The compilers by full path, as the toolchain file names them.
+          echo "CC=$STXMAC_LLVM_BIN/clang"
+          echo "CXX=$STXMAC_LLVM_BIN/clang++"
+        } >> "$GITHUB_ENV"
+        echo "macOS cross build: $toolchain, runtimes $GITHUB_WORKSPACE/$RUNTIMES"

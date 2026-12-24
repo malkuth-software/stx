@@ -79,15 +79,10 @@ jobs:
         include: >-
           ${{ fromJSON(vars.CI_FREEZE == '1'
           && '[{"runner": "ubuntu-24.04", "shell": "bash"}]'
-          || '[{"runner": "macos-15", "shell": "bash"},
-          {"runner": "ubuntu-24.04", "shell": "bash"},
+          || '[{"runner": "ubuntu-24.04", "shell": "bash"},
           {"runner": "ubuntu-24.04-arm", "shell": "bash"},
           {"runner": "windows-2022", "shell": "bash"}]') }}
     runs-on: ${{ matrix.runner == 'ubuntu-24.04' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_X64_RUNNER || matrix.runner }}
-    env:
-      # macOS builds use the macOS 15 SDK (owner ruling, 2026-12-04); the image's
-      # default Xcode may move to 26, so name Xcode 16.4 (SDK 15.5) explicitly.
-      DEVELOPER_DIR: ${{ startsWith(matrix.runner, 'macos') && '/Applications/Xcode_16.4.app/Contents/Developer' || '' }}
     timeout-minutes: 20
     defaults:
       run:
@@ -99,36 +94,6 @@ jobs:
       - uses: ./.github/actions/harness-checkout
         with:
           product-path: .
-      # Our own LLVM package (template_harness harness/pinned_toolchain.py:
-      # llvm-23.1.7-gf1-macos-arm64 from malkuth-software/toolchain-cache, pinned
-      # by SHA-256), from actions/cache keyed on its SHA-256.
-      - name: Key the pinned toolchain cache
-        id: pinned-toolchain-key
-        if: runner.os == 'macOS'
-        run: python3 template_harness/harness/pinned_toolchain.py cache-key --host macos-arm64 --cache "$RUNNER_TEMP/pinned-toolchain" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        id: pinned-toolchain
-        if: steps.pinned-toolchain-key.outputs.key != ''
-        with:
-          path: ${{ steps.pinned-toolchain-key.outputs.path }}
-          key: ${{ steps.pinned-toolchain-key.outputs.key }}
-      - name: Install macOS tools
-        if: runner.os == 'macOS'
-        run: |
-          brew install cmake ninja pkg-config libvorbis zstd
-          prefix=$(python3 template_harness/harness/pinned_toolchain.py path --host macos-arm64 --cache "$RUNNER_TEMP/pinned-toolchain")
-          echo "$prefix/bin" >> "$GITHUB_PATH"
-          # Upstream clang finds no SDK by itself (Homebrew's had a config file for it);
-          # CMake builds that name one (llvm.cmake: the newest 15.x) override this.
-          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
-          # STXlib's macOS minimum (docs/building.md): build for it, not
-          # for the runner's newer macOS.
-          echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
-      - uses: actions/cache/save@v4
-        if: steps.pinned-toolchain-key.outputs.key != '' && steps.pinned-toolchain.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
-        with:
-          path: ${{ steps.pinned-toolchain-key.outputs.path }}
-          key: ${{ steps.pinned-toolchain-key.outputs.key }}
       # The pinned LLVM (template_harness harness/linux_llvm.py): our llvm-23.1.7-gf1
       # package for this host once published (pinned_toolchain.py), until then LLVM's own
       # sha256-pinned release archive, trimmed; from actions/cache keyed on its sha256.
@@ -164,7 +129,7 @@ jobs:
       # (owner ruling, 2026-12-07). CMAKE_TOOLCHAIN_FILE then names STXlib's
       # cmake/windows-msvc-own.cmake for every build tree below. Windows has no
       # libvorbis or pkgconf here, so it builds without the libvorbis oracle
-      # (STX_VORBIS_REFERENCE) and skips the two oracle comparisons; macOS and
+      # (STX_VORBIS_REFERENCE) and skips the two oracle comparisons; macOS (vorbis-macos-build) and
       # both Linux runners still run them.
       - uses: actions/setup-python@v5
         if: runner.os == 'Windows'
@@ -236,5 +201,145 @@ jobs:
             .build/stx-differential/differential-results.json
             .build/stx-vorbis/Testing/Temporary/LastTest.log
             .build/stx-sanitize/Testing/Temporary/LastTest.log
+            .build/stx-installed-test/Testing/Temporary/LastTest.log
+            .build/stx-production-pcm/pcm.json
+
+  # macOS arm64 (owner ruling, 2026-12-23, option 1): the NUC builds, the
+  # hosted Mac only runs. vorbis-macos-build cross-builds on the Linux x64
+  # runner (the NUC, or GitHub's ubuntu-24.04 for a fork's pull request, as
+  # the Linux jobs) for arm64-apple-macos14.0 through STXlib's
+  # macos-from-linux toolchain (.github/actions/macos-cross): STXlib's
+  # package, stx_vorbis with the libvorbis oracle (tools/macos_vorbis_oracle.sh
+  # builds libogg and libvorbis from xiph.org's releases in place of
+  # Homebrew's) and its benchmarks, and the installed consumer against the
+  # relocated install. vorbis (macos-15) downloads those trees and runs what
+  # the macOS leg ran: the tests, the differential and production PCM checks
+  # and the installed consumer's tests; it compiles nothing
+  # (.github/actions/macos-run). Sanitizers stay on Linux, as before.
+  vorbis-macos-build:
+    name: vorbis-build (nuc, macos-arm64)
+    needs: coverage
+    if: ${{ !cancelled() && needs.coverage.outputs.covered != 'true' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_X64_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/harness-checkout
+        with:
+          product-path: .
+      - name: Key the pinned LLVM cache
+        id: linux-llvm-key
+        run: |
+          echo "HARNESS_TOOLCHAIN_CACHE=$RUNNER_TEMP/linux-llvm" >> "$GITHUB_ENV"
+          python3 template_harness/harness/linux_llvm.py cache-key --cache "$RUNNER_TEMP/linux-llvm" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: linux-llvm
+        if: steps.linux-llvm-key.outputs.key != ''
+        with:
+          path: ${{ steps.linux-llvm-key.outputs.path }}
+          key: ${{ steps.linux-llvm-key.outputs.key }}
+      - name: Install Linux tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build pkg-config
+          python3 template_harness/harness/linux_llvm.py install
+          echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
+      - uses: actions/cache/save@v4
+        if: steps.linux-llvm-key.outputs.key != '' && steps.linux-llvm.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: ${{ steps.linux-llvm-key.outputs.path }}
+          key: ${{ steps.linux-llvm-key.outputs.key }}
+      - name: Set up the macOS cross build
+        uses: ./.github/actions/macos-cross
+      - uses: actions/cache@v4
+        id: oracle
+        with:
+          path: .build/macos-vorbis-oracle
+          key: stx-macos-vorbis-oracle-v1-${{ env.STXMAC_ARCH }}-${{ hashFiles('tools/macos_vorbis_oracle.sh', '.build/stxlib-macos-source/cmake/macos-from-linux*.cmake', '.build/stxlib-macos-source/tools/macos_api/link_by_name.py', '.build/macos-runtimes-arm64/lib/*.a') }}
+      - name: Build the libvorbis oracle's libraries for macOS
+        if: steps.oracle.outputs.cache-hit != 'true'
+        run: sh tools/macos_vorbis_oracle.sh "$GITHUB_WORKSPACE/.build/macos-vorbis-oracle" "$RUNNER_TEMP/vorbis-oracle"
+      # Every tree through the fixed root, so the Mac finds what CTest recorded.
+      - name: Build and install STXlib
+        run: |
+          set -eu
+          cmake -S "$MACOS_ROOT/cmake/stxlib-package" -B "$MACOS_ROOT/.build/stxlib" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTXLIB_STATE_SHARED=OFF
+          cmake --build "$MACOS_ROOT/.build/stxlib" --parallel 4
+          cmake --install "$MACOS_ROOT/.build/stxlib" --prefix "$MACOS_ROOT/.build/stxlib-sdk"
+      - name: Compile the independent library, its oracle and benchmarks
+        run: |
+          set -eu
+          clang++ --version
+          python3 template_harness/harness/check_house_style.py stx_vorbis
+          oracle="$MACOS_ROOT/.build/macos-vorbis-oracle"
+          PKG_CONFIG_LIBDIR="$oracle/lib/pkgconfig" PKG_CONFIG_PATH="" \
+            cmake -S "$MACOS_ROOT/stx_vorbis" -B "$MACOS_ROOT/.build/stx-vorbis" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+              -DSTX_VORBIS_REFERENCE=ON -DSTX_VORBIS_BENCHMARKS=ON \
+              -DCMAKE_PREFIX_PATH="$MACOS_ROOT/.build/stxlib-sdk" \
+              -DSTXMAC_FIND_ROOTS="$MACOS_ROOT/.build/stxlib-sdk;$oracle"
+          cmake --build "$MACOS_ROOT/.build/stx-vorbis" --parallel 4
+      - name: Install, relocate and build the installed consumer
+        run: |
+          set -eu
+          cmake --install "$MACOS_ROOT/.build/stx-vorbis" --prefix "$MACOS_ROOT/.build/stx-sdk-original"
+          # STXlib beside it in the one prefix, as the stx root installs both.
+          cmake --install "$MACOS_ROOT/.build/stxlib" --prefix "$MACOS_ROOT/.build/stx-sdk-original"
+          mv .build/stx-sdk-original .build/stx-sdk-relocated
+          test -f .build/stx-sdk-relocated/share/licenses/stx_vorbis/LICENSE
+          test ! -e .build/stx-sdk-relocated/share/licenses/stx_vorbis/BFFT-LICENSE.txt
+          relocated="$MACOS_ROOT/.build/stx-sdk-relocated"
+          cmake -S "$MACOS_ROOT/stx_vorbis/tests/installed" -B "$MACOS_ROOT/.build/stx-installed-test" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$relocated" -DSTXMAC_FIND_ROOTS="$relocated"
+          cmake --build "$MACOS_ROOT/.build/stx-installed-test" --parallel 4
+      # The trees the Mac runs, without objects; tar keeps modes and links.
+      - name: Pack the macOS build
+        run: |
+          set -eu
+          tar -C "$GITHUB_WORKSPACE" --exclude='*.o' --exclude='.ninja_*' --exclude='stxmac/requests' \
+            -cf "$RUNNER_TEMP/macos-build.tar" .build/stx-vorbis .build/stx-installed-test .build/stx-sdk-relocated
+          ls -l "$RUNNER_TEMP/macos-build.tar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stx-vorbis-macos-arm64-build
+          path: ${{ runner.temp }}/macos-build.tar
+          compression-level: 6
+          retention-days: 3
+
+  vorbis-macos:
+    name: vorbis (macos-15)
+    needs: [coverage, vorbis-macos-build]
+    if: ${{ !cancelled() && needs.coverage.outputs.covered != 'true' && needs.vorbis-macos-build.result == 'success' && vars.CI_FREEZE != '1' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/macos-run
+        with:
+          artifact: stx-vorbis-macos-arm64-build
+      - name: Test the independent library and compare with the oracle
+        run: |
+          set -eu
+          ctest --test-dir "$MACOS_ROOT/.build/stx-vorbis" --output-on-failure
+          python3 stx_vorbis/tools/differential.py --build "$MACOS_ROOT/.build/stx-vorbis" --work .build/stx-differential
+      - name: Validate production PCM and the relocated installed consumer
+        run: |
+          set -eu
+          python3 stx_vorbis/bench/shifted_fft/check_pcm.py --build "$MACOS_ROOT/.build/stx-vorbis" \
+            --baseline "$MACOS_ROOT/.build/stx-vorbis/stx_vorbis_decode" --baseline-scalar \
+            --input stx_vorbis/bench/corpus/stereo-10s.ogg stx_vorbis/bench/corpus/surround-10s.ogg --output .build/stx-production-pcm
+          ctest --test-dir "$MACOS_ROOT/.build/stx-installed-test" --output-on-failure
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stx-vorbis-macos-15
+          path: |
+            .build/stx-differential/differential-results.json
+            .build/stx-vorbis/Testing/Temporary/LastTest.log
             .build/stx-installed-test/Testing/Temporary/LastTest.log
             .build/stx-production-pcm/pcm.json

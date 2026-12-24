@@ -78,15 +78,10 @@ jobs:
         include: >-
           ${{ fromJSON(vars.CI_FREEZE == '1'
           && '[{"runner": "ubuntu-24.04", "shell": "bash"}]'
-          || '[{"runner": "macos-15", "shell": "bash"},
-          {"runner": "ubuntu-24.04", "shell": "bash"},
+          || '[{"runner": "ubuntu-24.04", "shell": "bash"},
           {"runner": "ubuntu-24.04-arm", "shell": "bash"},
           {"runner": "windows-2022", "shell": "bash"}]') }}
     runs-on: ${{ matrix.runner == 'ubuntu-24.04' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_X64_RUNNER || matrix.runner }}
-    env:
-      # macOS builds use the macOS 15 SDK (owner ruling, 2026-12-04); the image's
-      # default Xcode may move to 26, so name Xcode 16.4 (SDK 15.5) explicitly.
-      DEVELOPER_DIR: ${{ startsWith(matrix.runner, 'macos') && '/Applications/Xcode_16.4.app/Contents/Developer' || '' }}
     timeout-minutes: 20
     defaults:
       run:
@@ -106,36 +101,6 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tools -p test_check_stxc_smells.py
           python3 -B tools/check_stxc_smells.py
-      # Our own LLVM package (template_harness harness/pinned_toolchain.py:
-      # llvm-23.1.7-gf1-macos-arm64 from malkuth-software/toolchain-cache, pinned
-      # by SHA-256), from actions/cache keyed on its SHA-256.
-      - name: Key the pinned toolchain cache
-        id: pinned-toolchain-key
-        if: runner.os == 'macOS'
-        run: python3 template_harness/harness/pinned_toolchain.py cache-key --host macos-arm64 --cache "$RUNNER_TEMP/pinned-toolchain" >> "$GITHUB_OUTPUT"
-      - uses: actions/cache/restore@v4
-        id: pinned-toolchain
-        if: steps.pinned-toolchain-key.outputs.key != ''
-        with:
-          path: ${{ steps.pinned-toolchain-key.outputs.path }}
-          key: ${{ steps.pinned-toolchain-key.outputs.key }}
-      - name: Install macOS tools
-        if: runner.os == 'macOS'
-        run: |
-          brew install cmake ninja zstd
-          prefix=$(python3 template_harness/harness/pinned_toolchain.py path --host macos-arm64 --cache "$RUNNER_TEMP/pinned-toolchain")
-          echo "$prefix/bin" >> "$GITHUB_PATH"
-          # Upstream clang finds no SDK by itself (Homebrew's had a config file for it);
-          # CMake builds that name one (llvm.cmake: the newest 15.x) override this.
-          echo "SDKROOT=$(xcrun --sdk macosx --show-sdk-path)" >> "$GITHUB_ENV"
-          # STXlib's macOS minimum (docs/building.md): build for it, not
-          # for the runner's newer macOS.
-          echo "MACOSX_DEPLOYMENT_TARGET=15.0" >> "$GITHUB_ENV"
-      - uses: actions/cache/save@v4
-        if: steps.pinned-toolchain-key.outputs.key != '' && steps.pinned-toolchain.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
-        with:
-          path: ${{ steps.pinned-toolchain-key.outputs.path }}
-          key: ${{ steps.pinned-toolchain-key.outputs.key }}
       # The pinned LLVM (template_harness harness/linux_llvm.py): our llvm-23.1.7-gf1
       # package for this host once published (pinned_toolchain.py), until then LLVM's own
       # sha256-pinned release archive, trimmed; from actions/cache keyed on its sha256.
@@ -216,4 +181,120 @@ jobs:
               -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$relocated"
             cmake --build .build/installed-$package --parallel 4
             ctest --test-dir .build/installed-$package --output-on-failure
+          done
+
+  # macOS arm64 (owner ruling, 2026-12-23, option 1): the NUC builds, the
+  # hosted Mac only runs. packages-macos-build cross-builds the three packages,
+  # their installation and, against it relocated, the installed consumers on
+  # the Linux x64 runner (the NUC, or GitHub's ubuntu-24.04 for a fork's pull
+  # request) for arm64-apple-macos14.0 (.github/actions/macos-cross);
+  # packages (macos-15) runs their tests and the consumers' tests and compiles
+  # nothing (.github/actions/macos-run). The house-style check and the licence
+  # files of the relocated install are checked on the NUC, as on every leg.
+  packages-macos-build:
+    name: packages-build (nuc, macos-arm64)
+    needs: coverage
+    if: ${{ !cancelled() && needs.coverage.outputs.covered != 'true' }}
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_X64_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/harness-checkout
+        with:
+          product-path: .
+      - name: Key the pinned LLVM cache
+        id: linux-llvm-key
+        run: |
+          echo "HARNESS_TOOLCHAIN_CACHE=$RUNNER_TEMP/linux-llvm" >> "$GITHUB_ENV"
+          python3 template_harness/harness/linux_llvm.py cache-key --cache "$RUNNER_TEMP/linux-llvm" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache/restore@v4
+        id: linux-llvm
+        if: steps.linux-llvm-key.outputs.key != ''
+        with:
+          path: ${{ steps.linux-llvm-key.outputs.path }}
+          key: ${{ steps.linux-llvm-key.outputs.key }}
+      - name: Install Linux tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake ninja-build
+          python3 template_harness/harness/linux_llvm.py install
+          echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
+      - uses: actions/cache/save@v4
+        if: steps.linux-llvm-key.outputs.key != '' && steps.linux-llvm.outputs.cache-hit != 'true' && github.event_name != 'pull_request'
+        with:
+          path: ${{ steps.linux-llvm-key.outputs.path }}
+          key: ${{ steps.linux-llvm-key.outputs.key }}
+      - name: Set up the macOS cross build
+        uses: ./.github/actions/macos-cross
+      # Every tree through the fixed root, so the Mac finds what CTest recorded.
+      # The Python of the oracle tests is the Mac's own /usr/bin/python3.
+      - name: Build and install the packages
+        run: |
+          set -eu
+          clang++ --version
+          python3 -B template_harness/harness/check_house_style.py stx_zlib stx_png stx_rtf2md
+          sdk="$MACOS_ROOT/.build/stx-sdk-original"
+          common="-G Ninja -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE=/usr/bin/python3"
+          cmake -S "$MACOS_ROOT/stx_zlib" -B "$MACOS_ROOT/.build/stx-zlib" $common -DCMAKE_INSTALL_PREFIX="$sdk"
+          cmake --build "$MACOS_ROOT/.build/stx-zlib" --parallel 4
+          cmake --install "$MACOS_ROOT/.build/stx-zlib"
+          cmake -S "$MACOS_ROOT/stx_png" -B "$MACOS_ROOT/.build/stx-png" $common -DCMAKE_PREFIX_PATH="$sdk" \
+            -DSTXMAC_FIND_ROOTS="$sdk" -DCMAKE_INSTALL_PREFIX="$sdk"
+          cmake --build "$MACOS_ROOT/.build/stx-png" --parallel 4
+          cmake --install "$MACOS_ROOT/.build/stx-png"
+          cmake -S "$MACOS_ROOT/stx_rtf2md" -B "$MACOS_ROOT/.build/stx-rtf2md" $common -DCMAKE_INSTALL_PREFIX="$sdk"
+          cmake --build "$MACOS_ROOT/.build/stx-rtf2md" --parallel 4
+          cmake --install "$MACOS_ROOT/.build/stx-rtf2md"
+      - name: Relocate the installation and build its consumers
+        run: |
+          set -eu
+          mv .build/stx-sdk-original .build/stx-sdk-relocated
+          relocated="$MACOS_ROOT/.build/stx-sdk-relocated"
+          for file in stx_zlib/LICENSE stx_zlib/LICENSE-puff.txt stx_zlib/LICENSE-zlib.txt stx_zlib/PROVENANCE.md \
+                      stx_png/LICENSE stx_png/PROVENANCE.md \
+                      stx_rtf2md/LICENSE stx_rtf2md/PROVENANCE.md; do
+            test -f "$relocated/share/licenses/$file"
+          done
+          for package in stx_zlib stx_png stx_rtf2md; do
+            cmake -S "$MACOS_ROOT/$package/tests/installed" -B "$MACOS_ROOT/.build/installed-$package" -G Ninja \
+              -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$relocated" -DSTXMAC_FIND_ROOTS="$relocated"
+            cmake --build "$MACOS_ROOT/.build/installed-$package" --parallel 4
+          done
+      # The trees the Mac runs, without objects; tar keeps modes and links.
+      - name: Pack the macOS build
+        run: |
+          set -eu
+          tar -C "$GITHUB_WORKSPACE" --exclude='*.o' --exclude='.ninja_*' --exclude='stxmac/requests' \
+            -cf "$RUNNER_TEMP/macos-build.tar" .build/stx-zlib .build/stx-png .build/stx-rtf2md \
+            .build/stx-sdk-relocated .build/installed-stx_zlib .build/installed-stx_png .build/installed-stx_rtf2md
+          ls -l "$RUNNER_TEMP/macos-build.tar"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stx-packages-macos-arm64-build
+          path: ${{ runner.temp }}/macos-build.tar
+          compression-level: 6
+          retention-days: 3
+
+  packages-macos:
+    name: packages (macos-15)
+    needs: [coverage, packages-macos-build]
+    if: ${{ !cancelled() && needs.coverage.outputs.covered != 'true' && needs.packages-macos-build.result == 'success' && vars.CI_FREEZE != '1' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/macos-run
+        with:
+          artifact: stx-packages-macos-arm64-build
+      - name: Test the packages and the relocated installation's consumers
+        run: |
+          set -eu
+          for tree in stx-zlib stx-png stx-rtf2md installed-stx_zlib installed-stx_png installed-stx_rtf2md; do
+            ctest --test-dir "$MACOS_ROOT/.build/$tree" --output-on-failure
           done
