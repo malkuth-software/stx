@@ -169,6 +169,7 @@
 # 685febd is 84ecfa9 with await_end returning once the run's thread is gone (state layout 21) and its IC records.
 # 0cfb7dc is STXlib main (stxlib#40): 685febd with a reservation that never fails because another thread took its address, the web audio rings fix and their IC records; layout 21.
 # 3ab72e4 is STXlib main (stxlib#41): 0cfb7dc with the web test fixes (the heartbeat margin, mapping traffic sized for wasm32, duplex_drift proving drift control in seconds) and a CI job that builds the web host; layout 21.
+# 48c3dd9 is STXlib main (stxlib#43): 3ab72e4 with the web test split (stxlib#42), an untyped configure building Release, wasm's f64x2.pmin and pmax in the canon transfer, and compiler-rt's asan, ubsan and tsan for darwin built on Linux against the declarations (STXMAC_SANITIZE); layout 21.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "3ab72e4db014d0b62032fb627d1b286d1d23a58d"
+commit = "48c3dd9a5992401493c50bfcb9c13feea170a54c"

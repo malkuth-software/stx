@@ -1,0 +1,33 @@
+name: Run what the NUC built for macOS
+description: >-
+  The hosted Mac's half of a macOS job (owner ruling, 2026-12-23, option 1):
+  downloads the build artifact macos-cross's job packed, links the fixed root
+  /tmp/macos-nuc/src to this checkout of the same commit, and unpacks the
+  build trees under it, so the paths CTest and the test scripts recorded on
+  the NUC name the same files here. It compiles nothing: no toolchain is
+  installed, and CC and CXX point at a program that fails, so a step that
+  tried to compile would stop the job.
+inputs:
+  artifact:
+    description: The build job's artifact name; it holds one macos-build.tar.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/download-artifact@v4
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/macos-build
+    - shell: bash
+      run: |
+        set -eu
+        mkdir -p /tmp/macos-nuc
+        ln -sfn "$GITHUB_WORKSPACE" /tmp/macos-nuc/src
+        tar -xf "$RUNNER_TEMP/macos-build/macos-build.tar" -C /tmp/macos-nuc/src/
+        rm -f "$RUNNER_TEMP/macos-build/macos-build.tar"
+        {
+          echo "MACOS_ROOT=/tmp/macos-nuc/src"
+          echo "CC=/usr/bin/false"
+          echo "CXX=/usr/bin/false"
+        } >> "$GITHUB_ENV"
+        sw_vers
