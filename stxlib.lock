@@ -168,6 +168,7 @@
 # 84ecfa9 is 8307244 with array-decay as it was and special-members as reviewed.
 # 685febd is 84ecfa9 with await_end returning once the run's thread is gone (state layout 21) and its IC records.
 # 0cfb7dc is STXlib main (stxlib#40): 685febd with a reservation that never fails because another thread took its address, the web audio rings fix and their IC records; layout 21.
+# 3ab72e4 is STXlib main (stxlib#41): 0cfb7dc with the web test fixes (the heartbeat margin, mapping traffic sized for wasm32, duplex_drift proving drift control in seconds) and a CI job that builds the web host; layout 21.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "0cfb7dcc931e2335adbfc2235f90efd795bc39a4"
+commit = "3ab72e4db014d0b62032fb627d1b286d1d23a58d"
