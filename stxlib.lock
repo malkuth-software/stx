@@ -168,6 +168,8 @@
 # 84ecfa9 is 8307244 with array-decay as it was and special-members as reviewed.
 # 685febd is 84ecfa9 with await_end returning once the run's thread is gone (state layout 21) and its IC records.
 # 0cfb7dc is STXlib main (stxlib#40): 685febd with a reservation that never fails because another thread took its address, the web audio rings fix and their IC records; layout 21.
+# 86a2b59 (claude/macos-build-on-nuc) is 3ab72e4 (main after 0cfb7dc) with compiler-rt's asan, ubsan and
+# tsan for darwin built on Linux against the declarations, and STXMAC_SANITIZE.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "0cfb7dcc931e2335adbfc2235f90efd795bc39a4"
+commit = "86a2b593e2dbd28d9cb7e87005abd39486126aa0"
