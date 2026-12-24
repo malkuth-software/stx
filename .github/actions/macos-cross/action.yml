@@ -13,8 +13,10 @@ description: >-
   and makes the job's fixed root (/tmp/macos-nuc/src, a link to the workspace):
   every build tree is configured through it, so the paths CTest records are
   the same on the Mac, where macos-run links the root to its own checkout of
-  the same commit. Use it after the pinned LLVM is on PATH (linux_llvm.py
-  install).
+  the same commit. Links run the pinned, patched gf1 ld64.lld for Linux x64
+  (template_harness pinned_lld.py --host linux-x64), never the stock one. Use
+  it after the pinned LLVM is on PATH (linux_llvm.py install) and the
+  harness checkout.
 inputs:
   arch:
     description: The macOS architecture, arm64 (x86_64 is not a target).
@@ -55,17 +57,39 @@ runs:
     # The runtimes depend on the toolchain file, the runtime recipe, the link
     # launcher, the generated declarations and the compiler, nothing else of
     # STXlib: an STXlib bump that leaves those alone reuses them.
+    # The pinned, patched ld64.lld for this host (template_harness
+    # harness/pinned_lld.py --host linux-x64, [lld_host."linux-x64"]): the
+    # same five lld-macho patches as the Mac's. It fails while the asset is
+    # not published; nothing links with the stock ld64.lld beside clang.
+    - id: lld
+      shell: bash
+      run: |
+        set -eu
+        echo "HARNESS_TOOLCHAIN_CACHE=${HARNESS_TOOLCHAIN_CACHE:-$RUNNER_TEMP/toolchain}" >> "$GITHUB_ENV"
+        lld=$(HARNESS_TOOLCHAIN_CACHE="${HARNESS_TOOLCHAIN_CACHE:-$RUNNER_TEMP/toolchain}" \
+          python3 template_harness/harness/pinned_lld.py path --host linux-x64)
+        "$lld" --version | grep -q 'gf1 LLD 23.1.7' || { echo "::error::macos-cross: $lld is not the gf1 ld64.lld"; exit 1; }
+        echo "path=$lld" >> "$GITHUB_OUTPUT"
+    # STXMAC_LLVM_BIN: the pinned LLVM's programs and the gf1 ld64.lld in one
+    # directory, which the toolchain file searches first.
     - id: key
       shell: bash
       env:
         ARCH: ${{ inputs.arch }}
+        LLD: ${{ steps.lld.outputs.path }}
       run: |
         set -eu
         case "$ARCH" in arm64) ;; *) echo "macos-cross: arch is arm64, not $ARCH" >&2; exit 2 ;; esac
-        clang=$(command -v clang)
-        bin=$(dirname "$(readlink -f "$clang")")
-        test -x "$bin/ld64.lld" || { echo "::error::macos-cross: no ld64.lld beside $clang"; exit 1; }
-        compiler=$({ "$bin/clang" --version; sha256sum "$bin/clang" "$bin/ld64.lld"; } | sha256sum | cut -c1-16)
+        llvm=$(dirname "$(readlink -f "$(command -v clang)")")
+        bin="$RUNNER_TEMP/macos-cross-bin"
+        rm -rf "$bin"
+        mkdir -p "$bin"
+        for program in clang clang++ llvm-ar llvm-ranlib llvm-nm llvm-objdump llvm-objcopy llvm-strip; do
+          test -x "$llvm/$program" || { echo "::error::macos-cross: no $program in $llvm"; exit 1; }
+          ln -s "$llvm/$program" "$bin/$program"
+        done
+        ln -s "$LLD" "$bin/ld64.lld"
+        compiler=$({ "$llvm/clang" --version; sha256sum "$llvm/clang" "$LLD"; } | sha256sum | cut -c1-16)
         echo "STXMAC_ARCH=$ARCH" >> "$GITHUB_ENV"
         echo "STXMAC_LLVM_BIN=$bin" >> "$GITHUB_ENV"
         echo "compiler=$compiler" >> "$GITHUB_OUTPUT"
