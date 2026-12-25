@@ -172,6 +172,7 @@
 # 48c3dd9 is STXlib main (stxlib#43): 3ab72e4 with the web test split (stxlib#42), an untyped configure building Release, wasm's f64x2.pmin and pmax in the canon transfer, and compiler-rt's asan, ubsan and tsan for darwin built on Linux against the declarations (STXMAC_SANITIZE); layout 21.
 # fbacb51 is STXlib main (stxlib#44): 48c3dd9 with the charter, stxlib_boundary saying whether it holds the trace runtime, and our MSVC runtime's variant of the exception-pointer cases; layout 21.
 # 59b456b is STXlib main (stxlib#45): fbacb51 with the macOS declarations scanned from compiler-rt's sanitizer runtimes (sys/cdefs.h's macros, the Darwin macros asan, ubsan and tsan use, the oslog macros); layout 21.
+# fc86816 is STXlib main (stxlib#46): 59b456b with struct eproc defined in the macOS declarations (nested record tags are records of their own), and the built-in safe-point passes joining a pipeline only when enabled, with the LTO-backend link option; layout 21.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "59b456bb2820921306b152feb4aa80ad86f18148"
+commit = "fc86816688737941649b8f95283160c84404e74f"
