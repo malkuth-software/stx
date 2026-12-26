@@ -42,6 +42,11 @@ elseif(STX_SKIA_ISA MATCHES "^x86-64-v[23]$")
         message(FATAL_ERROR "STX_SKIA_ISA=${STX_SKIA_ISA} needs an x86-64 target")
     endif()
     add_compile_options(-march=${STX_SKIA_ISA})
+    if(STX_SKIA_ISA STREQUAL "x86-64-v3")
+        # Pixels have one reference on every target (docs/ISA_PROFILES.md): the AVX2 stages
+        # round as the avx2_fma tier does, unfused and with software halves.
+        add_compile_definitions(STX_SKIA_ML3_VECTOR128_ROUNDING=1)
+    endif()
 else()
     message(FATAL_ERROR "STX_SKIA_ISA must be baseline, scalar, x86-64-v2 or x86-64-v3, "
         "not ${STX_SKIA_ISA}")

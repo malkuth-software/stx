@@ -32,9 +32,9 @@
 //      every rule and limit as it goes. The input must stay unchanged until
 //      read() returns.
 // The string scanner and the whitespace skip have a scalar reference and a
-// 128-bit vector form (SSE2 on x86-64, NEON on arm64), chosen by STXlib's
-// process-wide SIMD level (stxlib::simd::selected_level); both give the
-// same document for every input, and the fuzz targets compare them. The
+// 128-bit vector forms (portable, SSE2, NEON and Wasm SIMD128). Hosted
+// reads select by the process-wide SIMD level and path. The fuzz targets
+// compare documents against the scalar reference. The
 // state machine, the kernels and the number reader are the core's; this
 // package adds the standard-typed queries and read(), whose blocks come from
 // new so its bounded-memory test can count them.

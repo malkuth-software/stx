@@ -456,14 +456,27 @@ SkMatrix& SkMatrix::setSinCos(SkScalar sinV, SkScalar cosV) {
     return *this;
 }
 
+// Round the unit rotation to float once. The float math libraries
+// disagree by one bit for some angles, enough to move a sampled texel.
+static SkPoint rotation_pair(const SkScalar degrees) {
+    const double radians = static_cast<double>(SkDegreesToRadians(degrees));
+    const float sine = static_cast<float>(std::sin(radians));
+    const float cosine = static_cast<float>(std::cos(radians));
+    const SkPoint pair{SkScalarNearlyZero(sine, SK_ScalarSinCosNearlyZero) ? 0.0f : sine,
+                       SkScalarNearlyZero(cosine, SK_ScalarSinCosNearlyZero) ? 0.0f : cosine};
+    return pair;
+}
+
 SkMatrix& SkMatrix::setRotate(SkScalar degrees, SkScalar px, SkScalar py) {
-    const SkScalar rad = SkDegreesToRadians(degrees);
-    return setSinCos(SkScalarSinSnapToZero(rad), SkScalarCosSnapToZero(rad), px, py);
+    const SkPoint pair = rotation_pair(degrees);
+    setSinCos(pair.fX, pair.fY, px, py);
+    return *this;
 }
 
 SkMatrix& SkMatrix::setRotate(SkScalar degrees) {
-    const SkScalar rad = SkDegreesToRadians(degrees);
-    return setSinCos(SkScalarSinSnapToZero(rad), SkScalarCosSnapToZero(rad));
+    const SkPoint pair = rotation_pair(degrees);
+    setSinCos(pair.fX, pair.fY);
+    return *this;
 }
 
 SkMatrix& SkMatrix::preRotate(SkScalar degrees, SkScalar px, SkScalar py) {

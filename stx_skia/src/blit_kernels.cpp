@@ -557,12 +557,25 @@ struct BlockAlpha final {
     std::uint32_t any{};
 };
 
+// Reduce whole words. Only the top byte matters, so extract it once per block.
+BlockAlpha full_block_alpha(const std::uint8_t* source) noexcept {
+    std::uint32_t every = 0xffffffffU;
+    std::uint32_t any = 0U;
+    for (std::size_t index = 0U; index < block_pixels; ++index) {
+        const std::uint32_t pixel = load_word(source + index * 4U);
+        every &= pixel;
+        any |= pixel;
+    }
+    const BlockAlpha result{every >> shift_alpha, any >> shift_alpha};
+    return result;
+}
+
 // over_bytes' operands from `pixels` weighted premultiplied words at
 // `source`: `added`, cleared where alpha is 0 and with alpha 255 on an opaque
 // target, and `remaining`, 255 - alpha in each byte.
-BlockAlpha prepare_over_block(const std::uint8_t* __restrict source, std::uint8_t* __restrict added,
-                              std::uint8_t* __restrict remaining, const std::size_t pixels,
-                              const bool opaque) noexcept {
+inline BlockAlpha prepare_over_block(const std::uint8_t* __restrict source, std::uint8_t* __restrict added,
+                                     std::uint8_t* __restrict remaining, const std::size_t pixels,
+                                     const bool opaque) noexcept {
     const std::uint32_t forced = opaque ? opaque_alpha : 0U;
     std::uint32_t every = 255U;
     std::uint32_t any = 0U;
@@ -595,6 +608,23 @@ struct OverScratch final {
 // wholly opaque one is copied. Source and target do not overlap.
 void over_row(const std::uint8_t* source, std::uint8_t* target, std::size_t pixels, const std::uint8_t opacity,
               const bool opaque, OverScratch& scratch) noexcept {
+    // At full opacity a block can be classified directly from the source.
+    // Only mixed blocks need the two blend operands. Keep weighting and
+    // partial blocks on the single preparation pass below.
+    if (opacity == 255U) {
+        while (pixels >= block_pixels) {
+            const BlockAlpha alpha = full_block_alpha(source);
+            if (alpha.every == 255U) {
+                std::memcpy(target, source, block_bytes);
+            } else if (alpha.any != 0U) {
+                prepare_over_block(source, scratch.added.data(), scratch.remaining.data(), block_pixels, opaque);
+                over_bytes(scratch.added.data(), scratch.remaining.data(), target, block_bytes);
+            }
+            source += block_bytes;
+            target += block_bytes;
+            pixels -= block_pixels;
+        }
+    }
     while (pixels != 0U) {
         const std::size_t count = std::min(pixels, block_pixels);
         const std::size_t bytes = count * 4U;
@@ -1370,29 +1400,43 @@ void keep_whole_samples(ClipInterior& interior, const ScaledPixelsRow& row, cons
     interior.band_bottom = std::clamp(interior.band_bottom, interior.band_top, interior.inner_bottom);
 }
 
+// A source texel index, not a byte offset. The weight is the low eight
+// bits of the fixed-point coordinate.
+static_assert(maximum_extent <= 65536U);
 struct ColumnSample final {
-    std::size_t offset{};
-    std::uint32_t after{};
+    std::uint16_t texel{};
+    std::uint16_t after{};
 };
 
-constexpr std::size_t sample_chunk_columns = 256U;
+constexpr std::size_t sample_chunk_columns = 128U;
 
-// `pixels` bilinear samples of one target row from source rows `upper` and
-// `lower` (every sample's texels inside the source) into `out`.
-void sample_row(const std::uint8_t* __restrict upper, const std::uint8_t* __restrict lower,
-                const ColumnSample* __restrict samples, const std::size_t pixels, const std::uint32_t below,
-                std::uint8_t* __restrict out) noexcept {
-    const std::uint32_t above = 256U - below;
-    for (std::size_t index = 0U; index < pixels; ++index) {
-        const std::size_t at = samples[index].offset;
+// Each horizontal result has eight fractional bits. The largest value is
+// 255 * 256, so keeping it in 16 bits loses nothing before the vertical mix.
+using FilteredRow = std::array<std::uint16_t, 4U * sample_chunk_columns>;
+
+// The taps all lie inside this source row. The two scratch rows, the
+// column plan and the borrowed source occupy disjoint storage.
+void filter_source_row(const std::uint8_t* __restrict source, const ColumnSample* __restrict samples,
+                       const std::size_t count, std::uint16_t* __restrict filtered) noexcept {
+    for (std::size_t index = 0U; index < count; ++index) {
+        const std::size_t at = samples[index].texel * 4U;
         const std::uint32_t after = samples[index].after;
         const std::uint32_t before = 256U - after;
         for (std::size_t channel = 0U; channel < 4U; ++channel) {
-            const std::uint32_t upper_mix = upper[at + channel] * before + upper[at + 4U + channel] * after;
-            const std::uint32_t lower_mix = lower[at + channel] * before + lower[at + 4U + channel] * after;
-            const std::uint32_t mixed = (upper_mix * above + lower_mix * below + 32768U) >> 16U;
-            out[index * 4U + channel] = static_cast<std::uint8_t>(mixed);
+            const std::uint32_t mix = source[at + channel] * before + source[at + 4U + channel] * after;
+            filtered[index * 4U + channel] = static_cast<std::uint16_t>(mix);
         }
+    }
+}
+
+// Both rows cover the same columns. Round once after both axes.
+void mix_filtered_rows(const std::uint16_t* __restrict upper, const std::uint16_t* __restrict lower,
+                       const std::size_t channels, const std::uint32_t below,
+                       std::uint8_t* __restrict out) noexcept {
+    const std::uint32_t above = 256U - below;
+    for (std::size_t index = 0U; index < channels; ++index) {
+        const std::uint32_t mix = upper[index] * above + lower[index] * below;
+        out[index] = static_cast<std::uint8_t>((mix + 32768U) >> 16U);
     }
 }
 
@@ -1401,6 +1445,7 @@ void scaled_interior(const ScaledPixelsRow& row, const BlitTarget& target, const
                      OverScratch& scratch) noexcept {
     const PixelSource& source = row.source;
     std::array<ColumnSample, sample_chunk_columns> samples{};
+    std::array<FilteredRow, 2> filtered{};
     const std::int64_t chunk_columns = static_cast<std::int64_t>(sample_chunk_columns);
     for (std::int64_t chunk_left = interior.inner_left; chunk_left < interior.inner_right;
          chunk_left += chunk_columns) {
@@ -1408,27 +1453,43 @@ void scaled_interior(const ScaledPixelsRow& row, const BlitTarget& target, const
         SampleStepper column = sample_stepper(chunk_left - row.left, source.width, shown_width);
         for (std::int64_t x = chunk_left; x < chunk_right; ++x) {
             ColumnSample& sample = samples[static_cast<std::size_t>(x - chunk_left)];
-            sample.offset = static_cast<std::size_t>(column.position >> 8) * 4U;
-            sample.after = static_cast<std::uint32_t>(column.position & 255);
+            sample.texel = static_cast<std::uint16_t>(column.position >> 8);
+            sample.after = static_cast<std::uint16_t>(column.position & 255);
             advance_sample(column);
         }
+        const std::size_t columns = static_cast<std::size_t>(chunk_right - chunk_left);
+        // Parity fixes each source row's slot. On a one-row advance the
+        // old lower row is already the new upper row. A jump needs both.
+        // Start two rows before zero so even the first pair is filled.
+        // Fill the chunk's whole width because a rounded clip may widen.
+        std::int64_t last = -2;
         for (std::int64_t y = interior.inner_top; y < interior.inner_bottom; ++y) {
             const ColumnSpan span = interior_span(interior, y);
             const std::int64_t from = std::max(span.from, chunk_left);
             const std::int64_t to = std::min(span.to, chunk_right);
             if (from >= to) continue;
             const std::int64_t down = sample_position(y - row.top, source.height, shown_height);
-            const std::uint8_t* const upper = source.pixels.data() + static_cast<std::size_t>(down >> 8) * source.row_bytes;
-            const std::uint8_t* const lower = upper + source.row_bytes;
+            const std::int64_t first = down >> 8;
+            const std::size_t slot = static_cast<std::size_t>(first) & 1U;
+            const std::uint8_t* const source_row = source.pixels.data() +
+                                                    static_cast<std::size_t>(first) * source.row_bytes;
+            if (first != last) {
+                if (first != last + 1) {
+                    filter_source_row(source_row, samples.data(), columns, filtered[slot].data());
+                }
+                filter_source_row(source_row + source.row_bytes, samples.data(), columns, filtered[1U - slot].data());
+                last = first;
+            }
             const std::uint32_t below = static_cast<std::uint32_t>(down & 255);
+            std::size_t offset = static_cast<std::size_t>(from - chunk_left) * 4U;
             std::uint8_t* destination = target_pixel(target, from, y);
-            const ColumnSample* sample = samples.data() + static_cast<std::size_t>(from - chunk_left);
             std::size_t pixels = static_cast<std::size_t>(to - from);
             while (pixels != 0U) {
                 const std::size_t count = std::min(pixels, block_pixels);
-                sample_row(upper, lower, sample, count, below, scratch.sampled.data());
+                mix_filtered_rows(filtered[slot].data() + offset, filtered[1U - slot].data() + offset,
+                                  count * 4U, below, scratch.sampled.data());
                 over_row(scratch.sampled.data(), destination, count, row.opacity, target.opaque, scratch);
-                sample += count;
+                offset += count * 4U;
                 destination += count * 4U;
                 pixels -= count;
             }

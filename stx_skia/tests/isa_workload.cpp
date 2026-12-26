@@ -23,14 +23,16 @@
 //       row and mask blitters draw the cases they take.
 //   stx_skia_isa_workload_tests --dispatch <recordings...> | --dispatch --benchmark
 //       the same, after SkGraphics::Init() has installed the kernels of the selected SIMD tier
-//       (include/stx_skia/simd.hpp; STX_SIMD_LEVEL chooses one). The level is printed to
-//       standard error as "level=<name>". Without --dispatch every run uses the build's
-//       baseline kernels, which the profile corpora compare.
+//       and path (include/stx_skia/simd.hpp; STX_SIMD_LEVEL and STX_SIMD_PATH choose them).
+//       The level and the path are printed to standard error, each on its own line, as
+//       "level=<name>" and "path=<name>". Without --dispatch every run uses the build's
+//       baseline intrinsics, which the profile corpora compare.
 //   stx_skia_isa_workload_tests --compare <bounds> <label> <a.raw> <b.raw>
 //       compares two recordings case by case and prints, per case, the pixels that differ and
-//       the largest channel difference. <bounds> (tests/simd_tier_bounds.txt) states per label
-//       and case the largest difference allowed; exits 1 if a case exceeds its bound or
-//       differs without one, 2 if a file cannot be read.
+//       the largest channel difference. <bounds> (tests/simd_tier_bounds.txt,
+//       tests/simd_path_bounds.txt) states per label and case the largest difference allowed,
+//       optionally on one architecture only; exits 1 if a case exceeds its bound or differs
+//       without one, 2 if a file cannot be read.
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColorSpace.h"
@@ -44,6 +46,7 @@
 #include "include/effects/SkGradient.h"
 #include "gradient_result.hpp"
 #include "stx_skia/simd.hpp"
+#include "src/core/SkOpts.h"
 
 #include <algorithm>
 #include <array>
@@ -540,6 +543,17 @@ int check_reader() {
     return result;
 }
 
+// This program's architecture, as a bound's arch= names it.
+#if defined(__x86_64__) || defined(_M_X64)
+constexpr const char* bound_architecture = "x86_64";
+#elif defined(__aarch64__) || defined(_M_ARM64)
+constexpr const char* bound_architecture = "arm64";
+#elif defined(__wasm__)
+constexpr const char* bound_architecture = "wasm";
+#else
+constexpr const char* bound_architecture = "other";
+#endif
+
 // The bound for one label and case: the largest channel difference, and the most pixels that
 // may differ (-1 for any number).
 struct TierBound {
@@ -549,7 +563,9 @@ struct TierBound {
     long pixels = -1;
 };
 
-// Reads '<label> <case> <largest> [pixels=<n>] <reason...>' lines; '#' starts a comment line.
+// Reads '<label> <case> <largest> [pixels=<n>] [arch=<x86_64|arm64|wasm>] <reason...>' lines;
+// '#' starts a comment line. A bound with arch= holds only on that architecture and is left out
+// elsewhere.
 bool read_bounds(const char* path, std::vector<TierBound>& bounds) {
     std::ifstream input(path);
     if (!input) return false;
@@ -558,9 +574,15 @@ bool read_bounds(const char* path, std::vector<TierBound>& bounds) {
         if (line.empty() || line[0] == '#') continue;
         std::istringstream fields(line);
         TierBound bound;
-        std::string pixels;
+        std::string option;
+        std::string architecture;
         if (!(fields >> bound.label >> bound.name >> bound.largest)) return false;
-        if ((fields >> pixels) && pixels.rfind("pixels=", 0) == 0) bound.pixels = std::stol(pixels.substr(7));
+        if ((fields >> option) && option.rfind("pixels=", 0) == 0) {
+            bound.pixels = std::stol(option.substr(7));
+            if (!(fields >> option)) option.clear();
+        }
+        if (option.rfind("arch=", 0) == 0) architecture = option.substr(5);
+        if (!architecture.empty() && architecture != bound_architecture) continue;
         bounds.push_back(bound);
     }
     return true;
@@ -631,9 +653,16 @@ int main(int argc, char** argv) {
     if (!inputs.opaque_image || !inputs.translucent_image || !inputs.glyphs) return 6;
     if (argc == 6 && std::strcmp(argv[1], "--compare") == 0) return compare(argv[2], argv[3], argv[4], argv[5]);
     int first_argument = 1;
-    if (argc >= 2 && std::strcmp(argv[1], "--dispatch") == 0) {
+    const bool portable = argc >= 2 && std::strcmp(argv[1], "--dispatch-autovectorized") == 0;
+    const bool intrinsic = argc >= 2 && std::strcmp(argv[1], "--dispatch-intrinsics") == 0;
+    if (portable && !stx_skia::simd::request_path(stx_skia::simd::Path::autovectorized)) return 7;
+    if (intrinsic && !stx_skia::simd::request_path(stx_skia::simd::Path::intrinsics)) return 7;
+    if (portable || intrinsic || (argc >= 2 && std::strcmp(argv[1], "--dispatch") == 0)) {
         SkGraphics::Init();
         std::fprintf(stderr, "level=%s\n", stx_skia::simd::level_name(stx_skia::simd::selected_level()));
+        std::fprintf(stderr, "path=%s\n", stx_skia::simd::path_name(stx_skia::simd::selected_path()));
+        std::fprintf(stderr, "raster_highp=%zu raster_lowp=%zu\n",
+                     SkOpts::raster_pipeline_highp_stride, SkOpts::raster_pipeline_lowp_stride);
         first_argument = 2;
     }
     const int remaining = argc - first_argument;

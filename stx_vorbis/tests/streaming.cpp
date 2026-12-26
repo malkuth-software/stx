@@ -87,7 +87,8 @@ int main(const int argc, char** const argv) {
         const std::vector<std::uint8_t> bytes = read_file(argv[index]);
         const Decoded reference = decode(bytes, bytes.size(), stx_vorbis::Synthesis::scalar);
         const stx_vorbis::Synthesis choices[]{stx_vorbis::Synthesis::neon,
-            stx_vorbis::Synthesis::sse2, stx_vorbis::Synthesis::avx2};
+            stx_vorbis::Synthesis::sse2, stx_vorbis::Synthesis::avx2,
+            stx_vorbis::Synthesis::wasm128, stx_vorbis::Synthesis::autovectorized};
         for (const stx_vorbis::Synthesis choice : choices) {
             if (!stx_vorbis::synthesis_available(choice)) continue;
             const Decoded selected = decode(bytes, bytes.size(), choice);

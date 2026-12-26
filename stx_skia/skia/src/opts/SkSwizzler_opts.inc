@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <utility>
 
 #if SK_CPU_X64_LEVEL >= SK_CPU_X64_LEVEL_SSE1
@@ -22,6 +23,8 @@
     #include <lasxintrin.h>
 #elif SK_CPU_LSX_LEVEL >= SK_CPU_LSX_LEVEL_LSX
     #include <lsxintrin.h>
+#elif defined(SK_CPU_WASM_SIMD128)
+    #include <wasm_simd128.h>
 #endif
 
 // This file is included in multiple translation units with different #defines set enabling
@@ -32,6 +35,14 @@
 // SK_OPTS_TARGET define before included it.
 //
 // SkOpts_SetTarget also sets the #define SK_OPTS_NS to the unique namespace for this code.
+//
+// stx_skia: each kernel has three forms (docs/ISA_PROFILES.md, "SIMD paths"). The intrinsics
+// are the NEON, AVX2 and SSSE3 blocks, and the wasm SIMD128 block (SK_CPU_WASM_SIMD128, the
+// wasm baseline). The autovectorized form (STX_SKIA_AUTOVEC, units SkSwizzler_opts_autovec*.cpp)
+// defines no intrinsic level and includes no intrinsic header: it takes the portable code, and
+// the STX_SKIA_AUTOVEC blocks where a plain loop does not vectorize. The wasm SIMD128 and
+// autovectorized forms write the x86-64 baseline's bytes, as arm64 NEON does; the scalar
+// reference profile rounds unpremultiplied halves up (pixel_round_as_RP).
 
 #if defined(__clang__) || defined(__GNUC__)
 #define SI __attribute__((always_inline)) static inline
@@ -84,6 +95,30 @@ SI float reciprocal_alpha(float a) {
     const F4 q = F4{1.0f} / vA;
     return _mm_and_ps(sk_bit_cast<__m128>(vA != F4{0.0f}), q)[0];
 }
+#elif defined(SK_CPU_WASM_SIMD128)
+// -- wasm SIMD128 -- Harden against timing attacks, as SSE does: the quotient is masked by
+// a != 0, not chosen by a branch. The bits are the portable form's.
+SK_NO_SANITIZE("float-divide-by-zero")
+SI float reciprocal_alpha_times_255(float a) {
+    SkASSERT(0 <= a && a <= 255);
+    const v128_t vA = wasm_f32x4_splat(a);
+    const v128_t q = wasm_f32x4_div(wasm_f32x4_splat(255.0f), vA);
+    const v128_t nonzero = wasm_f32x4_ne(vA, wasm_f32x4_splat(0.0f));
+    const v128_t masked = wasm_v128_and(nonzero, q);
+    const float reciprocal = wasm_f32x4_extract_lane(masked, 0);
+    return reciprocal;
+}
+
+SK_NO_SANITIZE("float-divide-by-zero")
+SI float reciprocal_alpha(float a) {
+    SkASSERT(0 <= a && a <= 1);
+    const v128_t vA = wasm_f32x4_splat(a);
+    const v128_t q = wasm_f32x4_div(wasm_f32x4_splat(1.0f), vA);
+    const v128_t nonzero = wasm_f32x4_ne(vA, wasm_f32x4_splat(0.0f));
+    const v128_t masked = wasm_v128_and(nonzero, q);
+    const float reciprocal = wasm_f32x4_extract_lane(masked, 0);
+    return reciprocal;
+}
 #else
 // -- Portable -- *Not* hardened against timing attacks
 SI float reciprocal_alpha_times_255(float a) {
@@ -119,6 +154,11 @@ static void RGBA_to_rgbA_portable(uint32_t* dst, const uint32_t* src, int count)
 //                            defaults to round to even.
 //
 // Note: that vrndns_f32 is the single float version of vcvtnq_u32_f32.
+//
+// stx_skia: wasm SIMD128 and the autovectorized form round half to even, as x86-64 and ARMv8
+// do. n is in [0, 255] (unpremul_simulating_RP clamps it, and nothing it is computed from is
+// negative or NaN), so every form's conversion to an integer is exact. The scalar reference
+// profile keeps +0.5 and truncation (docs/ISA_PROFILES.md, "Vector approximations").
 
 SI uint32_t pixel_round_as_RP(float n) {
 #if defined(SK_ARM_HAS_NEON) && defined(SK_CPU_ARM64)
@@ -128,6 +168,19 @@ SI uint32_t pixel_round_as_RP(float n) {
     return vcvtq_u32_f32(vN)[0];
 #elif SK_CPU_X64_LEVEL >= SK_CPU_X64_LEVEL_SSE2 && (defined(__clang__) || !defined(_MSC_VER))
     return _mm_cvtps_epi32(__m128{n})[0];
+#elif defined(SK_CPU_WASM_SIMD128)
+    const v128_t vN = wasm_f32x4_splat(n);
+    const v128_t rounded = wasm_f32x4_nearest(vN);
+    const v128_t integer = wasm_i32x4_trunc_sat_f32x4(rounded);
+    const uint32_t result = (uint32_t)wasm_i32x4_extract_lane(integer, 0);
+    return result;
+#elif defined(STX_SKIA_AUTOVEC)
+    // Adding and then subtracting 1.5 * 2^23 rounds to an integer under the default rounding
+    // mode, half to even, exactly for |n| <= 2^22; two adds on every target, no library call.
+    const float shifted = n + 0x1.8p23f;
+    const float rounded = shifted - 0x1.8p23f;
+    const uint32_t result = (uint32_t)(int32_t)rounded;
+    return result;
 #else
     return (uint32_t)(n + 0.5f);
 #endif
@@ -285,6 +338,143 @@ static void inverted_CMYK_to_BGR1_portable(uint32_t* dst, const uint32_t* src, i
                | (uint32_t)   b <<  0;
     }
 }
+
+#if defined(STX_SKIA_AUTOVEC)
+// The compiler's portable vectors (GCC's and clang's vector_size) for the autovectorized blocks:
+// sixteen bytes, eight bytes, and eight 16-bit lanes. Bytes move in and out through std::memcpy,
+// so no alignment is needed.
+using AutovecBytes = uint8_t __attribute__((vector_size(16)));
+using AutovecHalfBytes = uint8_t __attribute__((vector_size(8)));
+using AutovecWords = uint16_t __attribute__((vector_size(16)));
+
+SI AutovecBytes opaque_bytes() {
+    const AutovecBytes bytes = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF,
+                                0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    return bytes;
+}
+
+// 0xFF in the alpha byte (the fourth) of each of four pixels.
+SI AutovecBytes alpha_mask_bytes() {
+    const AutovecBytes bytes = {0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF, 0, 0, 0, 0xFF};
+    return bytes;
+}
+
+// (x+127)/255 for x <= 255*255 in 16-bit lanes. With t = x+128, (t + (t>>8)) >> 8 equals
+// SSSE3's ((x+128)*257)>>16, and no lane exceeds 65407.
+SI AutovecWords div255_round_words(AutovecWords products) {
+    const AutovecWords t = products + 128;
+    const AutovecWords high = t >> 8;
+    const AutovecWords sum = t + high;
+    const AutovecWords quotient = sum >> 8;
+    return quotient;
+}
+
+// Each byte of colors scaled by the byte of multipliers in its place, (c*m+127)/255, in 16-bit
+// lanes (sixteen products, eight to a vector).
+SI AutovecBytes scale_bytes(AutovecBytes colors, AutovecBytes multipliers) {
+    const AutovecHalfBytes colors_low = __builtin_shufflevector(colors, colors, 0, 1, 2, 3, 4, 5, 6, 7);
+    const AutovecHalfBytes colors_high = __builtin_shufflevector(colors, colors, 8, 9, 10, 11, 12, 13, 14, 15);
+    const AutovecHalfBytes multipliers_low = __builtin_shufflevector(multipliers, multipliers, 0, 1, 2, 3, 4, 5, 6, 7);
+    const AutovecHalfBytes multipliers_high = __builtin_shufflevector(multipliers, multipliers, 8, 9, 10, 11, 12, 13, 14, 15);
+    const AutovecWords color_words_low = __builtin_convertvector(colors_low, AutovecWords);
+    const AutovecWords color_words_high = __builtin_convertvector(colors_high, AutovecWords);
+    const AutovecWords multiplier_words_low = __builtin_convertvector(multipliers_low, AutovecWords);
+    const AutovecWords multiplier_words_high = __builtin_convertvector(multipliers_high, AutovecWords);
+    const AutovecWords products_low = color_words_low * multiplier_words_low;
+    const AutovecWords products_high = color_words_high * multiplier_words_high;
+    const AutovecWords scaled_low = div255_round_words(products_low);
+    const AutovecWords scaled_high = div255_round_words(products_high);
+    const AutovecHalfBytes bytes_low = __builtin_convertvector(scaled_low, AutovecHalfBytes);
+    const AutovecHalfBytes bytes_high = __builtin_convertvector(scaled_high, AutovecHalfBytes);
+    const AutovecBytes scaled = __builtin_shufflevector(bytes_low, bytes_high,
+                                                        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    return scaled;
+}
+
+// Each pixel's fourth byte (alpha, or black) for its first three bytes, and 255 for the fourth.
+SI AutovecBytes fourth_byte_multipliers(AutovecBytes pixels) {
+    const AutovecBytes opaque = opaque_bytes();
+    const AutovecBytes multipliers = __builtin_shufflevector(pixels, opaque,
+                                                             3,3,3,16, 7,7,7,16, 11,11,11,16, 15,15,15,16);
+    return multipliers;
+}
+
+// The premultiplying swizzlers' four-pixel blocks. The plain loops vectorize, but on wasm they
+// divide by 255 lane by lane; here the division is adds and shifts. Alpha is scaled by 255,
+// which keeps it. dst and src hold 4*blocks pixels and may be the same.
+template <bool kSwapRB>
+static void premul_blocks(uint32_t* dst, const uint32_t* src, int blocks) {
+    for (int block = 0; block < blocks; block++) {
+        AutovecBytes pixels{};
+        std::memcpy(&pixels, src + 4*block, sizeof(pixels));
+        AutovecBytes colors{};
+        if constexpr (kSwapRB) {
+            colors = __builtin_shufflevector(pixels, pixels, 2,1,0,3, 6,5,4,7, 10,9,8,11, 14,13,12,15);
+        } else {
+            colors = pixels;
+        }
+        const AutovecBytes multipliers = fourth_byte_multipliers(pixels);
+        const AutovecBytes premultiplied = scale_bytes(colors, multipliers);
+        std::memcpy(dst + 4*block, &premultiplied, sizeof(premultiplied));
+    }
+}
+
+// The inverted CMYK swizzlers' four-pixel blocks, as premul_blocks: cyan, magenta and yellow
+// scaled by black into red, green and blue (blue, green and red for BGR1), and 255 scaled by
+// 255, which is 255, for alpha. dst and src hold 4*blocks pixels and may be the same.
+template <bool kBGR1>
+static void inverted_cmyk_blocks(uint32_t* dst, const uint32_t* src, int blocks) {
+    const AutovecBytes opaque = opaque_bytes();
+    for (int block = 0; block < blocks; block++) {
+        AutovecBytes pixels{};
+        std::memcpy(&pixels, src + 4*block, sizeof(pixels));
+        AutovecBytes colors{};
+        if constexpr (kBGR1) {
+            colors = __builtin_shufflevector(pixels, opaque, 2,1,0,16, 6,5,4,16, 10,9,8,16, 14,13,12,16);
+        } else {
+            colors = __builtin_shufflevector(pixels, opaque, 0,1,2,16, 4,5,6,16, 8,9,10,16, 12,13,14,16);
+        }
+        const AutovecBytes multipliers = fourth_byte_multipliers(pixels);
+        const AutovecBytes converted = scale_bytes(colors, multipliers);
+        std::memcpy(dst + 4*block, &converted, sizeof(converted));
+    }
+}
+
+// grayA_to_rgbA's eight-pixel blocks. The plain loop's stride-2 byte loads do not vectorize at
+// the x86-64 baseline (the cost model refuses them); here the grays and alphas are separated
+// by shuffles, widened, premultiplied and shuffled back. dst holds 8*blocks pixels and src
+// 16*blocks bytes.
+static void grayA_to_rgbA_blocks(uint32_t dst[], const uint8_t* src, int blocks) {
+    for (int block = 0; block < blocks; block++) {
+        const uint8_t* const block_src = src + 16*block;
+        uint32_t* const block_dst = dst + 8*block;
+        AutovecBytes ga{};
+        std::memcpy(&ga, block_src, sizeof(ga));
+
+        // Premultiply the eight grays in 16-bit lanes.
+        const AutovecHalfBytes grays = __builtin_shufflevector(ga, ga, 0, 2, 4, 6, 8, 10, 12, 14);
+        const AutovecHalfBytes alphas = __builtin_shufflevector(ga, ga, 1, 3, 5, 7, 9, 11, 13, 15);
+        const AutovecWords gray_words = __builtin_convertvector(grays, AutovecWords);
+        const AutovecWords alpha_words = __builtin_convertvector(alphas, AutovecWords);
+        const AutovecWords products = gray_words * alpha_words;
+        const AutovecWords scaled = div255_round_words(products);
+        const AutovecHalfBytes premultiplied = __builtin_convertvector(scaled, AutovecHalfBytes);
+        const AutovecBytes premultiplied_twice = __builtin_shufflevector(premultiplied, premultiplied,
+                                                                         0, 1, 2, 3, 4, 5, 6, 7,
+                                                                         0, 1, 2, 3, 4, 5, 6, 7);
+
+        // Premultiplied gray into red, green and blue (bytes 0-7); alpha from the source
+        // (bytes 17, 19, ... 31).
+        const AutovecBytes ggga_low = __builtin_shufflevector(premultiplied_twice, ga,
+                                                              0,0,0,17, 1,1,1,19, 2,2,2,21, 3,3,3,23);
+        const AutovecBytes ggga_high = __builtin_shufflevector(premultiplied_twice, ga,
+                                                               4,4,4,25, 5,5,5,27, 6,6,6,29, 7,7,7,31);
+
+        std::memcpy(block_dst + 0, &ggga_low, sizeof(ggga_low));
+        std::memcpy(block_dst + 4, &ggga_high, sizeof(ggga_high));
+    }
+}
+#endif
 
 #if defined(SK_ARM_HAS_NEON)
 // -- NEON -----------------------------------------------------------------------------------------
@@ -1570,8 +1760,292 @@ static void inverted_cmyk_to(Format format, uint32_t* dst, const uint32_t* src, 
     rgbA_to_BGRA_portable(dst, src, count);
 }
 
+#elif defined(SK_CPU_WASM_SIMD128)
+// -- wasm SIMD128 ---------------------------------------------------------------------------------
+// The SSSE3 forms' bytes from wasm's two-operand byte shuffle and 16-bit lanes. A kernel takes
+// whole vectors and leaves the tail to the portable code. Each scaled byte is (x*y+127)/255.
+
+// (x+127)/255 for x <= 255*255 in 16-bit lanes. With t = x+128, (t + (t>>8)) >> 8 equals
+// SSSE3's ((x+128)*257)>>16, and no lane exceeds 65407.
+SI v128_t div255_round(v128_t products) {
+    const v128_t t = wasm_i16x8_add(products, wasm_i16x8_splat(128));
+    const v128_t high = wasm_u16x8_shr(t, 8);
+    const v128_t sum = wasm_i16x8_add(t, high);
+    const v128_t quotient = wasm_u16x8_shr(sum, 8);
+    return quotient;
+}
+
+// Four pixels as eight 16-bit lanes of colors and of the multipliers that scale them, two
+// pixels to a vector. The scaled bytes, narrowed back to four pixels.
+SI v128_t scale_pixels(v128_t colors_low, v128_t colors_high,
+                       v128_t multipliers_low, v128_t multipliers_high) {
+    const v128_t products_low = wasm_i16x8_mul(colors_low, multipliers_low);
+    const v128_t products_high = wasm_i16x8_mul(colors_high, multipliers_high);
+    const v128_t scaled_low = div255_round(products_low);
+    const v128_t scaled_high = div255_round(products_high);
+    const v128_t pixels = wasm_u8x16_narrow_i16x8(scaled_low, scaled_high);
+    return pixels;
+}
+
+// Byte 16 of the second shuffle operand is 0 and byte 17 is 255: a shuffle index 16 makes a
+// lane's high byte zero, and 17 makes a lane 255.
+SI v128_t zero_and_opaque() {
+    const v128_t constants = wasm_u8x16_make(0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+    return constants;
+}
+
+// Multipliers: each pixel's alpha for its colors, and 255 for its alpha, which keeps it
+// ((a*255+127)/255 is a).
+SI v128_t alpha_multipliers_low(v128_t pixels) {
+    const v128_t constants = zero_and_opaque();
+    const v128_t multipliers = wasm_i8x16_shuffle(pixels, constants,
+                                                  3,16, 3,16, 3,16, 17,16,  7,16, 7,16, 7,16, 17,16);
+    return multipliers;
+}
+
+SI v128_t alpha_multipliers_high(v128_t pixels) {
+    const v128_t constants = zero_and_opaque();
+    const v128_t multipliers = wasm_i8x16_shuffle(pixels, constants,
+                                                  11,16, 11,16, 11,16, 17,16,  15,16, 15,16, 15,16, 17,16);
+    return multipliers;
+}
+
+static void premul_should_swapRB(bool kSwapRB, uint32_t* dst, const uint32_t* src, int count) {
+    const v128_t constants = zero_and_opaque();
+    while (count >= 4) {
+        const v128_t pixels = wasm_v128_load(src);
+
+        // Widen to 16-bit lanes, swapping red and blue if requested.
+        v128_t colors_low{};
+        v128_t colors_high{};
+        if (kSwapRB) {
+            colors_low = wasm_i8x16_shuffle(pixels, constants,
+                                            2,16, 1,16, 0,16, 3,16,  6,16, 5,16, 4,16, 7,16);
+            colors_high = wasm_i8x16_shuffle(pixels, constants,
+                                             10,16, 9,16, 8,16, 11,16,  14,16, 13,16, 12,16, 15,16);
+        } else {
+            colors_low = wasm_i8x16_shuffle(pixels, constants,
+                                            0,16, 1,16, 2,16, 3,16,  4,16, 5,16, 6,16, 7,16);
+            colors_high = wasm_i8x16_shuffle(pixels, constants,
+                                             8,16, 9,16, 10,16, 11,16,  12,16, 13,16, 14,16, 15,16);
+        }
+        const v128_t multipliers_low = alpha_multipliers_low(pixels);
+        const v128_t multipliers_high = alpha_multipliers_high(pixels);
+
+        // Premultiply.
+        const v128_t premultiplied = scale_pixels(colors_low, colors_high, multipliers_low, multipliers_high);
+        wasm_v128_store(dst, premultiplied);
+
+        src += 4;
+        dst += 4;
+        count -= 4;
+    }
+
+    // Call portable code to finish up the tail of [0,4) pixels.
+    decltype(&RGBA_to_bgrA_portable) proc = kSwapRB ? RGBA_to_bgrA_portable : RGBA_to_rgbA_portable;
+    proc(dst, src, count);
+}
+
+void RGBA_to_rgbA(uint32_t* dst, const uint32_t* src, int count) {
+    premul_should_swapRB(false, dst, src, count);
+}
+
+void RGBA_to_bgrA(uint32_t* dst, const uint32_t* src, int count) {
+    premul_should_swapRB(true, dst, src, count);
+}
+
+void RGBA_to_BGRA(uint32_t* dst, const uint32_t* src, int count) {
+    while (count >= 4) {
+        const v128_t rgba = wasm_v128_load(src);
+        const v128_t bgra = wasm_i8x16_shuffle(rgba, rgba, 2,1,0,3, 6,5,4,7, 10,9,8,11, 14,13,12,15);
+        wasm_v128_store(dst, bgra);
+
+        src += 4;
+        dst += 4;
+        count -= 4;
+    }
+
+    RGBA_to_BGRA_portable(dst, src, count);
+}
+
+void grayA_to_RGBA(uint32_t dst[], const uint8_t* src, int count) {
+    while (count >= 8) {
+        const v128_t ga = wasm_v128_load(src);
+
+        // Gray into red, green and blue; alpha stays.
+        const v128_t ggga_low = wasm_i8x16_shuffle(ga, ga, 0,0,0,1, 2,2,2,3, 4,4,4,5, 6,6,6,7);
+        const v128_t ggga_high = wasm_i8x16_shuffle(ga, ga, 8,8,8,9, 10,10,10,11, 12,12,12,13, 14,14,14,15);
+
+        wasm_v128_store(dst + 0, ggga_low);
+        wasm_v128_store(dst + 4, ggga_high);
+
+        src += 8*2;
+        dst += 8;
+        count -= 8;
+    }
+
+    grayA_to_RGBA_portable(dst, src, count);
+}
+
+void grayA_to_rgbA(uint32_t dst[], const uint8_t* src, int count) {
+    const v128_t zeros = wasm_i32x4_splat(0);
+    while (count >= 8) {
+        const v128_t ga = wasm_v128_load(src);
+
+        // Premultiply the eight grays in 16-bit lanes.
+        const v128_t gray = wasm_i8x16_shuffle(ga, zeros, 0,16, 2,16, 4,16, 6,16, 8,16, 10,16, 12,16, 14,16);
+        const v128_t alpha = wasm_i8x16_shuffle(ga, zeros, 1,16, 3,16, 5,16, 7,16, 9,16, 11,16, 13,16, 15,16);
+        const v128_t products = wasm_i16x8_mul(gray, alpha);
+        const v128_t scaled = div255_round(products);
+        const v128_t premultiplied = wasm_u8x16_narrow_i16x8(scaled, scaled);
+
+        // Premultiplied gray into red, green and blue (bytes 0-7); alpha from the source
+        // (bytes 17, 19, ... 31).
+        const v128_t ggga_low = wasm_i8x16_shuffle(premultiplied, ga,
+                                                   0,0,0,17, 1,1,1,19, 2,2,2,21, 3,3,3,23);
+        const v128_t ggga_high = wasm_i8x16_shuffle(premultiplied, ga,
+                                                    4,4,4,25, 5,5,5,27, 6,6,6,29, 7,7,7,31);
+
+        wasm_v128_store(dst + 0, ggga_low);
+        wasm_v128_store(dst + 4, ggga_high);
+
+        src += 8*2;
+        dst += 8;
+        count -= 8;
+    }
+
+    grayA_to_rgbA_portable(dst, src, count);
+}
+
+enum Format { kRGB1, kBGR1 };
+static void inverted_cmyk_to(Format format, uint32_t* dst, const uint32_t* src, int count) {
+    const v128_t constants = zero_and_opaque();
+    while (count >= 4) {
+        const v128_t pixels = wasm_v128_load(src);
+
+        // Cyan, magenta and yellow scaled by black, as red, green and blue (blue, green and red
+        // for BGR1). The fourth lane is 255 scaled by 255, which is 255.
+        v128_t colors_low{};
+        v128_t colors_high{};
+        if (kBGR1 == format) {
+            colors_low = wasm_i8x16_shuffle(pixels, constants,
+                                            2,16, 1,16, 0,16, 17,16,  6,16, 5,16, 4,16, 17,16);
+            colors_high = wasm_i8x16_shuffle(pixels, constants,
+                                             10,16, 9,16, 8,16, 17,16,  14,16, 13,16, 12,16, 17,16);
+        } else {
+            colors_low = wasm_i8x16_shuffle(pixels, constants,
+                                            0,16, 1,16, 2,16, 17,16,  4,16, 5,16, 6,16, 17,16);
+            colors_high = wasm_i8x16_shuffle(pixels, constants,
+                                             8,16, 9,16, 10,16, 17,16,  12,16, 13,16, 14,16, 17,16);
+        }
+        const v128_t multipliers_low = alpha_multipliers_low(pixels);
+        const v128_t multipliers_high = alpha_multipliers_high(pixels);
+
+        const v128_t converted = scale_pixels(colors_low, colors_high, multipliers_low, multipliers_high);
+        wasm_v128_store(dst, converted);
+
+        src += 4;
+        dst += 4;
+        count -= 4;
+    }
+
+    decltype(&inverted_CMYK_to_BGR1_portable) proc = (kBGR1 == format) ? inverted_CMYK_to_BGR1_portable : inverted_CMYK_to_RGB1_portable;
+    proc(dst, src, count);
+}
+
+void inverted_CMYK_to_RGB1(uint32_t dst[], const uint32_t* src, int count) {
+    inverted_cmyk_to(kRGB1, dst, src, count);
+}
+
+void inverted_CMYK_to_BGR1(uint32_t dst[], const uint32_t* src, int count) {
+    inverted_cmyk_to(kBGR1, dst, src, count);
+}
+
+// One channel of four pixels (the byte at `shift`) as floats.
+SI v128_t channel_as_float(v128_t pixels, uint32_t shift) {
+    const v128_t shifted = wasm_u32x4_shr(pixels, shift);
+    const v128_t channel = wasm_v128_and(shifted, wasm_i32x4_splat(0xFF));
+    const v128_t value = wasm_f32x4_convert_i32x4(channel);
+    return value;
+}
+
+// unpremul_simulating_RP in four lanes, with its operations in its order: x86 divides, so
+// reciprocalA is a quotient; std::min(255.0f, x) is x < 255 ? x : 255, which is
+// pmin(255, x); f32x4.nearest rounds half to even, as _mm_cvtps_epi32 does.
+SI v128_t unpremul_lanes(v128_t reciprocalA, v128_t c) {
+    const v128_t normalizedC = wasm_f32x4_mul(c, wasm_f32x4_splat(1.0f / 255.0f));
+    const v128_t divided = wasm_f32x4_mul(normalizedC, reciprocalA);
+    const v128_t denormalized = wasm_f32x4_mul(divided, wasm_f32x4_splat(255.0f));
+    const v128_t answer = wasm_f32x4_pmin(wasm_f32x4_splat(255.0f), denormalized);
+    const v128_t rounded = wasm_f32x4_nearest(answer);
+    const v128_t integer = wasm_i32x4_trunc_sat_f32x4(rounded);
+    return integer;
+}
+
+template <bool swapRB>
+static void common_rgbA_to_RGBA(uint32_t* dst, const uint32_t* src, int count) {
+    // As NEON: the vector code only when simulating RP; the quick code is the portable loop.
+    if constexpr (!kFastUnpremul) {
+        while (count >= 4) {
+            const v128_t pixels = wasm_v128_load(src);
+
+            // 1/a, or 0 where a is 0, as reciprocal_alpha computes it.
+            const v128_t alphaBits = wasm_u32x4_shr(pixels, 24);
+            const v128_t a = wasm_f32x4_convert_i32x4(alphaBits);
+            const v128_t normalizedA = wasm_f32x4_mul(a, wasm_f32x4_splat(1.0f / 255.0f));
+            const v128_t quotient = wasm_f32x4_div(wasm_f32x4_splat(1.0f), normalizedA);
+            const v128_t nonzero = wasm_f32x4_ne(normalizedA, wasm_f32x4_splat(0.0f));
+            const v128_t reciprocalA = wasm_v128_and(nonzero, quotient);
+
+            const v128_t c00 = unpremul_lanes(reciprocalA, channel_as_float(pixels, 0));
+            const v128_t c08 = unpremul_lanes(reciprocalA, channel_as_float(pixels, 8));
+            const v128_t c16 = unpremul_lanes(reciprocalA, channel_as_float(pixels, 16));
+
+            // rgbA_to_CCCA's packing; swapping red and blue exchanges bytes 0 and 2.
+            const v128_t alpha = wasm_i32x4_shl(alphaBits, 24);
+            const v128_t green = wasm_i32x4_shl(c08, 8);
+            v128_t low{};
+            v128_t high{};
+            if constexpr (swapRB) {
+                low = c16;
+                high = wasm_i32x4_shl(c00, 16);
+            } else {
+                low = c00;
+                high = wasm_i32x4_shl(c16, 16);
+            }
+            const v128_t alpha_green = wasm_v128_or(alpha, green);
+            const v128_t low_high = wasm_v128_or(low, high);
+            const v128_t unpremultiplied = wasm_v128_or(alpha_green, low_high);
+            wasm_v128_store(dst, unpremultiplied);
+
+            src += 4;
+            dst += 4;
+            count -= 4;
+        }
+    }
+
+    // Handle the tail. Count will be < 4.
+    if constexpr (swapRB) {
+        rgbA_to_BGRA_portable(dst, src, count);
+    } else {
+        rgbA_to_RGBA_portable(dst, src, count);
+    }
+}
+
+void rgbA_to_RGBA(uint32_t* dst, const uint32_t* src, int count) {
+    common_rgbA_to_RGBA</*swapRB=*/false>(dst, src, count);
+}
+
+void rgbA_to_BGRA(uint32_t* dst, const uint32_t* src, int count) {
+    common_rgbA_to_RGBA</*swapRB=*/true>(dst, src, count);
+}
+
 #else
-// -- No Opts --------------------------------------------------------------------------------------
+// -- Portable -------------------------------------------------------------------------------------
+// The scalar reference profile, and the autovectorized form (STX_SKIA_AUTOVEC): plain counted
+// loops, which vectorize on x86-64, arm64 and wasm. The autovectorized form runs the
+// premultiplying, grayA_to_rgbA and CMYK swizzlers in whole-vector blocks (above), and the
+// plain loops for the tails.
 
 void rgbA_to_RGBA(uint32_t* dst, const uint32_t* src, int count) {
     rgbA_to_RGBA_portable(dst, src, count);
@@ -1582,11 +2056,23 @@ void rgbA_to_BGRA(uint32_t* dst, const uint32_t* src, int count) {
 }
 
 void RGBA_to_rgbA(uint32_t* dst, const uint32_t* src, int count) {
+#if defined(STX_SKIA_AUTOVEC)
+    const int blocks = count / 4;
+    premul_blocks</*kSwapRB=*/false>(dst, src, blocks);
+    RGBA_to_rgbA_portable(dst + 4*blocks, src + 4*blocks, count - 4*blocks);
+#else
     RGBA_to_rgbA_portable(dst, src, count);
+#endif
 }
 
 void RGBA_to_bgrA(uint32_t* dst, const uint32_t* src, int count) {
+#if defined(STX_SKIA_AUTOVEC)
+    const int blocks = count / 4;
+    premul_blocks</*kSwapRB=*/true>(dst, src, blocks);
+    RGBA_to_bgrA_portable(dst + 4*blocks, src + 4*blocks, count - 4*blocks);
+#else
     RGBA_to_bgrA_portable(dst, src, count);
+#endif
 }
 
 void RGBA_to_BGRA(uint32_t* dst, const uint32_t* src, int count) {
@@ -1598,17 +2084,36 @@ void grayA_to_RGBA(uint32_t dst[], const uint8_t* src, int count) {
 }
 
 void grayA_to_rgbA(uint32_t dst[], const uint8_t* src, int count) {
+#if defined(STX_SKIA_AUTOVEC)
+    const int blocks = count / 8;
+    grayA_to_rgbA_blocks(dst, src, blocks);
+    grayA_to_rgbA_portable(dst + 8*blocks, src + 16*blocks, count - 8*blocks);
+#else
     grayA_to_rgbA_portable(dst, src, count);
+#endif
 }
 
 void inverted_CMYK_to_RGB1(uint32_t dst[], const uint32_t* src, int count) {
+#if defined(STX_SKIA_AUTOVEC)
+    const int blocks = count / 4;
+    inverted_cmyk_blocks</*kBGR1=*/false>(dst, src, blocks);
+    inverted_CMYK_to_RGB1_portable(dst + 4*blocks, src + 4*blocks, count - 4*blocks);
+#else
     inverted_CMYK_to_RGB1_portable(dst, src, count);
+#endif
 }
 
 void inverted_CMYK_to_BGR1(uint32_t dst[], const uint32_t* src, int count) {
+#if defined(STX_SKIA_AUTOVEC)
+    const int blocks = count / 4;
+    inverted_cmyk_blocks</*kBGR1=*/true>(dst, src, blocks);
+    inverted_CMYK_to_BGR1_portable(dst + 4*blocks, src + 4*blocks, count - 4*blocks);
+#else
     inverted_CMYK_to_BGR1_portable(dst, src, count);
+#endif
 }
 #endif
+
 
 // Basically as above, but we found no benefit from AVX-512 for gray_to_RGB1.
 static void gray_to_RGB1_portable(uint32_t dst[], const uint8_t* src, int count) {
@@ -1781,6 +2286,64 @@ static void gray_to_RGB1_portable(uint32_t dst[], const uint8_t* src, int count)
             __lsx_vst(ggga1, dst, 16);
             __lsx_vst(ggga2, dst, 32);
             __lsx_vst(ggga3, dst, 48);
+
+            src += 16;
+            dst += 16;
+            count -= 16;
+        }
+        gray_to_RGB1_portable(dst, src, count);
+    }
+#elif defined(SK_CPU_WASM_SIMD128)
+    void gray_to_RGB1(uint32_t dst[], const uint8_t* src, int count) {
+        const v128_t alphas = wasm_i8x16_splat((int8_t) 0xFF);
+        while (count >= 16) {
+            const v128_t grays = wasm_v128_load(src);
+
+            // Each gray three times, then an opaque alpha (byte 16, of alphas).
+            const v128_t ggga0 = wasm_i8x16_shuffle(grays, alphas,
+                                                    0,0,0,16, 1,1,1,16, 2,2,2,16, 3,3,3,16);
+            const v128_t ggga1 = wasm_i8x16_shuffle(grays, alphas,
+                                                    4,4,4,16, 5,5,5,16, 6,6,6,16, 7,7,7,16);
+            const v128_t ggga2 = wasm_i8x16_shuffle(grays, alphas,
+                                                    8,8,8,16, 9,9,9,16, 10,10,10,16, 11,11,11,16);
+            const v128_t ggga3 = wasm_i8x16_shuffle(grays, alphas,
+                                                    12,12,12,16, 13,13,13,16, 14,14,14,16, 15,15,15,16);
+
+            wasm_v128_store(dst +  0, ggga0);
+            wasm_v128_store(dst +  4, ggga1);
+            wasm_v128_store(dst +  8, ggga2);
+            wasm_v128_store(dst + 12, ggga3);
+
+            src += 16;
+            dst += 16;
+            count -= 16;
+        }
+        gray_to_RGB1_portable(dst, src, count);
+    }
+#elif defined(STX_SKIA_AUTOVEC)
+    // The plain loop's widening of bytes to words vectorizes poorly; whole vectors of bytes
+    // and a two-operand shuffle are unpacks on SSE2, zips or a table lookup on arm64, and one
+    // i8x16.shuffle on wasm.
+    void gray_to_RGB1(uint32_t dst[], const uint8_t* src, int count) {
+        const AutovecBytes alphas = opaque_bytes();
+        while (count >= 16) {
+            AutovecBytes grays{};
+            std::memcpy(&grays, src, sizeof(grays));
+
+            // Each gray three times, then an opaque alpha (byte 16, of alphas).
+            const AutovecBytes ggga0 = __builtin_shufflevector(grays, alphas,
+                                                               0,0,0,16, 1,1,1,16, 2,2,2,16, 3,3,3,16);
+            const AutovecBytes ggga1 = __builtin_shufflevector(grays, alphas,
+                                                               4,4,4,16, 5,5,5,16, 6,6,6,16, 7,7,7,16);
+            const AutovecBytes ggga2 = __builtin_shufflevector(grays, alphas,
+                                                               8,8,8,16, 9,9,9,16, 10,10,10,16, 11,11,11,16);
+            const AutovecBytes ggga3 = __builtin_shufflevector(grays, alphas,
+                                                               12,12,12,16, 13,13,13,16, 14,14,14,16, 15,15,15,16);
+
+            std::memcpy(dst +  0, &ggga0, sizeof(ggga0));
+            std::memcpy(dst +  4, &ggga1, sizeof(ggga1));
+            std::memcpy(dst +  8, &ggga2, sizeof(ggga2));
+            std::memcpy(dst + 12, &ggga3, sizeof(ggga3));
 
             src += 16;
             dst += 16;
@@ -2005,6 +2568,117 @@ static void RGB_to_BGR1_portable(uint32_t dst[], const uint8_t* src, int count) 
         insert_alpha_should_swaprb(false, dst, src, count);
     }
     /*not static*/ inline void RGB_to_BGR1(uint32_t dst[], const uint8_t* src, int count) {
+        insert_alpha_should_swaprb(true, dst, src, count);
+    }
+#elif defined(SK_CPU_WASM_SIMD128)
+    // Sixteen pixels from three whole vectors (48 bytes, so nothing past the pixels is read).
+    // Each output vector takes its four pixels from one or two of them, and alphaMask makes
+    // the fourth byte of each 255.
+    static void insert_alpha_should_swaprb(bool kSwapRB,
+                                           uint32_t dst[], const uint8_t* src, int count) {
+        const v128_t alphaMask = wasm_i32x4_splat((int32_t) 0xFF000000);
+        while (count >= 16) {
+            const v128_t rgb0 = wasm_v128_load(src +  0);
+            const v128_t rgb1 = wasm_v128_load(src + 16);
+            const v128_t rgb2 = wasm_v128_load(src + 32);
+
+            // Byte 0 stands where the alpha goes; alphaMask replaces it.
+            v128_t rgbx0{};
+            v128_t rgbx1{};
+            v128_t rgbx2{};
+            v128_t rgbx3{};
+            if (kSwapRB) {
+                rgbx0 = wasm_i8x16_shuffle(rgb0, rgb0, 2,1,0,0, 5,4,3,0, 8,7,6,0, 11,10,9,0);
+                rgbx1 = wasm_i8x16_shuffle(rgb0, rgb1, 14,13,12,0, 17,16,15,0, 20,19,18,0, 23,22,21,0);
+                rgbx2 = wasm_i8x16_shuffle(rgb1, rgb2, 10,9,8,0, 13,12,11,0, 16,15,14,0, 19,18,17,0);
+                rgbx3 = wasm_i8x16_shuffle(rgb2, rgb2, 6,5,4,0, 9,8,7,0, 12,11,10,0, 15,14,13,0);
+            } else {
+                rgbx0 = wasm_i8x16_shuffle(rgb0, rgb0, 0,1,2,0, 3,4,5,0, 6,7,8,0, 9,10,11,0);
+                rgbx1 = wasm_i8x16_shuffle(rgb0, rgb1, 12,13,14,0, 15,16,17,0, 18,19,20,0, 21,22,23,0);
+                rgbx2 = wasm_i8x16_shuffle(rgb1, rgb2, 8,9,10,0, 11,12,13,0, 14,15,16,0, 17,18,19,0);
+                rgbx3 = wasm_i8x16_shuffle(rgb2, rgb2, 4,5,6,0, 7,8,9,0, 10,11,12,0, 13,14,15,0);
+            }
+            const v128_t rgba0 = wasm_v128_or(rgbx0, alphaMask);
+            const v128_t rgba1 = wasm_v128_or(rgbx1, alphaMask);
+            const v128_t rgba2 = wasm_v128_or(rgbx2, alphaMask);
+            const v128_t rgba3 = wasm_v128_or(rgbx3, alphaMask);
+
+            wasm_v128_store(dst +  0, rgba0);
+            wasm_v128_store(dst +  4, rgba1);
+            wasm_v128_store(dst +  8, rgba2);
+            wasm_v128_store(dst + 12, rgba3);
+
+            src += 16*3;
+            dst += 16;
+            count -= 16;
+        }
+
+        // Call portable code to finish up the tail of [0,16) pixels.
+        decltype(&RGB_to_BGR1_portable) proc = kSwapRB ? RGB_to_BGR1_portable : RGB_to_RGB1_portable;
+        proc(dst, src, count);
+    }
+
+    void RGB_to_RGB1(uint32_t dst[], const uint8_t* src, int count) {
+        insert_alpha_should_swaprb(false, dst, src, count);
+    }
+    void RGB_to_BGR1(uint32_t dst[], const uint8_t* src, int count) {
+        insert_alpha_should_swaprb(true, dst, src, count);
+    }
+#elif defined(STX_SKIA_AUTOVEC)
+    // The plain loops' stride-3 loads do not vectorize (the cost model refuses them). As the
+    // wasm block: sixteen pixels from three whole vectors (48 bytes, nothing past the pixels
+    // is read), each output vector shuffled from one or two of them, the alpha byte or-ed in.
+    static void insert_alpha_should_swaprb(bool kSwapRB,
+                                           uint32_t dst[], const uint8_t* src, int count) {
+        const AutovecBytes alphaMask = alpha_mask_bytes();
+        while (count >= 16) {
+            AutovecBytes rgb0{};
+            AutovecBytes rgb1{};
+            AutovecBytes rgb2{};
+            std::memcpy(&rgb0, src +  0, sizeof(rgb0));
+            std::memcpy(&rgb1, src + 16, sizeof(rgb1));
+            std::memcpy(&rgb2, src + 32, sizeof(rgb2));
+
+            // Byte 0 stands where the alpha goes; alphaMask replaces it.
+            AutovecBytes rgbx0{};
+            AutovecBytes rgbx1{};
+            AutovecBytes rgbx2{};
+            AutovecBytes rgbx3{};
+            if (kSwapRB) {
+                rgbx0 = __builtin_shufflevector(rgb0, rgb0, 2,1,0,0, 5,4,3,0, 8,7,6,0, 11,10,9,0);
+                rgbx1 = __builtin_shufflevector(rgb0, rgb1, 14,13,12,0, 17,16,15,0, 20,19,18,0, 23,22,21,0);
+                rgbx2 = __builtin_shufflevector(rgb1, rgb2, 10,9,8,0, 13,12,11,0, 16,15,14,0, 19,18,17,0);
+                rgbx3 = __builtin_shufflevector(rgb2, rgb2, 6,5,4,0, 9,8,7,0, 12,11,10,0, 15,14,13,0);
+            } else {
+                rgbx0 = __builtin_shufflevector(rgb0, rgb0, 0,1,2,0, 3,4,5,0, 6,7,8,0, 9,10,11,0);
+                rgbx1 = __builtin_shufflevector(rgb0, rgb1, 12,13,14,0, 15,16,17,0, 18,19,20,0, 21,22,23,0);
+                rgbx2 = __builtin_shufflevector(rgb1, rgb2, 8,9,10,0, 11,12,13,0, 14,15,16,0, 17,18,19,0);
+                rgbx3 = __builtin_shufflevector(rgb2, rgb2, 4,5,6,0, 7,8,9,0, 10,11,12,0, 13,14,15,0);
+            }
+            const AutovecBytes rgba0 = rgbx0 | alphaMask;
+            const AutovecBytes rgba1 = rgbx1 | alphaMask;
+            const AutovecBytes rgba2 = rgbx2 | alphaMask;
+            const AutovecBytes rgba3 = rgbx3 | alphaMask;
+
+            std::memcpy(dst +  0, &rgba0, sizeof(rgba0));
+            std::memcpy(dst +  4, &rgba1, sizeof(rgba1));
+            std::memcpy(dst +  8, &rgba2, sizeof(rgba2));
+            std::memcpy(dst + 12, &rgba3, sizeof(rgba3));
+
+            src += 16*3;
+            dst += 16;
+            count -= 16;
+        }
+
+        // Call portable code to finish up the tail of [0,16) pixels.
+        decltype(&RGB_to_BGR1_portable) proc = kSwapRB ? RGB_to_BGR1_portable : RGB_to_RGB1_portable;
+        proc(dst, src, count);
+    }
+
+    void RGB_to_RGB1(uint32_t dst[], const uint8_t* src, int count) {
+        insert_alpha_should_swaprb(false, dst, src, count);
+    }
+    void RGB_to_BGR1(uint32_t dst[], const uint8_t* src, int count) {
         insert_alpha_should_swaprb(true, dst, src, count);
     }
 #else

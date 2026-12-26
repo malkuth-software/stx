@@ -1,5 +1,5 @@
 {
-  "compiler": "Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80)",
+  "compiler": "Ubuntu clang version 21.1.8 (SIMD and rotation recordings), Ubuntu clang version 22.1.8 (++20260714014902+ca7933e47d3a-1~exp1~20260714135019.80) (unchanged recordings)",
   "files": {
     "aa-scan-clip-cuts.raw": "a2e094e0535b1b7aa2571054e5e443514938d4a239bbef4f224e561396caea01",
     "aa-scan-converters.raw": "9d5660ced7bc0db0e08345a58754fff83d301a35d4be9f85d21036e6126f1efe",
@@ -11,7 +11,7 @@
     "blitters.raw": "0b1f1a208e757fe474e57e7d1121c2a5dd47d079077cd4e7fa7bdf8f57cf3406",
     "block-list-core.raw": "1d65eb68460114f35663b2e1409d67bf7d1d07b87feacb54518b8b7b5c708b4b",
     "buffer-core.raw": "358c4be71023b10c3c0362c40ac02509eedada0c9d390e4df40c213f899a297e",
-    "canvas-device.raw": "7c199c1c13734ba524376319c87c56911b0550572c213e8b43d6ab0cdc4d2839",
+    "canvas-device.raw": "fa64bd0984bbfbf99e9387b2daad7b05d793f0c6a6a19012eb0e45476591c97c",
     "color-adjustments.raw": "f0e3d7f9d0b8ee84175d2d47b5300a125b06e27235ab48a8bb023e2fc643ab59",
     "color-composition.raw": "42f4282634c3631c3e96c15bde402befccfcb00ddee416d01e4fb7e784e68a7b",
     "color-plans-corrected.raw": "6e6f445af98cee69b9927b093cd5306ca7d4d3d83a1c5ee10536e20bdf30378d",
@@ -23,7 +23,7 @@
     "fixed-limits.raw": "cad392f673ead971e57157df7d131d441982396eae62b44c08928de934835d3a",
     "flattenable.raw": "035b893f1aedab64f9894167b116f46c6b7d7850c74b698f5bbb68a16b3e7582",
     "geometry-primitives.raw": "db5742ce33225018224579cd5abdabc5588592bbcad365e458284031f718e52f",
-    "gradient-geometry.raw": "a5f5d3072b5ce2035c125425e98f5b4c40a2ece1ecc4b65e35303b82993b7492",
+    "gradient-geometry.raw": "dee9971913daf303f43d3bd6551c2054ca1debf575417b62e5c8b6a296d86928",
     "image-sampling-corrected.raw": "e0729a653057fcc05c22601902b2df08bfcac17f02f1d31de4bf002075e88f9f",
     "image-sampling.raw": "4db54f50c487e81035e890caf8d5204d6627d1cce7cc25420c4b0ab813daee60",
     "image-subsets.raw": "919570af05193f84c4b3f9fb0a6e46e9e6c55f7b09ff2d0845857c363fd9968c",
@@ -37,7 +37,7 @@
     "mask.raw": "8911aa9cfed5b9f9ff9f8e4a0bd9af3a018227bfaba0f119546228ed22acd4a5",
     "matrix-invert-small.raw": "a82cb0aed50c024eb43e7abbe008ef4767041c8169ee6df04f93d07e16ebb795",
     "matrix-invert.raw": "a1982bbd154c0bdf8d89563aba3a86150adfa5a1f1300c41a20c26e648113217",
-    "matrix-transforms.raw": "90ac921eaa7401520ed8377b780942eca0d9176e1ea2d8436c02e0036c869774",
+    "matrix-transforms.raw": "f0d4a147e2452ddefd6b2d2e8a50e219611e18cf29c7343ce8b380a1fbae6f41",
     "memset.raw": "46904a2a7f99b2a61f6fbdc4d4878b671aef301441747f3dc99b36d6776954b8",
     "numeric-core.raw": "71e11ae995434e41efde7d6f09cb0a891de35d03896a1ab7d04cfbae26b4fcf0",
     "paint.raw": "e63d7d4573272af19ee64e2852c41f5d038e23711d08b45e6c71b5ff950efe65",

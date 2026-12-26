@@ -12,6 +12,8 @@
 #include "src/core/SkMSAN.h"
 #include "src/core/SkVx.h"
 
+#include <cstring>
+
 // Helpers for blit_row_s32a_opaque(),
 // then blit_row_s32a_opaque() itself,
 // then unrelated blit_row_color32() at the bottom.
@@ -91,29 +93,78 @@
 #if defined(SK_ARM_HAS_NEON)
     #include <arm_neon.h>
 
-    // SkMulDiv255Round() applied to each lane.
-    static inline uint8x8_t SkMulDiv255Round_neon8(uint8x8_t x, uint8x8_t y) {
-        uint16x8_t prod = vmull_u8(x, y);
-        return vraddhn_u16(prod, vrshrq_n_u16(prod, 8));
+    // Match SSE2's floor(d * (256 - a) / 256) without representing
+    // 256 in a byte. Subtract a*d from d<<8 and keep the high byte.
+    static inline uint8x8_t destination_share_neon8(const uint8x8_t alpha, const uint8x8_t dst) {
+        const uint16x8_t product = vmull_u8(alpha, dst);
+        const uint16x8_t full = vshll_n_u8(dst, 8);
+        const uint8x8_t share = vsubhn_u16(full, product);
+        return share;
     }
 
-    static inline uint8x8x4_t SkPMSrcOver_neon8(uint8x8x4_t dst, uint8x8x4_t src) {
-        uint8x8_t nalphas = vmvn_u8(src.val[3]);  // 256 - alpha
-        return {
-            vqadd_u8(src.val[0], SkMulDiv255Round_neon8(nalphas,  dst.val[0])),
-            vqadd_u8(src.val[1], SkMulDiv255Round_neon8(nalphas,  dst.val[1])),
-            vqadd_u8(src.val[2], SkMulDiv255Round_neon8(nalphas,  dst.val[2])),
-            vqadd_u8(src.val[3], SkMulDiv255Round_neon8(nalphas,  dst.val[3])),
-        };
+    static inline uint8x8x4_t SkPMSrcOver_neon8(const uint8x8x4_t dst, const uint8x8x4_t src) {
+        const uint8x8_t alpha = src.val[3];
+        uint8x8x4_t result{};
+        for (int channel = 0; channel < 4; ++channel) {
+            const uint8x8_t share = destination_share_neon8(alpha, dst.val[channel]);
+            result.val[channel] = vqadd_u8(src.val[channel], share);
+        }
+        return result;
     }
 
     // Variant assuming dst and src contain the color components of two consecutive pixels.
-    static inline uint8x8_t SkPMSrcOver_neon2(uint8x8_t dst, uint8x8_t src) {
+    static inline uint8x8_t SkPMSrcOver_neon2(const uint8x8_t dst, const uint8x8_t src) {
         const uint8x8_t alpha_indices = vcreate_u8(0x0707070703030303);
-        uint8x8_t nalphas = vmvn_u8(vtbl1_u8(src, alpha_indices));
-        return vqadd_u8(src, SkMulDiv255Round_neon8(nalphas, dst));
+        const uint8x8_t alpha = vtbl1_u8(src, alpha_indices);
+        const uint8x8_t share = destination_share_neon8(alpha, dst);
+        const uint8x8_t result = vqadd_u8(src, share);
+        return result;
     }
 
+#endif
+
+#if defined(SK_CPU_WASM_SIMD128)
+    #include <wasm_simd128.h>
+
+    // stx: SkPMSrcOver_SSE2 in wasm SIMD128, operation for operation (wasm_v128_andnot(a, b) is
+    // a & ~b, the reverse of _mm_andnot_si128's operand order).
+    static inline v128_t SkPMSrcOver_wasm128(v128_t src, v128_t dst) {
+        const v128_t scale = wasm_i32x4_sub(wasm_i32x4_splat(256), wasm_u32x4_shr(src, 24));
+        const v128_t scale_x2 = wasm_v128_or(wasm_i32x4_shl(scale, 16), scale);
+        const v128_t mask = wasm_i32x4_splat(0x00ff00ff);
+
+        v128_t rb = wasm_v128_and(mask, dst);
+        rb = wasm_i16x8_mul(rb, scale_x2);
+        rb = wasm_u16x8_shr(rb, 8);
+
+        v128_t ga = wasm_u16x8_shr(dst, 8);
+        ga = wasm_i16x8_mul(ga, scale_x2);
+        ga = wasm_v128_andnot(ga, mask);
+
+        return wasm_u8x16_add_sat(src, wasm_v128_or(rb, ga));
+    }
+#endif
+
+#if defined(STX_SKIA_AUTOVEC)
+    // All targets use the same truncated destination share, including
+    // the scalar tail. Saturation keeps noncanonical input channels local.
+    static inline void SkPMSrcOver_autovec(SkPMColor* dst, const SkPMColor* src, int len) {
+        for (int index = 0; index < len; ++index) {
+            uint8_t source[4]{};
+            uint8_t target[4]{};
+            uint8_t blended[4]{};
+            std::memcpy(source, src + index, sizeof(source));
+            std::memcpy(target, dst + index, sizeof(target));
+            const uint16_t remaining = static_cast<uint16_t>(256U - source[SK_A32_SHIFT / 8]);
+            for (int channel = 0; channel < 4; ++channel) {
+                const uint16_t product = static_cast<uint16_t>(target[channel] * remaining);
+                const uint16_t share = static_cast<uint16_t>(product >> 8);
+                const uint16_t sum = static_cast<uint16_t>(source[channel] + share);
+                blended[channel] = static_cast<uint8_t>(sum < 255U ? sum : 255U);
+            }
+            std::memcpy(dst + index, blended, sizeof(blended));
+        }
+    }
 #endif
 
 #if SK_CPU_LSX_LEVEL >= SK_CPU_LSX_LEVEL_LASX
@@ -229,6 +280,20 @@ inline void blit_row_s32a_opaque(SkPMColor* dst, const SkPMColor* src, int len, 
         dst += 4;
         len -= 4;
     }
+#endif
+
+#if defined(SK_CPU_WASM_SIMD128)
+    while (len >= 4) {
+        wasm_v128_store(dst, SkPMSrcOver_wasm128(wasm_v128_load(src), wasm_v128_load(dst)));
+        src += 4;
+        dst += 4;
+        len -= 4;
+    }
+#endif
+
+#if defined(STX_SKIA_AUTOVEC)
+    SkPMSrcOver_autovec(dst, src, len);
+    return;
 #endif
 
     while (len-- > 0) {

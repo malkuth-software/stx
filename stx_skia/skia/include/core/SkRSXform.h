@@ -34,9 +34,14 @@ struct SK_API SkRSXform {
      */
     static SkRSXform MakeFromRadians(SkScalar scale, SkScalar radians, SkScalar tx, SkScalar ty,
                                      SkScalar ax, SkScalar ay) {
-        const SkScalar s = SkScalarSin(radians) * scale;
-        const SkScalar c = SkScalarCos(radians) * scale;
-        return Make(c, s, tx + -c * ax + s * ay, ty + -s * ax - c * ay);
+        // Use the same unit rotation precision as SkMatrix::setRotate.
+        const double angle = static_cast<double>(radians);
+        const SkScalar sine = static_cast<SkScalar>(std::sin(angle));
+        const SkScalar cosine = static_cast<SkScalar>(std::cos(angle));
+        const SkScalar s = sine * scale;
+        const SkScalar c = cosine * scale;
+        const SkRSXform result = Make(c, s, tx + -c * ax + s * ay, ty + -s * ax - c * ay);
+        return result;
     }
 
     SkScalar fSCos;

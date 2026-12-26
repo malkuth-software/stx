@@ -56,7 +56,12 @@ bool SkConicalGradient::FocalData::set(SkScalar r0, SkScalar r1, SkMatrix* matri
     if (isFocalOnCircle()) {
         (*matrix).postScale(0.5, 0.5);
     } else {
-        (*matrix).postScale(fR1 / (fR1 * fR1 - 1), 1 / sqrt(SkScalarAbs(fR1 * fR1 - 1)));
+        // Keep both scales in float. The global sqrt overload differs
+        // between C libraries, shifting some conical gradients by one byte.
+        const float denominator = fR1 * fR1 - 1.0f;
+        const float scaleX = fR1 / denominator;
+        const float scaleY = 1.0f / std::sqrt(SkScalarAbs(denominator));
+        (*matrix).postScale(scaleX, scaleY);
     }
     (*matrix).postScale(SkScalarAbs(1 - fFocalX), SkScalarAbs(1 - fFocalX));  // scale |1 - f|
     return true;
@@ -79,7 +84,8 @@ sk_sp<SkShader> SkConicalGradient::Create(const SkPoint& c0,
     SkMatrix gradientMatrix{};
     Type gradientType = Type::kRadial;
 
-    if (SkScalarNearlyZero((c0 - c1).length())) {
+    const SkScalar distance = (c0 - c1).length();
+    if (SkScalarNearlyZero(distance)) {
         if (SkScalarNearlyZero(std::max(r0, r1)) || SkScalarNearlyEqual(r0, r1)) {
             // Degenerate case; avoid dividing by zero. Should have been caught by caller but
             // just in case, recheck here.
@@ -104,8 +110,7 @@ sk_sp<SkShader> SkConicalGradient::Create(const SkPoint& c0,
 
     FocalData focalData{};
     if (gradientType == Type::kFocal) {
-        const SkScalar dCenter = (c0 - c1).length();
-        if (!focalData.set(r0 / dCenter, r1 / dCenter, &gradientMatrix)) {
+        if (!focalData.set(r0 / distance, r1 / distance, &gradientMatrix)) {
             return nullptr;
         }
     }

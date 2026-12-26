@@ -13,6 +13,12 @@
 #define SK_OPTS_TARGET_AVX     0x02
 #define SK_OPTS_TARGET_ML3     0x04
 
+// stx: the autovectorized forms (include/stx_skia/simd.hpp, Path): portable code at the
+// build's baseline, and the same under the ML3 target (x86-64 only). SkOpts_SetTarget.h hides
+// every intrinsic gate inside their regions.
+#define SK_OPTS_TARGET_AUTOVEC     0x10
+#define SK_OPTS_TARGET_AUTOVEC_ML3 0x14
+
 #define SK_OPTS_TARGET_LASX    0xE0
 
 #endif

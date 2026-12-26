@@ -15,6 +15,15 @@
 #
 # Usage: cmake -DPROGRAM=<path> -DMODE=<--argument> -DTRAP=<illegal_instruction|breakpoint>
 #              -P expect_stop.cmake
+if(TRAP STREQUAL "wasm_unreachable")
+    string(REPLACE "|" ";" runner "${RUNNER}")
+    execute_process(COMMAND ${runner} "${PROGRAM}" "${MODE}"
+        RESULT_VARIABLE status OUTPUT_QUIET ERROR_VARIABLE errors)
+    if(NOT status STREQUAL "1" OR NOT errors MATCHES "RuntimeError: unreachable")
+        message(FATAL_ERROR "${PROGRAM} ${MODE}: expected Wasm unreachable, got ${status}: ${errors}")
+    endif()
+    return()
+endif()
 if(TRAP STREQUAL "illegal_instruction")
     set(accepted "^(Illegal instruction|SIGILL)$")
 elseif(TRAP STREQUAL "breakpoint")

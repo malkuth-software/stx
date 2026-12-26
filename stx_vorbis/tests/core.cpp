@@ -68,7 +68,8 @@ void test_transform() {
             }
             check(std::abs(expected - time[sample]) < 1e-9, "IMDCT definition");
         }
-        const stx_vorbis::Synthesis choices[]{stx_vorbis::Synthesis::neon, stx_vorbis::Synthesis::sse2, stx_vorbis::Synthesis::avx2};
+        const stx_vorbis::Synthesis choices[]{stx_vorbis::Synthesis::neon, stx_vorbis::Synthesis::sse2, stx_vorbis::Synthesis::avx2,
+            stx_vorbis::Synthesis::wasm128, stx_vorbis::Synthesis::autovectorized};
         for (const stx_vorbis::Synthesis choice : choices) {
             if (!stx_vorbis::synthesis_available(choice)) continue;
             stx_vorbis::detail::inverse_mdct(plan, spectrum, accelerated, real, imaginary, stx_vorbis::detail::select_butterfly(choice));
@@ -83,7 +84,8 @@ void test_first_stage() {
     const double values[]{0.0, -0.0, 1.0, -1.0, 0.125, -32.5, 1e-100, 1e100};
     const double cosines[]{1.0, 0.625};
     const double sines[]{0.0, -0.375};
-    const stx_vorbis::Synthesis choices[]{stx_vorbis::Synthesis::sse2, stx_vorbis::Synthesis::avx2};
+    const stx_vorbis::Synthesis choices[]{stx_vorbis::Synthesis::sse2, stx_vorbis::Synthesis::avx2,
+            stx_vorbis::Synthesis::wasm128, stx_vorbis::Synthesis::autovectorized};
     std::array<double, 18> expected_real{};
     std::array<double, 18> expected_imaginary{};
     std::array<double, 18> actual_real{};
