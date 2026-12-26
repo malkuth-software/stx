@@ -46,6 +46,7 @@
 #include "include/effects/SkGradient.h"
 #include "gradient_result.hpp"
 #include "stx_skia/simd.hpp"
+#include "src/core/SkOpts.h"
 
 #include <algorithm>
 #include <array>
@@ -652,10 +653,16 @@ int main(int argc, char** argv) {
     if (!inputs.opaque_image || !inputs.translucent_image || !inputs.glyphs) return 6;
     if (argc == 6 && std::strcmp(argv[1], "--compare") == 0) return compare(argv[2], argv[3], argv[4], argv[5]);
     int first_argument = 1;
-    if (argc >= 2 && std::strcmp(argv[1], "--dispatch") == 0) {
+    const bool portable = argc >= 2 && std::strcmp(argv[1], "--dispatch-autovectorized") == 0;
+    const bool intrinsic = argc >= 2 && std::strcmp(argv[1], "--dispatch-intrinsics") == 0;
+    if (portable && !stx_skia::simd::request_path(stx_skia::simd::Path::autovectorized)) return 7;
+    if (intrinsic && !stx_skia::simd::request_path(stx_skia::simd::Path::intrinsics)) return 7;
+    if (portable || intrinsic || (argc >= 2 && std::strcmp(argv[1], "--dispatch") == 0)) {
         SkGraphics::Init();
         std::fprintf(stderr, "level=%s\n", stx_skia::simd::level_name(stx_skia::simd::selected_level()));
         std::fprintf(stderr, "path=%s\n", stx_skia::simd::path_name(stx_skia::simd::selected_path()));
+        std::fprintf(stderr, "raster_highp=%zu raster_lowp=%zu\n",
+                     SkOpts::raster_pipeline_highp_stride, SkOpts::raster_pipeline_lowp_stride);
         first_argument = 2;
     }
     const int remaining = argc - first_argument;

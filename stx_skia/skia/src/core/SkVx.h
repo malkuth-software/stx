@@ -589,6 +589,16 @@ SINT bool any(const Vec<N,T>& x) {
         return !_mm_testz_si128(sk_bit_cast<__m128i>(x), _mm_set1_epi32(-1));
     }
 #endif
+#if SKVX_USE_SIMD && SK_CPU_X64_LEVEL >= SK_CPU_X64_LEVEL_SSE2
+    // The bit pattern 0x80000000 is a nonzero integer even though the
+    // floating-point comparison below sees negative zero.
+    if constexpr (N*sizeof(T) == 16 && std::is_integral_v<T>) {
+        const __m128i bytes = sk_bit_cast<__m128i>(x);
+        const __m128i zero = _mm_cmpeq_epi8(bytes, _mm_setzero_si128());
+        const bool nonzero = _mm_movemask_epi8(zero) != 0xffff;
+        return nonzero;
+    }
+#endif
 #if SKVX_USE_SIMD && SK_CPU_X64_LEVEL >= SK_CPU_X64_LEVEL_SSE1
     if constexpr (N*sizeof(T) == 16) {
         // On SSE, movemask checks only the MSB in each lane, which is fine if the lanes were set
@@ -636,6 +646,14 @@ SIT  bool all(const Vec<1,T>& x) { return x.val != 0; }
 SINT bool all(const Vec<N,T>& x) {
 // Unlike any(), we have to respect the lane layout, or we'll miss cases where a
 // true lane has a mix of 0 and 1 bits.
+#if SKVX_USE_SIMD && SK_CPU_X64_LEVEL >= SK_CPU_X64_LEVEL_SSE2
+    if constexpr (N == 4 && sizeof(T) == 4 && std::is_integral_v<T>) {
+        const __m128i words = sk_bit_cast<__m128i>(x);
+        const __m128i zero = _mm_cmpeq_epi32(words, _mm_setzero_si128());
+        const bool nonzero = _mm_movemask_epi8(zero) == 0;
+        return nonzero;
+    }
+#endif
 #if SKVX_USE_SIMD && SK_CPU_X64_LEVEL >= SK_CPU_X64_LEVEL_SSE1
     // Unfortunately, the _mm_testc intrinsics don't let us avoid the comparison to 0 for all()'s
     // correctness, so always just use the plain SSE version.

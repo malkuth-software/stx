@@ -13,6 +13,8 @@
 
 #if defined(SK_ARM_HAS_NEON)
     #include <arm_neon.h>
+#elif defined(SK_CPU_WASM_SIMD128)
+    #include <wasm_simd128.h>
 #endif
 
 namespace SK_OPTS_NS {
@@ -169,6 +171,92 @@ namespace SK_OPTS_NS {
             device = (uint32_t*)((char*)device + dstRB);
             mask += mask_adjust;
         } while (--height != 0);
+    }
+
+#elif defined(SK_CPU_WASM_SIMD128)
+    // Four packed pixels, with two identical scales per pixel. Each product
+    // fits in 16 bits (255 * 256). Keep the high byte of each product, as
+    // SkAlphaMulQ does, before adding the two contributions.
+    static inline v128_t scale_mask_pixels_wasm128(const v128_t pixels, const v128_t scales) {
+        const v128_t lowBytes = wasm_i32x4_splat(0x00ff00ff);
+        const v128_t rb = wasm_v128_and(pixels, lowBytes);
+        const v128_t ga = wasm_u16x8_shr(pixels, 8);
+        const v128_t scaledRB = wasm_i16x8_mul(rb, scales);
+        const v128_t scaledGA = wasm_i16x8_mul(ga, scales);
+        const v128_t even = wasm_u16x8_shr(scaledRB, 8);
+        const v128_t odd = wasm_v128_andnot(scaledGA, lowBytes);
+        const v128_t result = wasm_v128_or(even, odd);
+        return result;
+    }
+
+    enum class MaskPaint { black, opaque, translucent };
+
+    // The mask and destination are disjoint. For nine-patch rows with
+    // maskRB == 0, reuse the masked color and destination scale on a pair
+    // of rows while both are in registers. The final odd row runs alone.
+    template <MaskPaint Paint, bool Pair>
+    static inline void mask_row_wasm128(SkPMColor* SK_RESTRICT dst, const size_t stride,
+                                        const SkAlpha* SK_RESTRICT mask, const SkPMColor pmc,
+                                        const size_t width) {
+        static_assert(SK_A32_SHIFT == 24);
+        const v128_t source = wasm_v128_load32_splat(&pmc);
+        const v128_t unit = wasm_i16x8_splat(256);
+        const size_t full = width - width % 4;
+        for (size_t x = 0; x < full; x += 4) {
+            // Exactly four mask bytes, each followed by a zero in both
+            // of its 16-bit lanes. Byte 4 of load32_zero supplies the zero.
+            const v128_t bytes = wasm_v128_load32_zero(mask + x);
+            const v128_t coverage = wasm_i8x16_shuffle(bytes, bytes, 0,4,0,4, 1,4,1,4, 2,4,2,4, 3,4,3,4);
+            v128_t added{};
+            if constexpr (Paint == MaskPaint::black) {
+                added = wasm_i32x4_shl(coverage, 24);
+            } else {
+                const v128_t weight = wasm_i16x8_add(coverage, wasm_i16x8_splat(1));
+                added = scale_mask_pixels_wasm128(source, weight);
+            }
+            // At alpha 255 the masked alpha is exactly coverage.
+            v128_t alpha = coverage;
+            if constexpr (Paint == MaskPaint::translucent) {
+                alpha = wasm_i8x16_shuffle(added, bytes, 3,20,3,20, 7,20,7,20, 11,20,11,20, 15,20,15,20);
+            }
+            const v128_t scale = wasm_i16x8_sub(unit, alpha);
+            const v128_t first = wasm_v128_load(dst + x);
+            const v128_t firstShare = scale_mask_pixels_wasm128(first, scale);
+            wasm_v128_store(dst + x, wasm_i8x16_add(added, firstShare));
+            if constexpr (Pair) {
+                const v128_t second = wasm_v128_load(dst + stride + x);
+                const v128_t secondShare = scale_mask_pixels_wasm128(second, scale);
+                wasm_v128_store(dst + stride + x, wasm_i8x16_add(added, secondShare));
+            }
+        }
+        for (size_t x = full; x < width; ++x) {
+            const SkPMColor added = SkAlphaMulQ(pmc, SkAlpha255To256(mask[x]));
+            const unsigned scale = 256U - SkGetPackedA32(added);
+            dst[x] = added + SkAlphaMulQ(dst[x], scale);
+            if constexpr (Pair) {
+                dst[stride + x] = added + SkAlphaMulQ(dst[stride + x], scale);
+            }
+        }
+    }
+
+    template <MaskPaint Paint>
+    static void blit_mask_wasm128(SkPMColor* dst, const size_t dstRB,
+                                  const SkAlpha* mask, const size_t maskRB,
+                                  const SkColor color, const int width, const int height) {
+        if (width <= 0 || height <= 0) return;
+        const SkPMColor pmc = SkPreMultiplyColor(color);
+        const size_t stride = dstRB / sizeof(*dst);
+        const size_t columns = static_cast<size_t>(width);
+        const size_t rows = static_cast<size_t>(height);
+        size_t y = 0;
+        if (maskRB == 0) {
+            for (; y + 1 < rows; y += 2) {
+                mask_row_wasm128<Paint, true>(dst + y * stride, stride, mask, pmc, columns);
+            }
+        }
+        for (; y < rows; ++y) {
+            mask_row_wasm128<Paint, false>(dst + y * stride, stride, mask + y * maskRB, pmc, columns);
+        }
     }
 
 #elif SK_CPU_LSX_LEVEL >= SK_CPU_LSX_LEVEL_LSX
@@ -354,7 +442,7 @@ namespace SK_OPTS_NS {
     }
 
 #else
-    // stx: Sk4px's kernels, which x86-64 and wasm run as their baseline form and every target
+    // stx: Sk4px's kernels, which x86-64 runs as its baseline form and every target
     // runs as its autovectorized form (SkBlitMask_opts_autovec.cpp). They give the NEON kernels'
     // bytes for every input: approxMulDiv255(x, aa) is (x*(aa + 1)) >> 8, which is
     // SkAlphaMul_neon8 with SkAlpha255To256_neon8, and the sums cannot carry.
@@ -432,6 +520,15 @@ namespace SK_OPTS_NS {
 /*not static*/ inline void blit_mask_d32_a8(SkPMColor* dst, size_t dstRB,
                                             const SkAlpha* mask, size_t maskRB,
                                             SkColor color, int w, int h) {
+#if defined(SK_CPU_WASM_SIMD128)
+    if (color == SK_ColorBLACK) {
+        blit_mask_wasm128<MaskPaint::black>(dst, dstRB, mask, maskRB, color, w, h);
+    } else if (SkColorGetA(color) == 0xff) {
+        blit_mask_wasm128<MaskPaint::opaque>(dst, dstRB, mask, maskRB, color, w, h);
+    } else {
+        blit_mask_wasm128<MaskPaint::translucent>(dst, dstRB, mask, maskRB, color, w, h);
+    }
+#else
     if (color == SK_ColorBLACK) {
         blit_mask_d32_a8_black(dst, dstRB, mask, maskRB, w, h);
     } else if (SkColorGetA(color) == 0xFF) {
@@ -439,6 +536,7 @@ namespace SK_OPTS_NS {
     } else {
         blit_mask_d32_a8_general(dst, dstRB, mask, maskRB, color, w, h);
     }
+#endif
 }
 
 }  // namespace SK_OPTS_NS

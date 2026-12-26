@@ -93,27 +93,32 @@
 #if defined(SK_ARM_HAS_NEON)
     #include <arm_neon.h>
 
-    // SkMulDiv255Round() applied to each lane.
-    static inline uint8x8_t SkMulDiv255Round_neon8(uint8x8_t x, uint8x8_t y) {
-        uint16x8_t prod = vmull_u8(x, y);
-        return vraddhn_u16(prod, vrshrq_n_u16(prod, 8));
+    // Match SSE2's floor(d * (256 - a) / 256) without representing
+    // 256 in a byte. Subtract a*d from d<<8 and keep the high byte.
+    static inline uint8x8_t destination_share_neon8(const uint8x8_t alpha, const uint8x8_t dst) {
+        const uint16x8_t product = vmull_u8(alpha, dst);
+        const uint16x8_t full = vshll_n_u8(dst, 8);
+        const uint8x8_t share = vsubhn_u16(full, product);
+        return share;
     }
 
-    static inline uint8x8x4_t SkPMSrcOver_neon8(uint8x8x4_t dst, uint8x8x4_t src) {
-        uint8x8_t nalphas = vmvn_u8(src.val[3]);  // 256 - alpha
-        return {
-            vqadd_u8(src.val[0], SkMulDiv255Round_neon8(nalphas,  dst.val[0])),
-            vqadd_u8(src.val[1], SkMulDiv255Round_neon8(nalphas,  dst.val[1])),
-            vqadd_u8(src.val[2], SkMulDiv255Round_neon8(nalphas,  dst.val[2])),
-            vqadd_u8(src.val[3], SkMulDiv255Round_neon8(nalphas,  dst.val[3])),
-        };
+    static inline uint8x8x4_t SkPMSrcOver_neon8(const uint8x8x4_t dst, const uint8x8x4_t src) {
+        const uint8x8_t alpha = src.val[3];
+        uint8x8x4_t result{};
+        for (int channel = 0; channel < 4; ++channel) {
+            const uint8x8_t share = destination_share_neon8(alpha, dst.val[channel]);
+            result.val[channel] = vqadd_u8(src.val[channel], share);
+        }
+        return result;
     }
 
     // Variant assuming dst and src contain the color components of two consecutive pixels.
-    static inline uint8x8_t SkPMSrcOver_neon2(uint8x8_t dst, uint8x8_t src) {
+    static inline uint8x8_t SkPMSrcOver_neon2(const uint8x8_t dst, const uint8x8_t src) {
         const uint8x8_t alpha_indices = vcreate_u8(0x0707070703030303);
-        uint8x8_t nalphas = vmvn_u8(vtbl1_u8(src, alpha_indices));
-        return vqadd_u8(src, SkMulDiv255Round_neon8(nalphas, dst));
+        const uint8x8_t alpha = vtbl1_u8(src, alpha_indices);
+        const uint8x8_t share = destination_share_neon8(alpha, dst);
+        const uint8x8_t result = vqadd_u8(src, share);
+        return result;
     }
 
 #endif
@@ -141,27 +146,19 @@
 #endif
 
 #if defined(STX_SKIA_AUTOVEC)
-    // stx: the autovectorized form (include/stx_skia/simd.hpp, Path): a plain loop over pixels
-    // that gives the baseline intrinsics' bytes for every input. x86-64's rows (SSE2 and AVX2,
-    // and their scalar tail SkPMSrcOver) add d*(256 - sa) >> 8 with saturation; wasm's SIMD128
-    // rows are SSE2's. arm64's NEON rows add d*(255 - sa)/255, rounded, with saturation.
-    // SK_ARM_HAS_NEON is hidden in this region; SK_CPU_ARM64 is not.
+    // All targets use the same truncated destination share, including
+    // the scalar tail. Saturation keeps noncanonical input channels local.
     static inline void SkPMSrcOver_autovec(SkPMColor* dst, const SkPMColor* src, int len) {
         for (int index = 0; index < len; ++index) {
-            uint8_t source[4];
-            uint8_t target[4];
-            uint8_t blended[4];
+            uint8_t source[4]{};
+            uint8_t target[4]{};
+            uint8_t blended[4]{};
             std::memcpy(source, src + index, sizeof(source));
             std::memcpy(target, dst + index, sizeof(target));
-            const uint16_t remaining = static_cast<uint16_t>(255U - source[SK_A32_SHIFT / 8]);
+            const uint16_t remaining = static_cast<uint16_t>(256U - source[SK_A32_SHIFT / 8]);
             for (int channel = 0; channel < 4; ++channel) {
                 const uint16_t product = static_cast<uint16_t>(target[channel] * remaining);
-            #if defined(SK_CPU_ARM64)
-                const uint16_t biased = static_cast<uint16_t>(product + 128U);
-                const uint16_t share = static_cast<uint16_t>((biased + (biased >> 8)) >> 8);
-            #else
-                const uint16_t share = static_cast<uint16_t>((product + target[channel]) >> 8);
-            #endif
+                const uint16_t share = static_cast<uint16_t>(product >> 8);
                 const uint16_t sum = static_cast<uint16_t>(source[channel] + share);
                 blended[channel] = static_cast<uint8_t>(sum < 255U ? sum : 255U);
             }

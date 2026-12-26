@@ -162,8 +162,9 @@ if(NOT STX_SIMD_DEFAULT_PATH MATCHES "^(autovectorized|intrinsics)$")
         "'${STX_SIMD_DEFAULT_PATH}'")
 endif()
 if(STX_SIMD_DEFAULT_PATH STREQUAL "intrinsics")
-    set_property(SOURCE ${stx_library_root}/src/simd.cpp APPEND PROPERTY COMPILE_DEFINITIONS
-        STX_SKIA_SIMD_DEFAULT_INTRINSICS=1)
+    # SkVx.h selects inline Wasm kernels at compile time. All users of
+    # the header must agree, including consumers of the installed target.
+    target_compile_definitions(stx_skia PUBLIC STX_SKIA_SIMD_DEFAULT_INTRINSICS=1)
 endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(stx_skia PRIVATE -ffp-contract=off -fno-exceptions -fno-rtti
@@ -190,7 +191,13 @@ if(STX_SKIA_TESTS)
     # __builtin_trap is an illegal instruction (ud2) on x86-64 and a breakpoint (brk) on arm64,
     # except on Windows arm64, where the windows-11-arm runner reports it as an illegal
     # instruction (STATUS_ILLEGAL_INSTRUCTION; all 41 stop tests, run 47604482894).
-    if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+    if(EMSCRIPTEN)
+        set(stx_skia_release_trap wasm_unreachable)
+        # CMake scripts invoke test programs outside add_test's automatic
+        # emulator handling. Keep Node arguments as separate list entries.
+        string(REPLACE ";" "|" stx_skia_runner "${CMAKE_CROSSCOMPILING_EMULATOR}")
+        add_link_options(-sNODERAWFS=1 -sALLOW_MEMORY_GROWTH=1 -sEXIT_RUNTIME=1)
+    elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
         set(stx_skia_release_trap illegal_instruction)
     elseif(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(aarch64|arm64|ARM64)$")
         set(stx_skia_release_trap illegal_instruction)
@@ -507,6 +514,11 @@ if(STX_SKIA_TESTS)
     add_executable(stx_skia_external_glyph_mask_tests tests/external_glyph_mask.cpp)
     target_link_libraries(stx_skia_external_glyph_mask_tests PRIVATE stx_skia)
     add_test(NAME stx_skia_external_glyph_mask_contract COMMAND stx_skia_external_glyph_mask_tests)
+    if(STX_SKIA_ISA STREQUAL "baseline")
+        add_executable(stx_skia_mask_simd_tests tests/mask_simd.cpp)
+        target_link_libraries(stx_skia_mask_simd_tests PRIVATE stx_skia)
+        add_test(NAME stx_skia_mask_simd_contract COMMAND stx_skia_mask_simd_tests)
+    endif()
     add_executable(stx_skia_raster_pipeline_tests tests/raster_pipeline.cpp)
     target_link_libraries(stx_skia_raster_pipeline_tests PRIVATE stx_skia)
     add_test(NAME stx_skia_raster_pipeline_contract COMMAND stx_skia_raster_pipeline_tests)
@@ -529,7 +541,7 @@ if(STX_SKIA_TESTS)
     foreach(mode IN ITEMS resize-saved negative-size negative-construction unmatched-restore)
         add_test(NAME stx_skia_raster_clip_stack_stops_${mode}
                  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_raster_clip_stack_tests>
-                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap}
+                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     endforeach()
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -542,7 +554,7 @@ if(STX_SKIA_TESTS)
     foreach(mode IN ITEMS restrict-twice restrict-in-layer null-region)
         add_test(NAME stx_skia_android_clip_stops_${mode}
                  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_android_clip_tests>
-                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap}
+                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     endforeach()
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
@@ -571,7 +583,7 @@ if(STX_SKIA_TESTS)
                           span-copy-unequal)
         add_test(NAME stx_skia_template_core_stops_${mode}
                  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_template_core_tests>
-                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap}
+                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     endforeach()
     add_executable(stx_skia_buffer_core_tests tests/buffer_core.cpp)
@@ -582,7 +594,7 @@ if(STX_SKIA_TESTS)
                           table-zero-element table-proc-zero-element table-size-overflow)
         add_test(NAME stx_skia_buffer_core_stops_${mode}
                  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_buffer_core_tests>
-                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap}
+                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     endforeach()
     # SkBorrowedData is stx_skia's own; the stop mode keeps an image past the borrow.
@@ -591,7 +603,7 @@ if(STX_SKIA_TESTS)
     add_test(NAME stx_skia_borrowed_data_contract COMMAND stx_skia_borrowed_data_tests)
     add_test(NAME stx_skia_borrowed_data_stops_outlive
              COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_borrowed_data_tests>
-                     -DMODE=--outlive -DTRAP=${stx_skia_release_trap}
+                     -DMODE=--outlive -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     # The drawing kernels against the canvas calls they replace, byte for byte.
     add_executable(stx_skia_draw_kernel_tests tests/draw_kernels.cpp)
@@ -648,7 +660,7 @@ if(STX_SKIA_TESTS)
     foreach(mode IN ITEMS restore-empty restore-to-zero restore-to-above)
         add_test(NAME stx_skia_canvas_restore_stops_${mode}
                  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_canvas_restore_tests>
-                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap}
+                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     endforeach()
     add_executable(stx_skia_graphics_shutdown_tests tests/graphics_shutdown.cpp)
@@ -658,12 +670,12 @@ if(STX_SKIA_TESTS)
                           data-after-second)
         add_test(NAME stx_skia_graphics_shutdown_stops_${mode}
                  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_graphics_shutdown_tests>
-                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap}
+                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     endforeach()
     add_test(NAME stx_skia_unpremultiply_stops_alpha_256
              COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_unpremultiply_tests>
-                     -DMODE=--alpha-256 -DTRAP=${stx_skia_release_trap}
+                     -DMODE=--alpha-256 -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     add_executable(stx_skia_utf_core_tests tests/utf_core.cpp)
     target_link_libraries(stx_skia_utf_core_tests PRIVATE stx_skia)
@@ -677,7 +689,7 @@ if(STX_SKIA_TESTS)
     # A self-steal violates a Release-checked precondition and must stop the program.
     add_test(NAME stx_skia_block_list_core_stops_steal-self
              COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_block_list_core_tests>
-                     -DMODE=--steal-self -DTRAP=${stx_skia_release_trap}
+                     -DMODE=--steal-self -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
                      -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     add_executable(stx_skia_tarray_core_tests tests/tarray_core.cpp)
     target_link_libraries(stx_skia_tarray_core_tests PRIVATE stx_skia)
@@ -687,7 +699,7 @@ if(STX_SKIA_TESTS)
                           append-past-live)
         add_test(NAME stx_skia_tarray_core_stops_${mode}
                  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_tarray_core_tests>
-                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap}
+                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     endforeach()
     add_executable(stx_skia_string_core_tests tests/string_core.cpp)
@@ -697,7 +709,7 @@ if(STX_SKIA_TESTS)
     foreach(mode IN ITEMS insert-null equals-null insert-too-long set-too-long)
         add_test(NAME stx_skia_string_core_stops_${mode}
                  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_string_core_tests>
-                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap}
+                         -DMODE=--${mode} -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     endforeach()
     add_executable(stx_skia_tiled_clip_shader_tests tests/tiled_clip_shader.cpp)
@@ -726,14 +738,25 @@ if(STX_SKIA_TESTS)
         ${CMAKE_CURRENT_BINARY_DIR}/isa-workload-contract.raw
         ${CMAKE_CURRENT_BINARY_DIR}/isa-workload-contract-highp.raw)
     add_test(NAME stx_skia_isa_workload_reader COMMAND stx_skia_isa_workload_tests --check-reader)
+    if(STX_SKIA_ISA STREQUAL "baseline" AND "RP" IN_LIST stx_skia_autovec_families)
+        foreach(path IN ITEMS default intrinsics autovectorized)
+            add_test(NAME stx_skia_raster_pipeline_${path}
+                COMMAND stx_skia_raster_pipeline_tests ${path})
+        endforeach()
+        set_tests_properties(stx_skia_raster_pipeline_default PROPERTIES
+            ENVIRONMENT_MODIFICATION "STX_SIMD_PATH=unset:")
+    endif()
     # The SIMD tiers (include/stx_skia/simd.hpp): on x86-64 baseline builds, the workload at
     # avx2_fma against vector128, within tests/simd_tier_bounds.txt.
     if(stx_skia_ml3_units)
-        add_test(NAME stx_skia_simd_tier_contract COMMAND ${CMAKE_COMMAND}
-            -DWORKLOAD=$<TARGET_FILE:stx_skia_isa_workload_tests>
-            -DBOUNDS=${CMAKE_CURRENT_SOURCE_DIR}/tests/simd_tier_bounds.txt
-            -DOUT=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/simd_tiers.cmake)
-        set_tests_properties(stx_skia_simd_tier_contract PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        foreach(path IN ITEMS intrinsics autovectorized)
+            add_test(NAME stx_skia_simd_tier_contract_${path} COMMAND ${CMAKE_COMMAND}
+                -DWORKLOAD=$<TARGET_FILE:stx_skia_isa_workload_tests>
+                -DBOUNDS=${CMAKE_CURRENT_SOURCE_DIR}/tests/simd_tier_bounds.txt
+                -DSIMD_PATH=${path} -DOUT=${CMAKE_CURRENT_BINARY_DIR}
+                -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/simd_tiers.cmake)
+            set_tests_properties(stx_skia_simd_tier_contract_${path} PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
+        endforeach()
     endif()
     # The SIMD paths (include/stx_skia/simd.hpp, Path): the workload on the autovectorized path
     # against the intrinsics path at each level this build has, within
@@ -747,7 +770,7 @@ if(STX_SKIA_TESTS)
         add_test(NAME stx_skia_simd_path_contract COMMAND ${CMAKE_COMMAND}
             -DWORKLOAD=$<TARGET_FILE:stx_skia_isa_workload_tests>
             -DBOUNDS=${CMAKE_CURRENT_SOURCE_DIR}/tests/simd_path_bounds.txt
-            -DLEVELS=${stx_skia_path_level_list}
+            -DLEVELS=${stx_skia_path_level_list} -DRUNNER=${stx_skia_runner}
             -DOUT=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/simd_paths.cmake)
     endif()
     add_executable(stx_skia_swizzle_tests tests/swizzle.cpp)

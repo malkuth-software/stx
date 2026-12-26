@@ -16,7 +16,7 @@ shipped.
 
 | Profile | `STX_SKIA_ISA` | What is compiled |
 |---|---|---|
-| `candidate` | `baseline` | SSE2 or NEON, as GUI.Forms ships |
+| `candidate` | `baseline` | SSE2, NEON or Wasm SIMD128 |
 | `candidate-scalar` | `scalar` | no intrinsics, no vectors, no fused multiply-add |
 | `candidate-x86-64-v2` | `x86-64-v2` | SSE4.2 (x86-64 only) |
 | `candidate-x86-64-v3` | `x86-64-v3` | AVX2 and FMA (x86-64 only) |
@@ -53,9 +53,9 @@ AVX-only, SSSE3, SSE4 or AVX-512 tier.
   the operating system's saving of the AVX registers), lowered by `request_level()` or the
   environment variable `STX_SIMD_LEVEL` (`scalar`, `vector128` or `avx2_fma`). A request is
   kept between the build's floor and the machine's ceiling, so `scalar` runs `vector128`.
-  Programs that never call `SkGraphics::Init()` run the baseline.
-- **Same pixels.** The avx2_fma pipeline rounds as SSE2 does: `mad` and `nmad` round the
-  product before the add, the fast reciprocal is the refined one, and half floats convert in
+  The SkOpts tables retain their baseline entries until initialization.
+- **Same pixels.** The AVX2, ARM64 and Wasm pipelines follow SSE2. The `mad` and `nmad` stages round the
+  product before the add, the reciprocal uses division, and half floats convert in
   software, truncating and flushing subnormals, not through F16C
   (`STX_SKIA_ML3_VECTOR128_ROUNDING`). With Skia's fused `mad` the two tiers differed on the
   workload's high-precision cases (measured 2026-11-03, Windows x64): `scaled_nearest` 560
@@ -63,7 +63,7 @@ AVX-only, SSSE3, SSE4 or AVX-512 tier.
   `scaled_linear` 525 pixels by 1, `gradients` and `clipped` one pixel each by 1; the
   low-precision cases matched. Unfused, every case matches, at no measurable cost (below).
   The row blitters and swizzlers are integer code.
-- **The check.** `stx_skia_simd_tier_contract` (`cmake/simd_tiers.cmake`) records the workload
+- **The check.** `stx_skia_simd_tier_contract_<path>` (`cmake/simd_tiers.cmake`) records the workload
   at each tier, through the raster pipeline at both precisions and through Skia's own blitter
   choice, and compares them against `tests/simd_tier_bounds.txt`, which names no case. It is
   skipped on a machine without AVX2. A test program reaches the avx2_fma tier only after
@@ -93,8 +93,8 @@ selected level:
   SIMD128 blocks (`<wasm_simd128.h>`, under `SK_CPU_WASM_SIMD128`) on WebAssembly, and the
   `ml3` units at `avx2_fma`. These are the static defaults of the SkOpts tables.
 - **The autovectorized form** is portable code: plain counted loops, plain-lane structs, clang's
-  vector extensions and `__builtin_*` operations, with no intrinsic and no intrinsic header.
-  The compiler vectorizes it on every target. It is compiled in `SkOpts_SetTarget.h`'s
+  vector extensions and compiler builtins. Shared SkVx helpers may use the target's native
+  instructions. Portable stage tables are compiled in `SkOpts_SetTarget.h`'s
   `SK_OPTS_TARGET_AUTOVEC` region (namespace `autovec`, at the build's baseline) and, on x86-64,
   in its `SK_OPTS_TARGET_AUTOVEC_ML3` region (namespace `autovec_ml3`, under the ML3 target).
   Inside both regions the x86 and LoongArch levels, `SK_ARM_HAS_NEON` and
@@ -112,7 +112,8 @@ selected level:
   | memset | `skia/src/core/SkMemset_opts_autovec.cpp` | `Init_Memset_autovec` |
 
   In the `baseline` profile `cmake/prune.cmake` compiles each unit that exists (the ml3 ones on
-  x86-64 only), and `CMakeLists.txt` defines `STX_SKIA_AUTOVEC_<FAMILY>` and
+  x86-64 only). The portable raster units require Clang with vector square root and
+  nearest-even rounding on x86-64, ARM64 or Wasm SIMD128. `CMakeLists.txt` defines `STX_SKIA_AUTOVEC_<FAMILY>` and
   `STX_SKIA_AUTOVEC_ML3_<FAMILY>` for them (`RP`, `BLITROW`, `SWIZZLER`, `BLITMASK`, `MEMSET`).
   A family's form is offered exactly when its unit is compiled.
 - **Selection.** `SkGraphics::Init()` runs each family's `init()` once, which installs the form
@@ -122,14 +123,15 @@ selected level:
   The path is the build's default, CMake's `STX_SIMD_DEFAULT_PATH` (`autovectorized` or
   `intrinsics`, the same cache entry as STXlib's), replaced by `request_path()` or the
   environment variable `STX_SIMD_PATH` and fixed once per process. One variable drives
-  stx_skia and STXlib. Programs that never call `SkGraphics::Init()` run the baseline
-  intrinsics. A kernel outside the SkOpts tables resolves its form through `select_variant`
-  once, at first use, into a function pointer it calls once per row, never per pixel.
+  stx_skia and STXlib. D32 and LCD rows resolve separately on first use, even without
+  `SkGraphics::Init()`. SkVx is inline. To keep one definition across users, its Wasm choice
+  follows the CMake setting through the target's public compile definition. A runtime
+  request changes the tables and cannot change previously compiled inline code.
 - **WebAssembly.** The web build passes `-msimd128` and no `-msse*`, so no x86 intrinsic
   path is compiled. `SK_CPU_WASM_SIMD128` (`SkFeatures.h`, from `__wasm_simd128__`) selects the
   wasm blocks, the baseline unit's namespace is `wasm128`, and the level is `vector128`, named
-  `wasm-simd-128`. The raster pipeline takes `SKRP_CPU_WASM128` when its section files exist and
-  the scalar stages otherwise. wasm runs the wide stages, since it passes v128 arguments by value.
+  `wasm-simd-128`. Wasm passes v128 arguments by value and runs the wide stages. The baseline
+  unit uses `SKRP_CPU_WASM128`. A build without SIMD128 retains the scalar pipeline.
 - **The raster pipeline's sections.** `SkRasterPipeline_opts.h` selects `SKRP_CPU_AUTOVEC` in the
   autovectorized regions and `SKRP_CPU_WASM128` on wasm. Each includes its section files in
   namespace `SK_OPTS_NS`: `SkRasterPipeline_autovec.inc` or `SkRasterPipeline_wasm128.inc` holds
@@ -145,10 +147,10 @@ selected level:
   |---|---|---|
   | `autovec` | x86-64 | `sse2` on the same machine |
   | `autovec_ml3` | x86-64 | `sse2`, which `ml3` equals |
-  | `autovec` | arm64 | `neon` on the same machine |
+  | `autovec`, `neon` | arm64 | `sse2` on x86-64 |
   | `autovec`, `wasm128` | wasm | `sse2` on x86-64 |
 
-  So on x86-64 and wasm `min` and `max` are SSE2's `minps` and `maxps` (`a < b ? a : b`), `mad`
+  On x86-64, ARM64 and Wasm `min` and `max` are SSE2's `minps` and `maxps` (`a < b ? a : b`), `mad`
   is unfused, rounding to an integer is half to even with SSE2's value for NaN and out of
   range, and reciprocals and square roots divide. A difference the code cannot avoid is a
   bound in `tests/simd_path_bounds.txt`, with its case, its size and its reason; the file
@@ -157,7 +159,16 @@ selected level:
   both paths at each level the build has (`vector128`, and `avx2_fma` on x86-64 baseline
   builds, skipped on a machine without it), through the raster pipeline at both precisions and
   through Skia's own blitter choice, and compares each pair against
-  `tests/simd_path_bounds.txt`. `tools/compare_isa.py --tiers` runs every corpus program at each
+  `tests/simd_path_bounds.txt`. All three recordings must also match the shared SHA-256
+  digests in `cmake/simd_paths.cmake`. The raster pipeline tests check both installed stage
+  pointers and lane counts at vector128, including a run with no path override.
+  The 64-bit ARM tables use separate multiply and add, the same fast and accurate
+  division-by-255 formulas, and the same wrapped Q15 endpoint as SSE2. LCD16 rows
+  group pixels by the offset from the pixmap origin so the allocator cannot select
+  a different coverage computation. The conical gradient scale uses float square
+  root. Matrix and atlas rotations round their sine and cosine to float from
+  double before computing pixel coordinates.
+  `tools/compare_isa.py --tiers` runs every corpus program at each
   tier on each path and requires the same bytes from all of them.
   `tools/check_corpora.py <tree> --host linux-x86_64` holds a wasm build's corpora to x86-64's
   record. Running GUI.Forms' raster tests with `STX_SIMD_PATH=intrinsics` and
@@ -197,18 +208,11 @@ second record or a pinned tier. `--cpu` prints only the CPU; CI prints it before
 scalar profile exactly. A SIMD profile can differ from the scalar one for these known reasons:
 - **Low precision.** The SIMD pipelines run 8- and 16-bit fixed-point stages wherever every
   stage has one. Their rounding differs from the float stages by at most one or two per channel.
-- **Fused multiply-add.** NEON's and AVX2's pipelines compute `mad` as one fused operation
-  (`vfmaq_f32`, `_mm256_fmadd_ps`). SSE2, SSE4.2 and the scalar reference round the product
-  first. Where a sample coordinate lands exactly on a texel boundary, nearest sampling then
-  picks the neighbouring texel, so whole pixels differ.
-- **Vector approximations.** SIMD stages round halves to even, where scalar rounds them up.
-  On NEON their reciprocal is an estimate refined by Newton steps, where scalar divides. On
-  x86 every reciprocal and reciprocal square root divides (and takes a square root), as scalar
-  does: rcpps, rsqrtps and AVX-512's rcp14 and rsqrt14 are not defined bit for bit, Intel and
-  AMD return different estimates, so pixels would depend on the CPU that drew them. NEON and the
-  `x86-64-v3` profile's AVX2 convert to half floats in hardware, rounding where scalar truncates
-  (the avx2_fma tier converts as vector128 does). Each changes a pixel by
-  at most one, but one level in a packed 10-bit format moves a byte by 4 or 16.
+- **Fused multiply-add.** The standalone x86-64-v3 experiment allows fusion. The
+  dispatched tiers round before adding to preserve the texel choice at an exact boundary.
+- **Vector approximations.** SIMD stages round halves to even. Scalar stages round them up.
+  The dispatched pipelines divide for reciprocals and use the same software half conversion.
+  The standalone x86-64-v3 experiment uses hardware half conversion.
 - **NaN signs and hand-written code.** A NaN that propagates through vector code can keep a
   different operand's sign. The legacy blit rows have their own NEON and SSE2 versions.
 

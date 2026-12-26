@@ -26,11 +26,26 @@ set(stx_skia_autovec_families "")
 set(stx_skia_autovec_ml3_families "")
 if(STX_SKIA_ISA STREQUAL "baseline")
     set(stx_skia_autovec_stems
-        RP skia/src/opts/SkOpts
         BLITROW skia/src/core/SkBlitRow_opts
         SWIZZLER skia/src/core/SkSwizzler_opts
         BLITMASK skia/src/core/SkBlitMask_opts
         MEMSET skia/src/core/SkMemset_opts)
+    # Probe the actual compilation target. Emscripten does not identify
+    # SIMD128 through CMAKE_SYSTEM_PROCESSOR, and scalar Wasm stays scalar.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        include(CheckCXXSourceCompiles)
+        check_cxx_source_compiles("
+            #if !defined(__wasm_simd128__) && !defined(__x86_64__) && !defined(__aarch64__) && !defined(_M_X64) && !defined(_M_ARM64)
+            #error Unsupported raster target
+            #endif
+            #if !__has_builtin(__builtin_elementwise_sqrt) || !__has_builtin(__builtin_elementwise_roundeven)
+            #error Missing vector arithmetic
+            #endif
+            int main() { return 0; }" STX_SKIA_CAN_VECTORIZE_RP)
+        if(STX_SKIA_CAN_VECTORIZE_RP)
+            list(APPEND stx_skia_autovec_stems RP skia/src/opts/SkOpts)
+        endif()
+    endif()
     list(LENGTH stx_skia_autovec_stems stx_skia_autovec_stem_entries)
     math(EXPR stx_skia_autovec_last "${stx_skia_autovec_stem_entries} - 2")
     foreach(family_index RANGE 0 ${stx_skia_autovec_last} 2)

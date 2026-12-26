@@ -207,80 +207,38 @@ static void blit_row_s32_opaque(SkPMColor* dst,
         }
     }
 
+    // Match the four-pixel SSE2 groups, including the full 17-bit
+    // numerator in SkAlphaMulInv256 and the packed scalar remainder.
     static void blit_row_s32a_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
                                                U8CPU alpha) {
-        SkASSERT(alpha < 255);
+        SkASSERT(alpha <= 255);
+        static_assert(SK_A32_SHIFT == 24);
+        const uint16_t srcScale = static_cast<uint16_t>(SkAlpha255To256(alpha));
+        const uint16x8_t lowBytes = vdupq_n_u16(255);
+        while (count >= 4) {
+            const uint32x4_t source = vld1q_u32(src);
+            const uint32x4_t target = vld1q_u32(dst);
+            const uint32x4_t sa = vshrq_n_u32(source, 24);
+            const uint32x4_t inverse = vmlsq_n_u32(vdupq_n_u32(0xffff), sa, srcScale);
+            const uint32x4_t numerator = vsraq_n_u32(inverse, inverse, 8);
+            const uint32x4_t scale = vshrq_n_u32(numerator, 8);
+            const uint32x4_t paired = vorrq_u32(scale, vshlq_n_u32(scale, 16));
+            const uint16x8_t dstScale = vreinterpretq_u16_u32(paired);
 
-        unsigned alpha256 = SkAlpha255To256(alpha);
-
-        if (count & 1) {
-            uint8x8_t vsrc = vdup_n_u8(0), vdst = vdup_n_u8(0), vres;
-            uint16x8_t vdst_wide, vsrc_wide;
-            unsigned dst_scale;
-
-            vsrc = vreinterpret_u8_u32(vld1_lane_u32(src, vreinterpret_u32_u8(vsrc), 0));
-            vdst = vreinterpret_u8_u32(vld1_lane_u32(dst, vreinterpret_u32_u8(vdst), 0));
-
-            dst_scale = vget_lane_u8(vsrc, 3);
-            dst_scale = SkAlphaMulInv256(dst_scale, alpha256);
-
-            vsrc_wide = vmovl_u8(vsrc);
-            vsrc_wide = vmulq_n_u16(vsrc_wide, alpha256);
-
-            vdst_wide = vmovl_u8(vdst);
-            vdst_wide = vmulq_n_u16(vdst_wide, dst_scale);
-
-            vdst_wide += vsrc_wide;
-            vres = vshrn_n_u16(vdst_wide, 8);
-
-            vst1_lane_u32(dst, vreinterpret_u32_u8(vres), 0);
-            dst++;
-            src++;
-            count--;
+            const uint16x8_t s = vreinterpretq_u16_u32(source);
+            const uint16x8_t d = vreinterpretq_u16_u32(target);
+            const uint16x8_t srcRB = vmulq_n_u16(vandq_u16(s, lowBytes), srcScale);
+            const uint16x8_t srcAG = vmulq_n_u16(vshrq_n_u16(s, 8), srcScale);
+            const uint16x8_t rb = vmlaq_u16(srcRB, vandq_u16(d, lowBytes), dstScale);
+            const uint16x8_t ag = vmlaq_u16(srcAG, vshrq_n_u16(d, 8), dstScale);
+            const uint16x8_t result = vorrq_u16(vshrq_n_u16(rb, 8), vbicq_u16(ag, lowBytes));
+            vst1q_u32(dst, vreinterpretq_u32_u16(result));
+            src += 4;
+            dst += 4;
+            count -= 4;
         }
-
-        uint8x8_t alpha_mask;
-        static const uint8_t alpha_mask_setup[] = {3,3,3,3,7,7,7,7};
-        alpha_mask = vld1_u8(alpha_mask_setup);
-
-        while (count) {
-
-            uint8x8_t vsrc, vdst, vres, vsrc_alphas;
-            uint16x8_t vdst_wide, vsrc_wide, vsrc_scale, vdst_scale;
-
-            __builtin_prefetch(src+32);
-            __builtin_prefetch(dst+32);
-
-            vsrc = vreinterpret_u8_u32(vld1_u32(src));
-            vdst = vreinterpret_u8_u32(vld1_u32(dst));
-
-            vsrc_scale = vdupq_n_u16(alpha256);
-
-            vsrc_alphas = vtbl1_u8(vsrc, alpha_mask);
-            vdst_scale = vmovl_u8(vsrc_alphas);
-            // Calculate SkAlphaMulInv256(vdst_scale, vsrc_scale).
-            // A 16-bit lane would overflow if we used 0xFFFF here,
-            // so use an approximation with 0xFF00 that is off by 1,
-            // and add back 1 after to get the correct value.
-            // This is valid if alpha256 <= 255.
-            vdst_scale = vmlsq_u16(vdupq_n_u16(0xFF00), vdst_scale, vsrc_scale);
-            vdst_scale = vsraq_n_u16(vdst_scale, vdst_scale, 8);
-            vdst_scale = vsraq_n_u16(vdupq_n_u16(1), vdst_scale, 8);
-
-            vsrc_wide = vmovl_u8(vsrc);
-            vsrc_wide *= vsrc_scale;
-
-            vdst_wide = vmovl_u8(vdst);
-            vdst_wide *= vdst_scale;
-
-            vdst_wide += vsrc_wide;
-            vres = vshrn_n_u16(vdst_wide, 8);
-
-            vst1_u32(dst, vreinterpret_u32_u8(vres));
-
-            src += 2;
-            dst += 2;
-            count -= 2;
+        for (int index = 0; index < count; ++index) {
+            dst[index] = SkBlendARGB32(src[index], dst[index], alpha);
         }
     }
 
@@ -674,18 +632,14 @@ static void blit_row_s32_blend_autovec(SkPMColor* dst, const SkPMColor* src, int
 }
 
 // blit_row_s32a_blend: the vector rows compute (s*alpha256 + d*dst_scale) mod 2^16 >> 8 in each
-// byte, dst_scale being SkAlphaMulInv256(sa, alpha256). NEON does so for every pixel; SSE2 and
-// wasm do so for each group of four and finish the row with SkBlendARGB32, whose 32-bit sums
+// byte, dst_scale being SkAlphaMulInv256(sa, alpha256). SSE2, NEON and wasm do so for each
+// group of four and finish the row with SkBlendARGB32, whose 32-bit sums
 // carry between channels where a source is not premultiplied.
 static void blit_row_s32a_blend_autovec(SkPMColor* dst, const SkPMColor* src, int count,
                                         U8CPU alpha) {
     SkASSERT(alpha <= 255);
     const uint32_t src_scale = SkAlpha255To256(alpha);
-#if defined(SK_ARM_HAS_NEON)
-    const int lanes = count;
-#else
     const int lanes = count - count % 4;
-#endif
     for (int index = 0; index < lanes; ++index) {
         uint8_t source[4];
         uint8_t target[4];

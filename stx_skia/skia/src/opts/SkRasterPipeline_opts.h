@@ -150,21 +150,11 @@ struct StageContext {
     #include <immintrin.h>
 #endif
 
-// Notes:
-// * rcp_fast and rcp_precise both produce a reciprocal, but rcp_fast is an estimate with at least
-//   12 bits of precision while rcp_precise should be accurate for float size. For ARM rcp_precise
-//   requires 2 Newton-Raphson refinement steps because its estimate has 8 bit precision, and for
-//   Intel this requires one additional step because its estimate has 12 bit precision.
-//
-// * Don't call rcp_approx or rsqrt_approx directly; only use rcp_fast and rsqrt.
-//
-// * stx_skia: on x86 every reciprocal is IEEE division (and every reciprocal square root a square
-//   root and a division). rcpps, rsqrtps and the AVX-512 rcp14/rsqrt14 estimates are not
-//   architecturally defined: Intel and AMD return different bits for the same input, so pixels
-//   would depend on the CPU that drew them. Division is correctly
-//   rounded everywhere, and equals the scalar reference's 1.0f / v. NEON's estimates
-//   (vrecpe, vrsqrte) are defined by the architecture and stay. wasm SIMD128 divides as x86
-//   does (its estimates exist only in relaxed SIMD, whose results depend on the engine).
+// The shipped x86, ARM64 and WebAssembly tables use IEEE division for
+// reciprocals and a square root followed by division for reciprocal roots.
+// Estimating and refining gives different pixels near texel boundaries.
+// Only the older 32-bit ARM fallback still needs Newton steps.
+// Call rcp_fast and rsqrt rather than their estimate primitives.
 
 namespace SK_OPTS_NS {
 #if defined(SKRP_CPU_SCALAR)
@@ -258,36 +248,67 @@ namespace SK_OPTS_NS {
     using U8  = V<uint8_t >;
 
     // We polyfill a few routines that Clang doesn't build into ext_vector_types.
-    SI F   min(F a, F b)     { return vminq_f32(a,b); }
+    // Compare and select the second operand on ties or unordered inputs,
+    // matching SSE2 even for signed zeros and NaNs.
+    SI F min(F a, F b) { return vbslq_f32(vcltq_f32(a, b), a, b); }
     SI I32 min(I32 a, I32 b) { return vminq_s32(a,b); }
     SI U32 min(U32 a, U32 b) { return vminq_u32(a,b); }
-    SI F   max(F a, F b)     { return vmaxq_f32(a,b); }
+    SI F max(F a, F b) { return vbslq_f32(vcgtq_f32(a, b), a, b); }
     SI I32 max(I32 a, I32 b) { return vmaxq_s32(a,b); }
     SI U32 max(U32 a, U32 b) { return vmaxq_u32(a,b); }
 
-    SI F   abs_  (F v)       { return vabsq_f32(v); }
+    SI F abs_(F v) {
+        const F negated = vsubq_f32(vdupq_n_f32(0), v);
+        const U32 bits = vandq_u32(bit_cast_lanes<U32>(v), bit_cast_lanes<U32>(negated));
+        return bit_cast_lanes<F>(bits);
+    }
     SI I32 abs_  (I32 v)     { return vabsq_s32(v); }
-    SI F   rcp_approx(F v)   { float32x4_t e = vrecpeq_f32(v);  return vrecpsq_f32 (v,e  ) * e; }
-    SI F   rcp_precise(F v)  { F e = rcp_approx(v);   return vrecpsq_f32 (v,e  ) * e; }
-    SI F   rsqrt_approx(F v) { float32x4_t e = vrsqrteq_f32(v); return vrsqrtsq_f32(v,e*e) * e; }
 
     SI U16 pack(U32 v)       { return __builtin_convertvector(v, U16); }
-    SI U8  pack(U16 v)       { return __builtin_convertvector(v,  U8); }
+    SI U8 pack(U16 v) {
+        // Signed input, unsigned saturation as in packuswb.
+        const int16x4_t lanes = bit_cast_lanes<int16x4_t>(v);
+        const uint8x8_t packed = vqmovun_s16(vcombine_s16(lanes, lanes));
+        const U8 result = sk_unaligned_load<U8>(&packed);
+        return result;
+    }
 
     SI F   if_then_else(I32 c, F   t, F   e) { return vbslq_f32(bit_cast_lanes<U32>(c),t,e); }
     SI I32 if_then_else(I32 c, I32 t, I32 e) { return vbslq_s32(bit_cast_lanes<U32>(c),t,e); }
 
     #if defined(SK_CPU_ARM64)
-        SI bool any(I32 c) { return vmaxvq_u32(bit_cast_lanes<U32>(c)) != 0; }
-        SI bool all(I32 c) { return vminvq_u32(bit_cast_lanes<U32>(c)) != 0; }
+        SI bool any(I32 c) { return vminvq_s32(c) < 0; }
+        SI bool all(I32 c) { return vmaxvq_s32(c) < 0; }
 
-        SI F     mad(F f, F m, F a) { return vfmaq_f32(a,f,m); }
-        SI F    nmad(F f, F m, F a) { return vfmsq_f32(a,f,m); }
-        SI F  floor_(F v)           { return vrndmq_f32(v); }
-        SI F   ceil_(F v)           { return vrndpq_f32(v); }
-        SI F   sqrt_(F v)           { return vsqrtq_f32(v); }
-        SI I32 iround(F v)          { return vcvtnq_s32_f32(v); }
-        SI U32 round(F v)           { return vcvtnq_u32_f32(v); }
+        // Keep the two roundings of SSE2 and Wasm. Contraction is off.
+        SI F mad(F f, F m, F a) { return vaddq_f32(a, vmulq_f32(f, m)); }
+        SI F nmad(F f, F m, F a) { return vsubq_f32(a, vmulq_f32(f, m)); }
+        SI F sqrt_(F v) { return vsqrtq_f32(v); }
+        SI F rcp_precise(F v) { return vdivq_f32(vdupq_n_f32(1.0f), v); }
+
+        // FCVTZS and FCVTNS already saturate negative overflow to INT_MIN.
+        // For NaN and positive overflow replace their results with INT_MIN.
+        SI I32 convert_toward_zero(F v) {
+            const U32 valid = vcltq_f32(v, vdupq_n_f32(0x1p31f));
+            const I32 result = vbslq_s32(valid, vcvtq_s32_f32(v), vdupq_n_s32(INT32_MIN));
+            return result;
+        }
+        SI I32 iround(F v) {
+            const U32 valid = vcltq_f32(v, vdupq_n_f32(0x1p31f));
+            const I32 result = vbslq_s32(valid, vcvtnq_s32_f32(v), vdupq_n_s32(INT32_MIN));
+            return result;
+        }
+        SI U32 round(F v) { return bit_cast_lanes<U32>(iround(v)); }
+        SI F floor_(F v) {
+            const F whole = vcvtq_f32_s32(convert_toward_zero(v));
+            const F result = whole - if_then_else(whole > v, F() + 1, F());
+            return result;
+        }
+        SI F ceil_(F v) {
+            const F whole = vcvtq_f32_s32(convert_toward_zero(v));
+            const F result = whole + if_then_else(whole < v, F() + 1, F());
+            return result;
+        }
     #else
         SI bool any(I32 c) { return c[0] | c[1] | c[2] | c[3]; }
         SI bool all(I32 c) { return c[0] & c[1] & c[2] & c[3]; }
@@ -760,8 +781,22 @@ namespace SK_OPTS_NS {
 
     SI F   abs_  (F v)       { return _mm256_and_ps(v, 0-v); }
     SI I32 abs_  (I32 v)     { return bit_cast_lanes<I32>(_mm256_abs_epi32(bit_cast_lanes<__m256i>(v))); }
+#if defined(STX_SKIA_ML3_VECTOR128_ROUNDING)
+    // Match the SSE2 integer round trip for -0, NaNs and overflow too.
+    SI F floor_(F v) {
+        const F whole = _mm256_cvtepi32_ps(_mm256_cvttps_epi32(v));
+        const F step = _mm256_and_ps(_mm256_cmp_ps(whole, v, _CMP_GT_OQ), _mm256_set1_ps(1.0f));
+        return _mm256_sub_ps(whole, step);
+    }
+    SI F ceil_(F v) {
+        const F whole = _mm256_cvtepi32_ps(_mm256_cvttps_epi32(v));
+        const F step = _mm256_and_ps(_mm256_cmp_ps(whole, v, _CMP_LT_OQ), _mm256_set1_ps(1.0f));
+        return _mm256_add_ps(whole, step);
+    }
+#else
     SI F   floor_(F v)       { return _mm256_floor_ps(v);    }
     SI F   ceil_(F v)        { return _mm256_ceil_ps(v);     }
+#endif
     // IEEE division, not rcpps/rsqrtps (the notes above); use rcp_fast instead.
     SI F   rcp_approx(F v)   { return _mm256_div_ps(_mm256_set1_ps(1.0f), v); }
     SI F   rsqrt_approx(F v) { return _mm256_div_ps(_mm256_set1_ps(1.0f), _mm256_sqrt_ps(v)); }
@@ -771,8 +806,13 @@ namespace SK_OPTS_NS {
     SI I32 iround(F v)         { return bit_cast_lanes<I32>(_mm256_cvtps_epi32(v)); }
     SI U32 round(F v)          { return bit_cast_lanes<U32>(_mm256_cvtps_epi32(v)); }
     SI U16 pack(U32 v) {
+#if defined(STX_SKIA_ML3_VECTOR128_ROUNDING)
+        // The baseline keeps the low half even for exceptional half-float bit patterns.
+        return __builtin_convertvector(v, U16);
+#else
         return bit_cast_lanes<U16>(_mm_packus_epi32(_mm256_extractf128_si256(bit_cast_lanes<__m256i>(v), 0),
                                      _mm256_extractf128_si256(bit_cast_lanes<__m256i>(v), 1)));
+#endif
     }
     SI U8 pack(U16 v) {
         __m128i r = _mm_packus_epi16(bit_cast_lanes<__m128i>(v),bit_cast_lanes<__m128i>(v));
@@ -1594,6 +1634,24 @@ namespace SK_OPTS_NS {
 
 #endif
 
+#if defined(SKRP_CPU_NEON) && !defined(SK_CPU_ARM64)
+    SI F rcp_approx(F v) {
+        const F estimate = vrecpeq_f32(v);
+        const F refined = vrecpsq_f32(v, estimate) * estimate;
+        return refined;
+    }
+    SI F rcp_precise(F v) {
+        const F estimate = rcp_approx(v);
+        const F refined = vrecpsq_f32(v, estimate) * estimate;
+        return refined;
+    }
+    SI F rsqrt_approx(F v) {
+        const F estimate = vrsqrteq_f32(v);
+        const F refined = vrsqrtsq_f32(v, estimate * estimate) * estimate;
+        return refined;
+    }
+#endif
+
 // Helpers to do scalar -> vector promotion on GCC (clang does this automatically)
 // We need to subtract (not add) zero to keep float conversion zero-cost. See:
 // https://stackoverflow.com/q/48255293
@@ -1656,6 +1714,16 @@ static constexpr F F0 = F_(0.0f),
     // cvttps2dq's 0x80000000 for NaN and out-of-range lanes, as on x86, where wasm's
     // conversion saturates.
     SI U32 trunc_(F   v) { return bit_cast_lanes<U32>(cvtt_epi32(v)); }
+#elif defined(SKRP_CPU_AUTOVEC) || (defined(SKRP_CPU_NEON) && defined(SK_CPU_ARM64))
+    SI U32 trunc_(F v) {
+        const I32 converted = convert_toward_zero(v);
+        const U32 result = bit_cast_lanes<U32>(converted);
+        return result;
+    }
+#elif defined(SKRP_CPU_AVX2)
+    SI U32 trunc_(F v) { return bit_cast_lanes<U32>(_mm256_cvttps_epi32(v)); }
+#elif defined(SKRP_CPU_SSE2) || defined(SKRP_CPU_SSE41) || defined(SKRP_CPU_AVX)
+    SI U32 trunc_(F v) { return bit_cast_lanes<U32>(_mm_cvttps_epi32(v)); }
 #else
     SI U32 trunc_(F   v) { return bit_cast_lanes<U32>(__builtin_convertvector(     v, I32)); }
 #endif
@@ -1713,14 +1781,7 @@ SI F approx_powf(F x, float y) { return approx_powf(x, F_(y)); }
 #endif
 
 SI F from_half(U16 h) {
-#if defined(SKRP_CPU_NEON) && defined(SK_CPU_ARM64)
-    return vcvt_f32_f16(bit_cast_lanes<float16x4_t>(h));
-
-#elif defined(SKRP_CPU_AUTOVEC) && defined(SK_CPU_ARM64)
-    // NEON's hardware conversion, from the autovectorized section.
-    return section_from_half(h);
-
-#elif defined(SKRP_CPU_ML4)
+#if defined(SKRP_CPU_ML4)
     return _mm512_cvtph_ps(bit_cast_lanes<__m256i>(h));
 
 #elif defined(SKRP_CPU_AVX2) && !defined(STX_SKIA_ML3_VECTOR128_ROUNDING)
@@ -1742,14 +1803,7 @@ SI F from_half(U16 h) {
 }
 
 SI U16 to_half(F f) {
-#if defined(SKRP_CPU_NEON) && defined(SK_CPU_ARM64)
-    return bit_cast_lanes<U16>(vcvt_f16_f32(f));
-
-#elif defined(SKRP_CPU_AUTOVEC) && defined(SK_CPU_ARM64)
-    // NEON's hardware conversion, from the autovectorized section.
-    return section_to_half(f);
-
-#elif defined(SKRP_CPU_ML4)
+#if defined(SKRP_CPU_ML4)
     return bit_cast_lanes<U16>(_mm512_cvtps_ph(f, _MM_FROUND_CUR_DIRECTION));
 
 #elif defined(SKRP_CPU_AVX2) && !defined(STX_SKIA_ML3_VECTOR128_ROUNDING)
@@ -1816,9 +1870,9 @@ static void restore_memory_contexts(
 
 #if defined(SKRP_CPU_SCALAR) || defined(SKRP_CPU_SSE2) || \
         (defined(SKRP_CPU_AVX2) && defined(STX_SKIA_ML3_VECTOR128_ROUNDING)) || \
-        defined(SKRP_CPU_WASM128) || (defined(SKRP_CPU_AUTOVEC) && !defined(SK_CPU_ARM64))
+        defined(SKRP_CPU_WASM128) || defined(SKRP_CPU_AUTOVEC) || (defined(SKRP_CPU_NEON) && defined(SK_CPU_ARM64))
     // In scalar and SSE2 mode, we always use precise math so we can have more predictable results.
-    // The wasm section and the x86 autovectorized sections give the SSE2 bits, so they do too.
+    // All shipped variants follow that same rule.
     // Chrome will use the SSE2 implementation when --disable-skia-runtime-opts is set. (b/40042946)
     SI F rcp_fast(F v) { return rcp_precise(v); }
     SI F rsqrt(F v)    { return rcp_precise(sqrt_(v)); }
@@ -4830,38 +4884,27 @@ static void start_pipeline(size_t x0,     size_t y0,
  */
 
 /**
- * div255 favors speed over accuracy. It uses formula [2] on NEON (where we can compute it as fast
- * as [3]), and uses [3] elsewhere.
+ * The fast blend uses [3] on all targets. Rounding to nearest here
+ * instead changes covered edges, including alpha masks, by a byte.
  */
 SI U16 generic_div255(U16 v) {
-    // Otherwise, use [3], which is never wrong by more than 1:
     return (v+255)/256;
 }
 SI U16 div255(U16 v) {
-#if defined(SKRP_CPU_NEON)
-    // With NEON we can compute [2] just as fast as [3], so let's be correct.
-    // First we compute v + ((v+128)>>8), then one more round of (...+128)>>8 to finish up:
-    return vrshrq_n_u16(vrsraq_n_u16(v, v, 8), 8);
-#elif defined(SKRP_SECTION_HOOKS)
+#if defined(SKRP_SECTION_HOOKS)
     return section_div255(v);
 #else
     return generic_div255(v);
 #endif
 }
 
-/**
- * div255_accurate guarantees the right answer on all platforms, at the expense of performance.
- */
+// Use [2] where the stage requires nearest rounding.
 SI U16 generic_div255_accurate(U16 v) {
-    // This is [2] (the same formulation as NEON), but written without the benefit of intrinsics:
     v += 128;
     return (v+(v/256))/256;
 }
 SI U16 div255_accurate(U16 v) {
-#if defined(SKRP_CPU_NEON)
-    // Our NEON implementation of div255 is already correct for all inputs:
-    return div255(v);
-#elif defined(SKRP_SECTION_HOOKS)
+#if defined(SKRP_SECTION_HOOKS)
     return section_div255_accurate(v);
 #else
     return generic_div255_accurate(v);
@@ -5057,9 +5100,9 @@ SI I32 min_intr(I32 x, I32 y) { return section_min_intr(x, y); }
 SI U16 max_intr(U16 x, U16 y) { return section_max_intr(x, y); }
 SI U16 min_intr(U16 x, U16 y) { return section_min_intr(x, y); }
 #else
-// TODO(kjlubick) make sure NEON and other architectures are handling this well
-SI F   max_intr(F x, F y) { return generic_max_intr(x, y); }
-SI F   min_intr(F x, F y) { return generic_min_intr(x, y); }
+// The second operand wins for unordered inputs and ties, including signed zero.
+SI F   max_intr(F x, F y) { return x > y ? x : y; }
+SI F   min_intr(F x, F y) { return x < y ? x : y; }
 SI I32 max_intr(I32 x, I32 y) { return generic_max_intr(x, y); }
 SI I32 min_intr(I32 x, I32 y) { return generic_min_intr(x, y); }
 SI U16 max_intr(U16 x, U16 y) { return generic_max_intr(x, y); }
@@ -5111,11 +5154,12 @@ SI F nmad(float f, F     m, F     a) { return nmad(F_(f),    m ,    a ); }
 SI F nmad(float f, F     m, float a) { return nmad(F_(f),    m , F_(a)); }
 SI F nmad(float f, float m, F     a) { return nmad(F_(f), F_(m),    a ); }
 
-#if defined(SKRP_CPU_WASM128)
-// The highp section's trunc_ per half: cvttps2dq's value for NaN and out-of-range lanes.
+#if defined(SKRP_SECTION_HOOKS) || (defined(SKRP_CPU_NEON) && defined(SK_CPU_ARM64)) || \
+        defined(SKRP_CPU_SSE2) || defined(STX_SKIA_ML3_VECTOR128_ROUNDING)
+// The highp section defines truncation for NaN and out-of-range lanes.
 SI U32 trunc_(F x) {
-    SK_OPTS_NS::F lo;
-    SK_OPTS_NS::F hi;
+    SK_OPTS_NS::F lo{};
+    SK_OPTS_NS::F hi{};
     split(x, &lo, &hi);
     return join<U32>(SK_OPTS_NS::trunc_(lo), SK_OPTS_NS::trunc_(hi));
 }
@@ -5218,11 +5262,11 @@ SI F generic_floor(F x) {
 SI F floor_(F x) {
 #if defined(SKRP_SECTION_HOOKS)
     return section_floor(x);
-#elif defined(SKRP_CPU_NEON) && defined(SK_CPU_ARM64)
-    float32x4_t lo;
-    float32x4_t hi;
-    split(x, &lo,&hi);
-    return join<F>(vrndmq_f32(lo), vrndmq_f32(hi));
+#elif (defined(SKRP_CPU_NEON) && defined(SK_CPU_ARM64)) || defined(SKRP_CPU_SSE2) || \
+        defined(STX_SKIA_ML3_VECTOR128_ROUNDING)
+    const F whole = cast<F>(bit_cast_lanes<I32>(trunc_(x)));
+    const F result = whole - if_then_else(whole > x, F_(1), F_(0));
+    return result;
 #elif defined(SKRP_CPU_ML4)
     return _mm512_floor_ps(x);
 #elif defined(SKRP_CPU_AVX2)
@@ -5252,7 +5296,7 @@ SI F floor_(F x) {
 // this multiply is:
 //     (2 * a * b + (1 << 15)) >> 16
 // The result is a number on [-1, 1).
-// Note: on neon this is a saturating multiply while the others are not.
+// Q15 rounds the wide product and keeps its low 16 bits.
 SI I16 generic_scaled_mult(I16 a, I16 b) {
     const I32 roundingTerm = I32_(1 << 14);
     return cast<I16>((cast<I32>(a) * cast<I32>(b) + roundingTerm) >> 15);
@@ -5266,10 +5310,13 @@ SI I16 scaled_mult(I16 a, I16 b) {
     return bit_cast_lanes<I16>(_mm_mulhrs_epi16(bit_cast_lanes<__m128i>(a), bit_cast_lanes<__m128i>(b)));
 #elif defined(SKRP_SECTION_HOOKS)
     return section_scaled_mult(a, b);
-#elif defined(SKRP_CPU_NEON) && defined(SK_CPU_ARM64)
-    return vqrdmulhq_s16(a, b);
 #elif defined(SKRP_CPU_NEON)
-    return vqrdmulhq_s16(a, b);
+    // SQRDMULH saturates only for (-32768)*(-32768). Flip 0x7fff
+    // back to the wrapped 0x8000 in that lane.
+    const I16 product = vqrdmulhq_s16(a, b);
+    const I16 overflow = (a == INT16_MIN) & (b == INT16_MIN);
+    const I16 result = product ^ overflow;
+    return result;
 #elif defined(SKRP_CPU_LASX)
     I16 res = __lasx_xvmuh_h(a, b);
     return __lasx_xvslli_h(res, 1);

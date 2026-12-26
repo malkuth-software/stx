@@ -656,10 +656,52 @@ bool bw_mask_padding_is_not_drawn() {
     return true;
 }
 
+// A translucent 565 mask has unequal channel coverages and therefore
+// different alpha contributions on scalar edges and in vector groups.
+// Moving the pixmap in memory must not change which pixels are edges.
+bool lcd_alignment_independent() {
+    constexpr int width = 23;
+    constexpr int height = 5;
+    constexpr int stride = width + 2;
+    constexpr size_t count = stride * height;
+    const SkImageInfo info = SkImageInfo::MakeN32Premul(width, height);
+    const SkIRect bounds = SkIRect::MakeWH(width, height);
+    std::array<uint16_t, width * height> coverage{};
+    coverage.fill(0xf800U);
+    const SkMask mask(reinterpret_cast<const uint8_t*>(coverage.data()), bounds,
+                      width * sizeof(uint16_t), SkMask::kLCD16_Format);
+    SkPaint paint;
+    paint.setColor(0x80336699U);
+    for (int left = 0; left < 4; ++left) {
+        for (int length = 1; length <= width - left; ++length) {
+            const SkIRect clip = SkIRect::MakeXYWH(left, 0, length, height);
+            std::array<SkPMColor, count> expected{};
+            for (size_t offset = 0; offset < 4; ++offset) {
+                alignas(16) std::array<SkPMColor, count + 3> storage{};
+                storage.fill(0xc0804020U);
+                SkPMColor* const pixels = storage.data() + offset;
+                const SkPixmap device(info, pixels, stride * sizeof(SkPMColor));
+                SkARGB32_Blitter blitter(device, paint);
+                blitter.blitMask(mask, clip);
+                if (offset == 0) {
+                    std::copy_n(pixels, count, expected.begin());
+                } else if (!std::equal(expected.begin(), expected.end(), pixels)) {
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc < 1 || argc > 3) return 2;
+    if (!lcd_alignment_independent()) {
+        std::fprintf(stderr, "LCD blit depends on pixmap base address\n");
+        return 1;
+    }
     if (!left_clipped_argb32_mask_reads_its_pixels()) {
         std::fprintf(stderr, "left-clipped 32-bit mask was read at the wrong column\n");
         return 1;
