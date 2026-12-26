@@ -235,11 +235,13 @@ Outputs that are not pixels can still differ between targets:
   produces a negative NaN, arm64 a positive one, and wasm takes the machine's. No record holds
   a NaN: the corpus writers (`tests/differential_corpus.h`) write every NaN float or double as
   +0. The pass runs in the writers, never in the library.
-- **The sign of a zero bound.** `SkRect::Bounds` takes `std::fminf` and `std::fmaxf`, which C
-  leaves free to return either zero for +0 and -0. x86-64 compiles them to `minps` and
-  `maxps`, which return the point's zero; arm64's `fminnm` and `fmaxnm` and wasm order -0 below
-  +0. A rectangle whose corners map to zeros of both signs (a perspective matrix whose
-  projection is zero) gets bounds that differ in the sign of zero.
+
+The sign of a zero is the same everywhere: no bound, minimum or maximum takes the C library's
+`fmin` or `fmax`, which C leaves free to return either zero for +0 and -0 (x86-64's `minps`
+keeps the second operand's, arm64's `fminnm` orders -0 first). `SkRect::Bounds`,
+`SkPathPriv::ComputeTightBounds` and the scalar pipeline's `min` and `max` compare and select
+(`a < b ? a : b` and `a > b ? a : b`, SSE2's answer), and `tools/check_stx_skia_style.py`
+refuses `fmin` and `fmax`.
 
 ## Speed: `tools/measure_isa.py`
 

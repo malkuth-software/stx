@@ -16,7 +16,9 @@ inverses and hyperbolic forms, exp, log, pow, cbrt, hypot and the rest, with or 
 std:: or a float or long double suffix) in any C++ file in stx_skia/, imported or not, with
 no allowance: their last bits differ between C libraries, so stx_skia calls STXlib's
 (stxlib::math), the same bits everywhere. sqrt, fmod, fabs, floor and ceil are exact in IEEE
-arithmetic and stay.
+arithmetic and stay. It fails too on fmin and fmax (any suffix, std::, :: or __builtin_),
+which C leaves free to return either zero for +0 and -0, and targets differ: stx_skia writes
+a compare and select (a < b ? a : b), whose answer is the same on every target.
 
 Run from anywhere: python3 tools/check_stx_skia_style.py [--root <stx_skia>]
 [--allowance <file>]. Prints each failure and a summary; exits 1 on failure.
@@ -70,6 +72,10 @@ C_LIBRARY_MATH: tuple[str, ...] = (
 # name or of another namespace (stxlib::math::sin).
 C_LIBRARY_MATH_CALL: re.Pattern[str] = re.compile(
     r'(?:(?<![\w.:>])(?:std::|::)?|__builtin_)(' + '|'.join(C_LIBRARY_MATH) + r')[fl]?\s*\(')
+# fmin and fmax: exact, except that the sign of a zero result is the target's.
+C_LIBRARY_MIN_MAX: tuple[str, ...] = ('fmin', 'fmax')
+C_LIBRARY_MIN_MAX_CALL: re.Pattern[str] = re.compile(
+    r'(?:(?<![\w.:>])(?:std::|::)?|__builtin_)(' + '|'.join(C_LIBRARY_MIN_MAX) + r')[fl]?\s*\(')
 
 
 def code_only(source: str) -> str:
@@ -112,16 +118,26 @@ class MathCall:
     name: str
 
 
+def call_order(call: MathCall) -> tuple[str, int]:
+    """A call's place: its path, then its line."""
+    order: tuple[str, int] = (call.relative, call.line)
+    return order
+
+
 def c_library_math_calls(root: Path) -> list[MathCall]:
-    """Every C library transcendental call in the C++ files under root, by path and line."""
+    """Every C library transcendental, fmin or fmax call in the C++ files under root, by path
+    and line."""
     calls: list[MathCall] = []
     path: Path
     for path in check_house_style.collect([str(root)]):
         code: str = code_only(path.read_text(encoding='utf-8-sig'))
         relative: str = path.relative_to(root).as_posix()
+        pattern: re.Pattern[str]
         match: re.Match[str]
-        for match in C_LIBRARY_MATH_CALL.finditer(code):
-            calls.append(MathCall(relative, code.count('\n', 0, match.start()) + 1, match.group(1)))
+        for pattern in (C_LIBRARY_MATH_CALL, C_LIBRARY_MIN_MAX_CALL):
+            for match in pattern.finditer(code):
+                calls.append(MathCall(relative, code.count('\n', 0, match.start()) + 1, match.group(1)))
+    calls.sort(key=call_order)
     return calls
 
 
@@ -194,8 +210,10 @@ def main(arguments: list[str]) -> int:
     math_calls: list[MathCall] = c_library_math_calls(root)
     call: MathCall
     for call in math_calls:
-        print(call.relative + ':' + str(call.line) + ': calls the C library\'s ' + call.name
-              + '; call stxlib::math::' + call.name + ' (include/stxlib/math.hpp)')
+        advice: str = ('write a compare and select (a < b ? a : b), the same zero on every target'
+                       if call.name in C_LIBRARY_MIN_MAX
+                       else 'call stxlib::math::' + call.name + ' (include/stxlib/math.hpp)')
+        print(call.relative + ':' + str(call.line) + ': calls the C library\'s ' + call.name + '; ' + advice)
     growth_count: int = 0
     disagreement: Disagreement
     for disagreement in disagreements:

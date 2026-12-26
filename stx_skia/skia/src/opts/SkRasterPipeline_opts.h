@@ -166,10 +166,13 @@ namespace SK_OPTS_NS {
     using U16 = uint16_t;
     using U8  = uint8_t ;
 
-    SI F   min(F a, F b)     { return fminf(a,b); }
+    // SSE2's minps and maxps: a < b ? a : b and a > b ? a : b, so the scalar reference takes
+    // the vector stages' answer for equal operands (+0 and -0) and for a NaN in either one
+    // (the second operand), on every target.
+    SI F   min(F a, F b)     { return a < b ? a : b; }
     SI I32 min(I32 a, I32 b) { return a < b ? a : b; }
     SI U32 min(U32 a, U32 b) { return a < b ? a : b; }
-    SI F   max(F a, F b)     { return fmaxf(a,b); }
+    SI F   max(F a, F b)     { return a > b ? a : b; }
     SI I32 max(I32 a, I32 b) { return a > b ? a : b; }
     SI U32 max(U32 a, U32 b) { return a > b ? a : b; }
 

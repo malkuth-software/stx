@@ -106,6 +106,11 @@ NOT_C_LIBRARY_CALLS: str = ('// std::sin(x) in a comment\n/* pow(x, y) */\n'
                             '        + std::sqrt(x) + std::fmod(x, 2.0f) + std::floor(x) + sinpi_kernel(x);\n}\n')
 
 
+# fmin and fmax in each form, and compare-and-select and longer names that are not calls.
+MIN_MAX_CALLS: str = ('float h(float a, float b) {\n    return std::fminf(a, b)\n        + fmax(a, b)\n'
+                      '        + __builtin_fmaxf(a, b)\n        + (a < b ? a : b) + fminimum_kernel(a);\n}\n')
+
+
 class MathCallTests(unittest.TestCase):
     def setUp(self) -> None:
         self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
@@ -125,6 +130,16 @@ class MathCallTests(unittest.TestCase):
             status: int = check_stx_skia_style.main(['--root', str(self.root)])
         self.assertEqual(status, 1)
         self.assertIn("skia/src/calls.h:2: calls the C library's sin", output.getvalue())
+
+    def test_fmin_and_fmax_fail_with_their_lines(self) -> None:
+        (self.root / 'skia' / 'src' / 'bounds.cpp').write_text(MIN_MAX_CALLS, encoding='utf-8')
+        calls: list[check_stx_skia_style.MathCall] = check_stx_skia_style.c_library_math_calls(self.root)
+        self.assertEqual([(call.line, call.name) for call in calls], [(2, 'fmin'), (3, 'fmax'), (4, 'fmax')])
+        output: io.StringIO = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status: int = check_stx_skia_style.main(['--root', str(self.root)])
+        self.assertEqual(status, 1)
+        self.assertIn("skia/src/bounds.cpp:2: calls the C library's fmin; write a compare and select", output.getvalue())
 
     def test_stxlib_members_comments_and_exact_functions_pass(self) -> None:
         (self.root / 'skia' / 'src' / 'clean.cpp').write_text(NOT_C_LIBRARY_CALLS, encoding='utf-8')
