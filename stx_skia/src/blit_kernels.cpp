@@ -2683,6 +2683,42 @@ void CoverageStream::constant(const std::int64_t y, std::int64_t left, std::int6
     }
 }
 
+void CoverageStream::runs(const std::int64_t y, std::int64_t left, const std::uint8_t* const coverages,
+                          const std::int16_t* const lengths) noexcept {
+    State& state = *state_;
+    if (!state.active || y < state.extent.top || y >= state.extent.bottom) return;
+    // The row's interior once for all its runs; a run of 255 within it is
+    // covered_pixels, a partial run's weight made once.
+    const ColumnSpan span = state.masked ? ColumnSpan{} : interior_span(state.interior, y);
+    std::size_t at = 0U;
+    for (;;) {
+        const std::int64_t count = lengths[at];
+        if (count <= 0) break;
+        const std::uint32_t coverage = coverages[at];
+        const std::int64_t from = std::max(left, state.extent.left);
+        const std::int64_t to = std::min(left + count, state.extent.right);
+        if (coverage == 255U) {
+            if (from < to) run(y, from, to);
+        } else if (coverage != 0U && from < to) {
+            const std::uint32_t inside =
+                coverage_alpha(coverage, state.blend.colour_alpha, static_cast<std::uint64_t>(unit));
+            std::uint8_t* pixel = target_pixel(state.target, from, y);
+            for (std::int64_t x = from; x < to; ++x, pixel += 4) {
+                std::uint32_t alpha = inside;
+                if (x < span.from || x >= span.to) {
+                    const std::uint64_t clipped = static_cast<std::uint64_t>(prepared_clip_coverage(state.clip, x, y));
+                    if (clipped == 0U) continue;
+                    alpha = coverage_alpha(coverage, state.blend.colour_alpha, clipped);
+                }
+                if (alpha == 0U) continue;
+                blend_coverage_pixel(pixel, state.blend, alpha);
+            }
+        }
+        at += static_cast<std::size_t>(count);
+        left += count;
+    }
+}
+
 void CoverageStream::pixels(const std::int64_t y, const std::int64_t left, const std::uint8_t* const coverage,
                             const std::size_t count) noexcept {
     State& state = *state_;

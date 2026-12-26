@@ -521,6 +521,11 @@ public:
     void constant(std::int64_t y, std::int64_t left, std::int64_t right, std::uint8_t coverage) noexcept;
     // Row y, `count` pixels from column left, their coverages.
     void pixels(std::int64_t y, std::int64_t left, const std::uint8_t* coverage, std::size_t count) noexcept;
+    // Row y from column left as runs (a scan converter's run-length row):
+    // run i is lengths[i] pixels at coverages[i], the row ending at the first
+    // length that is not positive; the coverages are indexed by the pixel
+    // where each run starts (coverages[at], at the sum of the lengths before).
+    void runs(std::int64_t y, std::int64_t left, const std::uint8_t* coverages, const std::int16_t* lengths) noexcept;
 
 private:
     struct State;

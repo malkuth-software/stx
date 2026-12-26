@@ -314,16 +314,8 @@ public:
         if (width > 0) stream_.run(y, x, static_cast<std::int64_t>(x) + width);
     }
 
-    void blitAntiH(std::int32_t x, const std::int32_t y, const SkAlpha antialias[], const int16_t runs[]) override {
-        std::size_t at = 0U;
-        for (;;) {
-            const std::int32_t count = runs[at];
-            if (count <= 0) break;
-            const std::uint8_t alpha = antialias[at];
-            if (alpha != 0U) stream_.constant(y, x, static_cast<std::int64_t>(x) + count, alpha);
-            at += static_cast<std::size_t>(count);
-            x += count;
-        }
+    void blitAntiH(const std::int32_t x, const std::int32_t y, const SkAlpha antialias[], const int16_t runs[]) override {
+        stream_.runs(y, x, antialias, runs);
     }
 
     void blitV(const std::int32_t x, const std::int32_t y, const std::int32_t height, const SkAlpha alpha) override {
