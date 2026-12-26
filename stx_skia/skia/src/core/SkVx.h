@@ -58,6 +58,20 @@
     #endif
 #endif
 
+// The kernels that have no SSE or NEON form on a target (lrint, round, mulhi, the strided
+// loads, and any and all on wasm) have two vector forms: portable code that clang vectorizes
+// (the `_autovec` functions) and, on wasm, hand-written <wasm_simd128.h> code (the `_wasm128`
+// functions). Both give the bits of the SSE form where x86 has one, and of the scalar code
+// otherwise. The portable form is the default. A build configured with
+// STX_SIMD_DEFAULT_PATH=intrinsics defines STX_SKIA_SIMD_DEFAULT_INTRINSICS, which selects the
+// wasm form for the whole build. The choice is the same in every unit, so every unit sees one
+// definition of each kernel.
+#if SKVX_USE_SIMD && defined(__wasm_simd128__) && defined(STX_SKIA_SIMD_DEFAULT_INTRINSICS)
+    #define SKVX_WASM_INTRINSICS 1
+#else
+    #define SKVX_WASM_INTRINSICS 0
+#endif
+
 // To avoid ODR violations, all methods must be force-inlined...
 #if defined(_MSC_VER)
     #define SKVX_ALWAYS_INLINE __forceinline
@@ -530,6 +544,37 @@ SINT Vec<N,T> if_then_else(const Vec<N,M<T>>& cond, const Vec<N,T>& t, const Vec
     return naive_if_then_else(cond, t, e);
 }
 
+// any's and all's portable forms, over the lanes' bits as wasm's v128.any_true and
+// iNxM.all_true test them: a lane is true when any of its bits is set. For integer lanes
+// that is the scalar code's x != 0.
+#if SKVX_USE_SIMD && defined(__clang__)
+SINT bool any_autovec(const Vec<N,T>& x) {
+    const VExt<N,M<T>> bits = sk_bit_cast<VExt<N,M<T>>>(x);
+    return __builtin_reduce_or(bits) != 0;
+}
+SINT bool all_autovec(const Vec<N,T>& x) {
+    const VExt<N,M<T>> bits = sk_bit_cast<VExt<N,M<T>>>(x);
+    return __builtin_reduce_and(bits != 0) != 0;
+}
+#endif
+
+#if SKVX_USE_SIMD && defined(__wasm_simd128__)
+// all's wasm form for one v128, by lane width.
+SINT bool all_wasm128(const Vec<N,T>& x) {
+    static_assert(N*sizeof(T) == 16, "all_wasm128 tests one v128");
+    const v128_t bits = sk_bit_cast<v128_t>(x);
+    if constexpr (sizeof(T) == 1) {
+        return wasm_i8x16_all_true(bits);
+    } else if constexpr (sizeof(T) == 2) {
+        return wasm_i16x8_all_true(bits);
+    } else if constexpr (sizeof(T) == 4) {
+        return wasm_i32x4_all_true(bits);
+    } else {
+        return wasm_i64x2_all_true(bits);
+    }
+}
+#endif
+
 SIT  bool any(const Vec<1,T>& x) { return x.val != 0; }
 SINT bool any(const Vec<N,T>& x) {
     // For any(), the _mm_testz intrinsics are correct and don't require comparing 'x' to 0, so it's
@@ -560,8 +605,13 @@ SINT bool any(const Vec<N,T>& x) {
     if constexpr (N*sizeof(T) == 16) { return vmaxvq_u8(sk_bit_cast<uint8x16_t>(x)) > 0; }
 #endif
 #if SKVX_USE_SIMD && defined(__wasm_simd128__)
-    if constexpr (N == 4 && sizeof(T) == 4) {
-        return wasm_i32x4_any_true(sk_bit_cast<VExt<4,int>>(x));
+    // On wasm, the lane bits of 32-bit lanes, and of the integer lanes of any 16-byte vector.
+    if constexpr ((N == 4 && sizeof(T) == 4) || (N*sizeof(T) == 16 && std::is_integral_v<T>)) {
+    #if SKVX_WASM_INTRINSICS
+        return wasm_v128_any_true(sk_bit_cast<v128_t>(x));
+    #else
+        return any_autovec(x);
+    #endif
     }
 #endif
 #if SKVX_USE_SIMD && SK_CPU_LSX_LEVEL >= SK_CPU_LSX_LEVEL_LASX
@@ -603,8 +653,13 @@ SINT bool all(const Vec<N,T>& x) {
     if constexpr (sizeof(T)==4 && N==4)  {return vminvq_u32(sk_bit_cast<uint32x4_t>(x)) > 0;}
 #endif
 #if SKVX_USE_SIMD && defined(__wasm_simd128__)
-    if constexpr (N == 4 && sizeof(T) == 4) {
-        return wasm_i32x4_all_true(sk_bit_cast<VExt<4,int>>(x));
+    // As any() on wasm.
+    if constexpr ((N == 4 && sizeof(T) == 4) || (N*sizeof(T) == 16 && std::is_integral_v<T>)) {
+    #if SKVX_WASM_INTRINSICS
+        return all_wasm128(x);
+    #else
+        return all_autovec(x);
+    #endif
     }
 #endif
 #if SKVX_USE_SIMD && SK_CPU_LSX_LEVEL >= SK_CPU_LSX_LEVEL_LASX
@@ -1264,6 +1319,7 @@ using half8   = Vec< 8, uint16_t>;
 #undef SIT
 #undef SI
 #undef SKVX_ALWAYS_INLINE
+#undef SKVX_WASM_INTRINSICS
 #undef SKVX_USE_SIMD
 
 #endif//SKVX_DEFINED
