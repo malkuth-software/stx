@@ -928,6 +928,9 @@ struct CoverageBlend final {
     // in the premultiplied colour instead (255 here).
     std::uint32_t colour_alpha{};
     bool opaque{};
+    // blue, red, green and alpha in the 16-bit lanes of one word, as
+    // blend_coverage_pixel takes a pixel's channels (coverage_blend).
+    std::uint64_t lanes{};
 };
 
 CoverageBlend coverage_blend(const StraightColour& colour, const CoverageMode mode, const bool opaque) noexcept {
@@ -946,6 +949,8 @@ CoverageBlend coverage_blend(const StraightColour& colour, const CoverageMode mo
         blend.alpha = alpha;
     }
     blend.opaque = opaque;
+    blend.lanes = static_cast<std::uint64_t>(blend.blue) | (static_cast<std::uint64_t>(blend.red) << 16U) |
+                  (static_cast<std::uint64_t>(blend.green) << 32U) | (static_cast<std::uint64_t>(blend.alpha) << 48U);
     return blend;
 }
 
@@ -960,20 +965,21 @@ void fill_pattern(CoverageBlockScratch& scratch, const CoverageBlend& blend) noe
     for (std::size_t pixel = 0U; pixel < pattern_pixels; ++pixel) store_word(scratch.pattern.data() + pixel * 4U, word);
 }
 
-std::uint32_t blend_channel(const std::uint32_t source, const std::uint32_t destination,
-                            const std::uint32_t alpha) noexcept {
-    const std::uint32_t blended = rounded_quotient_by_255(source * alpha + destination * (255U - alpha));
-    return blended;
-}
-
+// blend_channel in every channel at once: the four channels in the 16-bit
+// lanes of one word (blue, red, green, alpha), each product and sum within
+// its lane (at most 255 * 255), and rounded_quotient_by_255 lane by lane.
 void blend_coverage_pixel(std::uint8_t* const pixel, const CoverageBlend& blend, const std::uint32_t alpha) noexcept {
+    constexpr std::uint64_t low_bytes = 0x00FF00FF00FF00FFULL;
+    constexpr std::uint64_t halves = 0x0080008000800080ULL;
     const std::uint32_t previous = load_word(pixel);
-    const std::uint32_t red = blend_channel(blend.red, channel_of(previous, shift_red), alpha);
-    const std::uint32_t green = blend_channel(blend.green, channel_of(previous, shift_green), alpha);
-    const std::uint32_t blue = blend_channel(blend.blue, channel_of(previous, shift_blue), alpha);
-    std::uint32_t result_alpha = 255U;
-    if (!blend.opaque) result_alpha = blend_channel(blend.alpha, channel_of(previous, shift_alpha), alpha);
-    store_word(pixel, join_word(red, green, blue, result_alpha));
+    const std::uint64_t word = previous;
+    const std::uint64_t target = (word | (word << 24U)) & low_bytes;
+    const std::uint64_t sum = blend.lanes * alpha + target * (255U - alpha);
+    const std::uint64_t biased = sum + halves;
+    const std::uint64_t quotient = ((biased + ((biased >> 8U) & low_bytes)) >> 8U) & low_bytes;
+    std::uint32_t result = static_cast<std::uint32_t>(quotient | (quotient >> 24U));
+    if (blend.opaque) result |= 0xFF000000U;
+    store_word(pixel, result);
 }
 
 // One rounding for coverage x colour alpha x clip (unit = 256).
