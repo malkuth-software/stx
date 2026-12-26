@@ -146,9 +146,43 @@
 #endif
 
 #if defined(STX_SKIA_AUTOVEC)
-    // All targets use the same truncated destination share, including
-    // the scalar tail. Saturation keeps noncanonical input channels local.
+    // stx: the autovectorized form, SkPMSrcOver_SSE2's arithmetic and layout on every target:
+    // b = sat(s + ((d*(256 - sa)) >> 8)) in each byte. Four pixels are one 16-byte vector in
+    // clang's portable vectors, each pixel's red and blue, then its green and alpha, in two
+    // sixteen-bit lanes; no intrinsic is named. A loop over a pixel's four channels would
+    // vectorize across pixels instead, which needs a deinterleaving load that wasm lacks. The
+    // last len % 4 pixels take the same arithmetic one at a time; saturation keeps noncanonical
+    // input channels local.
+    using srcover_pixels = uint32_t __attribute__((ext_vector_type(4)));
+    using srcover_pairs = uint16_t __attribute__((ext_vector_type(8)));
+    using srcover_bytes = uint8_t __attribute__((ext_vector_type(16)));
+
+    static inline srcover_pixels SkPMSrcOver_autovec4(srcover_pixels s, srcover_pixels d) {
+        static_assert(SK_A32_SHIFT == 24, "the vector form reads alpha from each pixel's top byte");
+        const srcover_pixels mask = 0x00FF00FFu;
+        const srcover_pixels scale = 256u - (s >> 24);
+        const srcover_pairs scale_x2 = __builtin_bit_cast(srcover_pairs, (scale << 16) | scale);
+        const srcover_pairs rb = (__builtin_bit_cast(srcover_pairs, d & mask) * scale_x2) >> 8;
+        const srcover_pairs ga = (__builtin_bit_cast(srcover_pairs, d) >> 8) * scale_x2;
+        const srcover_pixels share = __builtin_bit_cast(srcover_pixels, rb) |
+                                     (__builtin_bit_cast(srcover_pixels, ga) & ~mask);
+        const srcover_bytes blended = __builtin_elementwise_add_sat(
+            __builtin_bit_cast(srcover_bytes, s), __builtin_bit_cast(srcover_bytes, share));
+        return __builtin_bit_cast(srcover_pixels, blended);
+    }
+
     static inline void SkPMSrcOver_autovec(SkPMColor* dst, const SkPMColor* src, int len) {
+        while (len >= 4) {
+            srcover_pixels source;
+            srcover_pixels target;
+            std::memcpy(&source, src, sizeof(source));
+            std::memcpy(&target, dst, sizeof(target));
+            const srcover_pixels blended = SkPMSrcOver_autovec4(source, target);
+            std::memcpy(dst, &blended, sizeof(blended));
+            src += 4;
+            dst += 4;
+            len -= 4;
+        }
         for (int index = 0; index < len; ++index) {
             uint8_t source[4]{};
             uint8_t target[4]{};
