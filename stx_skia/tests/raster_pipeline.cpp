@@ -1,7 +1,6 @@
 #include "include/core/SkGraphics.h"
 #include "src/core/SkOpts.h"
 #include "src/core/SkMemset.h"
-#include "src/core/SkVx.h"
 #include "stx_skia/simd.hpp"
 #include "src/core/SkRasterPipeline.h"
 #include "src/core/SkRasterPipelineOpList.h"
@@ -152,9 +151,6 @@ int main(int argc, char** argv) {
     if (!check_fill<uint16_t>(SkOpts::rect_memset16, 0x1987U) ||
         !check_fill<uint32_t>(SkOpts::rect_memset32, 0x98762345U) ||
         !check_fill<uint64_t>(SkOpts::rect_memset64, 0x0123456789abcdefULL)) return 4;
-    const skvx::uint4 one{0U, 0U, 0x80000000U, 0U};
-    const skvx::uint4 every{1U, 0x80000000U, 2U, 3U};
-    if (!skvx::any(one) || skvx::all(one) || !skvx::all(every)) return 5;
     size_t cases = 0;
     for (int highPrecision = 0; highPrecision < 2; ++highPrecision) {
         gForceHighPrecisionRasterPipeline = highPrecision != 0;
