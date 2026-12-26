@@ -705,8 +705,13 @@ if(STX_SKIA_TESTS)
     add_executable(stx_skia_string_core_tests tests/string_core.cpp)
     target_link_libraries(stx_skia_string_core_tests PRIVATE stx_skia)
     add_test(NAME stx_skia_string_core_contract COMMAND stx_skia_string_core_tests)
-    # Each mode violates one Release-checked precondition and must stop the program.
-    foreach(mode IN ITEMS insert-null equals-null insert-too-long set-too-long)
+    # Each mode violates one Release-checked precondition and must stop the program. The two
+    # too-long modes need lengths past 32 bits, so they exist only where size_t is 64 bits.
+    set(stx_skia_string_core_stops insert-null equals-null)
+    if(CMAKE_SIZEOF_VOID_P EQUAL 8)
+        list(APPEND stx_skia_string_core_stops insert-too-long set-too-long)
+    endif()
+    foreach(mode IN LISTS stx_skia_string_core_stops)
         add_test(NAME stx_skia_string_core_stops_${mode}
                  COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_skia_string_core_tests>
                          -DMODE=--${mode} -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
