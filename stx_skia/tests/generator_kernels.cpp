@@ -30,6 +30,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <optional>
 #include <span>
 #include <thread>
@@ -38,6 +39,7 @@
 #include <stxlib/math.hpp>
 
 namespace kernels = stx_skia::kernels;
+namespace blit = stx_skia::blit;
 
 namespace {
 
@@ -175,6 +177,36 @@ std::uint32_t difference(const std::uint32_t a, const std::uint32_t b) {
 }
 
 // The generator's coverage over its area against the canvas's alpha there.
+// Whether every whole run the view names (CoverageView::full) lies in it, in
+// row order, and holds 255 at every pixel: the blitters take those pixels as
+// covered without reading them.
+bool whole_runs_hold(const char* name, const std::size_t index, const kernels::CoverageView& view) {
+    std::int64_t previous_row = std::numeric_limits<std::int64_t>::min();
+    for (const blit::CoverageSpan& run : view.full) {
+        const bool inside = run.y >= view.top && run.y < static_cast<std::int64_t>(view.top) + view.height &&
+                            run.left >= view.left && run.right <= static_cast<std::int64_t>(view.left) + view.width &&
+                            run.left < run.right;
+        if (!inside || run.y < previous_row) {
+            std::printf("%s case %zu: whole run (%lld, %lld..%lld) outside the view or out of row order\n", name, index,
+                        static_cast<long long>(run.y), static_cast<long long>(run.left),
+                        static_cast<long long>(run.right));
+            return false;
+        }
+        previous_row = run.y;
+        for (std::int64_t x = run.left; x < run.right; ++x) {
+            if (view_coverage(view, static_cast<std::int32_t>(x), static_cast<std::int32_t>(run.y)) != 255U) {
+                std::printf("%s case %zu: whole run (%lld, %lld..%lld) holds %u at %lld\n", name, index,
+                            static_cast<long long>(run.y), static_cast<long long>(run.left),
+                            static_cast<long long>(run.right),
+                            view_coverage(view, static_cast<std::int32_t>(x), static_cast<std::int32_t>(run.y)),
+                            static_cast<long long>(x));
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool same_coverage(const char* name, const std::size_t index, const kernels::GeneratorStatus status,
                    const kernels::CoverageView& view, const SkIRect& area, const Canvas& made,
                    const std::uint32_t tolerance) {
@@ -188,6 +220,7 @@ bool same_coverage(const char* name, const std::size_t index, const kernels::Gen
         std::printf("%s case %zu: the view is not the area\n", name, index);
         return false;
     }
+    if (status == kernels::GeneratorStatus::written && !whole_runs_hold(name, index, view)) return false;
     for (std::int32_t y = area.fTop; y < area.fBottom; ++y) {
         for (std::int32_t x = area.fLeft; x < area.fRight; ++x) {
             const std::uint32_t expected = canvas_alpha(made, x, y);
@@ -536,6 +569,7 @@ kernels::GeneratorStatus whole_conversion(const SkPath& path, const kernels::Edg
 bool same_bytes(const char* name, const std::size_t index, const kernels::GeneratorStatus status,
                 const kernels::CoverageView& view, const kernels::GeneratorStatus expected_status,
                 const kernels::CoverageView& expected, const SkIRect& area) {
+    if (status == kernels::GeneratorStatus::written && !whole_runs_hold(name, index, view)) return false;
     if (status != expected_status) {
         std::printf("%s case %zu: status %d, whole conversion %d\n", name, index, static_cast<int>(status),
                     static_cast<int>(expected_status));
@@ -550,6 +584,50 @@ bool same_bytes(const char* name, const std::size_t index, const kernels::Genera
                 std::printf("%s case %zu: pixel (%d, %d) area (%d, %d, %d, %d): rows %u, whole conversion %u\n", name,
                             index, x, y, area.fLeft, area.fTop, area.fRight, area.fBottom, found, wanted);
                 return false;
+            }
+        }
+    }
+    return true;
+}
+
+// rrect_whole_rows' promise against the whole conversion `whole` over
+// `area`: its rows hold 255 across [left, right) and 0 beside, and the rows
+// above and below, made over an area cut to them, are the same bytes.
+bool whole_rows_hold(const std::size_t index, const SkRRect& shape, const SkIRect& area,
+                     const kernels::CoverageScratch& whole) {
+    const std::optional<blit::PixelRect> rows = kernels::rrect_whole_rows(kernels::identity_map(), shape);
+    if (!rows.has_value()) return true;
+    const kernels::CoverageView full = whole.view();
+    for (std::int64_t y = std::max<std::int64_t>((*rows).top, area.fTop); y < std::min<std::int64_t>((*rows).bottom, area.fBottom); ++y) {
+        for (std::int32_t x = area.fLeft; x < area.fRight; ++x) {
+            const bool inside = x >= (*rows).left && x < (*rows).right;
+            const std::uint32_t found = full.width == 0 ? 0U : view_coverage(full, x, static_cast<std::int32_t>(y));
+            if (found != (inside ? 255U : 0U)) {
+                std::printf("rrect_whole_rows case %zu: (%d, %lld) holds %u\n", index, x, static_cast<long long>(y), found);
+                return false;
+            }
+        }
+    }
+    const std::array<SkIRect, 2> bands{
+        SkIRect::MakeLTRB(area.fLeft, area.fTop, area.fRight,
+                          std::min(area.fBottom, static_cast<std::int32_t>((*rows).top))),
+        SkIRect::MakeLTRB(area.fLeft, std::max(area.fTop, static_cast<std::int32_t>((*rows).bottom)), area.fRight,
+                          area.fBottom)};
+    kernels::CoverageScratch band_scratch;
+    for (const SkIRect& band : bands) {
+        if (band.isEmpty()) continue;
+        band_scratch.reserve(static_cast<std::size_t>(band.width()) * static_cast<std::size_t>(band.height()), 0U);
+        const kernels::GeneratorStatus status =
+            kernels::rrect_coverage(kernels::identity_map(), shape, kernels::Edges::antialiased, band, band_scratch);
+        const kernels::CoverageView part = band_scratch.view();
+        for (std::int32_t y = band.fTop; y < band.fBottom; ++y) {
+            for (std::int32_t x = band.fLeft; x < band.fRight; ++x) {
+                const std::uint32_t expected = full.width == 0 ? 0U : view_coverage(full, x, y);
+                const std::uint32_t found = status == kernels::GeneratorStatus::written ? view_coverage(part, x, y) : 0U;
+                if (expected != found) {
+                    std::printf("rrect_whole_rows case %zu: band (%d, %d) %u, whole %u\n", index, x, y, found, expected);
+                    return false;
+                }
             }
         }
     }
@@ -586,6 +664,7 @@ bool check_whole_rows(corpus::Sequence& sequence) {
             if (!same_bytes("rrect_coverage rows", index, status, scratch.view(), expected, whole.view(), area)) {
                 return false;
             }
+            if (edges == kernels::Edges::antialiased && !whole_rows_hold(index, outer, area, whole)) return false;
             continue;
         }
         const float inset = static_cast<float>(1U + sequence.pick(5U));

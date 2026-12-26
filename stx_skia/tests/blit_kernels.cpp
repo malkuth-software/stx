@@ -1130,6 +1130,36 @@ bool check_coverage(Scene& scene, corpus::Sequence& sequence) {
             return false;
         }
         if (!same(scene, "blend_coverage", index, (*clip).kind, opaque)) return false;
+        // With the coverage's runs of 255 named as whole runs (some of them,
+        // and one out of order), the same bytes.
+        fill_background(scene, sequence);
+        reference::coverage(scene.reference, opaque, (*clip).reference, rows[0]);
+        std::vector<blit::CoverageSpan> runs;
+        const blit::CoverageSource& source = rows[0].coverage;
+        for (std::uint32_t y = 0U; y < source.height; ++y) {
+            std::uint32_t x = 0U;
+            while (x < source.width) {
+                if (source.pixels[y * source.row_bytes + x] != 255U) {
+                    ++x;
+                    continue;
+                }
+                const std::uint32_t start = x;
+                while (x < source.width && source.pixels[y * source.row_bytes + x] == 255U) ++x;
+                if (sequence.pick(4U) != 0U) {
+                    runs.push_back(blit::CoverageSpan{source.top + static_cast<std::int64_t>(y),
+                                                      source.left + static_cast<std::int64_t>(start),
+                                                      source.left + static_cast<std::int64_t>(x)});
+                }
+            }
+        }
+        if (runs.size() > 2U) std::swap(runs[runs.size() - 1U], runs[runs.size() - 2U]);
+        blit::CoverageRow spanned = rows[0];
+        spanned.full = std::span<const blit::CoverageSpan>(runs.data(), runs.size());
+        if (blit::blend_coverage(target, (*clip).clip, std::span<const blit::CoverageRow>(&spanned, 1U)) !=
+            blit::BlitStatus::success) {
+            return false;
+        }
+        if (!same(scene, "blend_coverage with whole runs", index, (*clip).kind, opaque)) return false;
         // At its own size the scaled form samples each byte whole, and the
         // identity affine form likewise: both are blend_coverage.
         fill_background(scene, sequence);

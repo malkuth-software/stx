@@ -467,10 +467,25 @@ struct AffineCopyRow final {
 
 enum class CoverageMode : std::uint8_t { source_over, source };
 
+// A run of pixels whose coverage is 255: row y, columns [left, right).
+struct CoverageSpan final {
+    std::int64_t y{};
+    std::int64_t left{};
+    std::int64_t right{};
+};
+
+// `full`, when not empty, names runs of the coverage that hold 255 (a
+// generator records the runs it fills whole), by row and, within a row, by
+// column. They are blended as blend_colour blends its interior, with no
+// coverage read; the rest of each row as above. The bytes are those without
+// them. A run out of that order, or overlapping one before it, is passed
+// over (its pixels read their coverage); a run whose coverage is not 255 is
+// a caller's error, which no blitter checks.
 struct CoverageRow final {
     CoverageSource coverage{};
     StraightColour colour{};
     CoverageMode mode{CoverageMode::source_over};
+    std::span<const CoverageSpan> full{};
 };
 [[nodiscard]] BlitStatus blend_coverage(const BlitTarget& target, const BlitClip& clip,
                                         std::span<const CoverageRow> rows) noexcept;

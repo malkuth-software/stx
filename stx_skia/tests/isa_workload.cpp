@@ -69,6 +69,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <string>
@@ -609,8 +610,10 @@ void kernel_grid(BlitterFrame& frame, const std::array<GridFill, grid_fill_count
 // The scratch's coverage blended in `colour`.
 void blend_scratch(BlitterFrame& frame, const SkColor colour) {
     blit::CoverageRow row{};
-    row.coverage = kernels::coverage_source(frame.scratch.view());
+    const kernels::CoverageView view = frame.scratch.view();
+    row.coverage = kernels::coverage_source(view);
     row.colour = straight_of(colour);
+    row.full = view.full;
     static_cast<void>(blit::blend_coverage(frame.target, whole_clip(frame.target),
                                            std::span<const blit::CoverageRow>(&row, 1U)));
 }
@@ -654,15 +657,36 @@ void legacy_rounded(BlitterFrame& frame, const std::array<RoundedFill, rounded_f
     }
 }
 
+// A rounded rectangle's coverage over `area` made and blended.
+void kernel_rounded_area(BlitterFrame& frame, const RoundedFill& fill, const SkIRect& area) {
+    if (area.isEmpty()) return;
+    frame.scratch.reserve(static_cast<std::size_t>(area.width()) * static_cast<std::size_t>(area.height()), 0U);
+    const kernels::GeneratorStatus status =
+        kernels::rrect_coverage(kernels::identity_map(), fill.shape, kernels::Edges::antialiased, area, frame.scratch);
+    if (status == kernels::GeneratorStatus::written) blend_scratch(frame, fill.colour);
+}
+
+// As GUI.Forms' frame kernel draws one: the rows clear of the corners
+// (rrect_whole_rows) as one colour, coverage only above and below them.
 void kernel_rounded(BlitterFrame& frame, const std::array<RoundedFill, rounded_fill_count>& fills) {
     kernel_clear(frame, 0xFFF0F0F0U);
     for (const RoundedFill& fill : fills) {
         const SkIRect area = shape_area(frame, fill.shape.rect());
         if (area.isEmpty()) continue;
-        frame.scratch.reserve(static_cast<std::size_t>(area.width()) * static_cast<std::size_t>(area.height()), 0U);
-        const kernels::GeneratorStatus status = kernels::rrect_coverage(
-            kernels::identity_map(), fill.shape, kernels::Edges::antialiased, area, frame.scratch);
-        if (status == kernels::GeneratorStatus::written) blend_scratch(frame, fill.colour);
+        const std::optional<blit::PixelRect> whole = kernels::rrect_whole_rows(kernels::identity_map(), fill.shape);
+        if (!whole.has_value()) {
+            kernel_rounded_area(frame, fill, area);
+            continue;
+        }
+        const blit::ColourRow row{*whole, straight_of(fill.colour)};
+        static_cast<void>(blit::blend_colour(frame.target, whole_clip(frame.target),
+                                             std::span<const blit::ColourRow>(&row, 1U)));
+        const std::int32_t straight_top = static_cast<std::int32_t>((*whole).top);
+        const std::int32_t straight_bottom = static_cast<std::int32_t>((*whole).bottom);
+        kernel_rounded_area(frame, fill,
+                            SkIRect::MakeLTRB(area.left(), area.top(), area.right(), std::min(area.bottom(), straight_top)));
+        kernel_rounded_area(frame, fill, SkIRect::MakeLTRB(area.left(), std::max(area.top(), straight_bottom),
+                                                           area.right(), area.bottom()));
     }
 }
 

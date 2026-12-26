@@ -70,6 +70,10 @@ struct CoverageView final {
     std::int32_t height{};
     std::int32_t left{};
     std::int32_t top{};
+    // The runs the generator filled whole (coverage 255), by row and then
+    // column, as blend_coverage takes them (CoverageRow::full): a subset,
+    // possibly empty, of the bytes that are 255.
+    std::span<const blit::CoverageSpan> full{};
 };
 
 // Premultiplied BGRA8 pixels a generator wrote, borrowed as CoverageView.
@@ -114,6 +118,10 @@ private:
     friend class GeneratorAccess;
     std::vector<std::uint8_t> coverage_;
     std::vector<SkPoint> points_;
+    // The whole runs recorded since the view was set: a fixed capacity
+    // reserved with the coverage; runs past it are not recorded.
+    std::vector<blit::CoverageSpan> spans_;
+    std::size_t span_count_{};
     CoverageView view_{};
 };
 
@@ -149,6 +157,14 @@ private:
 // A rounded rectangle (its four elliptical radii), with no path built.
 GeneratorStatus rrect_coverage(const DeviceMap& map, const SkRRect& rrect, Edges edges, const SkIRect& area,
                                CoverageScratch& scratch);
+
+// The rows rrect_coverage fills whole for `rrect` under `map`, antialiased:
+// where its device bounds lie on whole pixels, the rows clear of every
+// corner, 255 across [left, right) and 0 beside; none otherwise, or when no
+// row is clear. A caller may blend those rows as one colour
+// (blit::blend_colour) and make coverage only for the rows above and below:
+// rrect_coverage writes those rows' same bytes over an area cut to them.
+[[nodiscard]] std::optional<blit::PixelRect> rrect_whole_rows(const DeviceMap& map, const SkRRect& rrect) noexcept;
 
 // The ring between `outer` and `inner` (SkCanvas::drawDRRect's even-odd pair),
 // antialiased; `inner` must lie inside `outer`. The pair's device outline is
