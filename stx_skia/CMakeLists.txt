@@ -19,6 +19,16 @@ endif()
 include(GNUInstallDirs)
 include(CMakePackageConfigHelpers)
 include(cmake/sources.cmake)
+# stx_skia's one dependency: STXlib's stxlib::algorithms, for its transcendental functions
+# (stxlib::math, include/stxlib/math.hpp), the same bits on every architecture and compiler.
+# SkScalar.h's SkScalarSin and the rest expand to them, so the link is public. Inside a build
+# that already has the target (the stx root, cmake/Stxlib.cmake, or GUI.Forms) it is used as
+# is; a standalone build finds an installed STXlib (tools/build_native.sh installs the one
+# stxlib.lock pins, from cmake/stxlib-package). STXlib compiles in its own tree with its own
+# flags, so no profile's flags (cmake/isa.cmake) reach it.
+if(NOT TARGET stxlib::algorithms)
+    find_package(stxlib CONFIG REQUIRED)
+endif()
 option(STX_SKIA_TESTS "Build the stx_skia contract and corpus tests" ${stx_skia_tests_default})
 option(STX_SKIA_INSTALL "Install the stx_skia package" ${stx_skia_top_level})
 option(STX_SKIA_SANITIZE "Instrument the complete library and tests" OFF)
@@ -81,6 +91,8 @@ target_compile_features(stx_skia_blit PUBLIC cxx_std_20)
 target_include_directories(stx_skia_blit PUBLIC
     $<BUILD_INTERFACE:${stx_blit_include}>
     $<INSTALL_INTERFACE:${CMAKE_INSTALL_INCLUDEDIR}>)
+# The texture footprint's hypot (src/blit_kernels.cpp) is STXlib's; the headers show none.
+target_link_libraries(stx_skia_blit PRIVATE stxlib::algorithms)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(stx_skia_blit PRIVATE -fno-exceptions -fno-rtti -ffp-contract=off)
 endif()
@@ -125,7 +137,7 @@ add_library(stx_skia::stx_skia ALIAS stx_skia)
 if(CMAKE_SYSTEM_NAME STREQUAL "Haiku")
     target_compile_definitions(stx_skia PRIVATE _GNU_SOURCE)
 endif()
-target_link_libraries(stx_skia PUBLIC stx_skia_swizzle stx_skia_blit)
+target_link_libraries(stx_skia PUBLIC stx_skia_swizzle stx_skia_blit stxlib::algorithms)
 target_compile_features(stx_skia PUBLIC cxx_std_20)
 target_include_directories(stx_skia PUBLIC
     $<BUILD_INTERFACE:${stx_library_root}/skia>
@@ -648,7 +660,7 @@ if(STX_SKIA_TESTS)
     set_tests_properties(stx_skia_shadow_kernel_contract PROPERTIES TIMEOUT 60)
     # The gradient fill against a per-pixel reference, byte for byte; no Skia.
     add_executable(stx_skia_gradient_kernel_tests tests/gradient_kernels.cpp)
-    target_link_libraries(stx_skia_gradient_kernel_tests PRIVATE stx_skia_blit)
+    target_link_libraries(stx_skia_gradient_kernel_tests PRIVATE stx_skia_blit stxlib::algorithms)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         target_compile_options(stx_skia_gradient_kernel_tests PRIVATE -fno-rtti -ffp-contract=off)
     endif()

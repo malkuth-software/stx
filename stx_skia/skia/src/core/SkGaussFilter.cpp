@@ -10,6 +10,7 @@
 #include "include/private/SkAssert.h"
 
 #include <cmath>
+#include <stxlib/math.hpp>
 
 // The value when we can stop expanding the filter. The spec implies that 3% is acceptable, but
 // we just use 1%.
@@ -82,7 +83,7 @@ static int calculate_bessel_factors(double sigma, double* gauss) {
     // The following formula for calculating the Gaussian kernel is from
     // "Scale-Space for Discrete Signals" by Tony Lindeberg.
     // gauss(n; var) = besselI_n(var) / (e^var)
-    const double d = std::exp(var);
+    const double d = stxlib::math::exp(var);
     double b[SkGaussFilter::kGaussArrayMax] = {bessel_i0(var), bessel_i1(var)};
     gauss[0] = b[0]/d;
     gauss[1] = b[1]/d;

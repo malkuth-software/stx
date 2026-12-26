@@ -19,20 +19,21 @@
 
 #include <cmath>
 #include <cstring>
+#include <stxlib/math.hpp>
 
 // See skia.org/docs/user/color  (== site/docs/user/color.md).
 
 // Compute the Y vector for the HLG OOTF in the primaries of a specified color space. The value
 // is specified in Rec2020 primaries in ITU-R BT.2100.
 // The HLG OOTF scales a colour by its luminance raised to gamma - 1, as the raster pipeline's
-// ootf stage does: black stays black and a negative luminance keeps its sign. std::pow alone
+// ootf stage does: black stays black and a negative luminance keeps its sign. pow alone
 // gives infinity for zero to a negative power (the inverse OOTF) and NaN for a negative base,
 // and encoding that NaN produced an arbitrary, architecture-dependent value.
 static float ootf_factor(float Y, float gamma_minus_1) {
     if (Y == 0.0f) {
         return 0.0f;
     }
-    const float magnitude = std::pow(std::fabs(Y), gamma_minus_1);
+    const float magnitude = stxlib::math::pow(std::fabs(Y), gamma_minus_1);
     return Y < 0.0f ? -magnitude : magnitude;
 }
 

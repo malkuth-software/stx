@@ -27,6 +27,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <optional>
+#include <stxlib/math.hpp>
 
 namespace stx_skia::kernels {
 
@@ -616,7 +617,7 @@ void conic_positions(const ConicGradient& conic, const RowPlace& place, double* 
     for (std::size_t index = 0U; index < count; ++index) {
         const double local_x = place.first_local_x + static_cast<double>(index) * place.step_x;
         const double dx = local_x - static_cast<double>(conic.centre.fX);
-        const double angle = std::atan2(dy, dx) * degrees_per_radian;
+        const double angle = stxlib::math::atan2(dy, dx) * degrees_per_radian;
         const double turned = angle < 0.0 ? angle + 360.0 : angle;
         positions[index] = (turned - start) / span;
     }

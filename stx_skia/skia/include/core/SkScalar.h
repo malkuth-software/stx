@@ -13,6 +13,12 @@
 
 #include <cmath>
 
+// The transcendental functions below are STXlib's (stxlib::math): the same bits on every
+// architecture, compiler and C library. Each keeps its argument's precision (a float call
+// stays float, a double call double). sqrt, fmod, fabs, floor and ceil are exact in IEEE
+// arithmetic and stay <cmath>'s.
+#include <stxlib/math.hpp>
+
 typedef float SkScalar;
 
 #define SK_Scalar1                  1.0f
@@ -40,17 +46,17 @@ typedef float SkScalar;
 #define SkScalarCopySign(x, y)      std::copysign(x, y)
 #define SkScalarMod(x, y)           std::fmod(x,y)
 #define SkScalarSqrt(x)             std::sqrt(x)
-#define SkScalarPow(b, e)           std::pow(b, e)
+#define SkScalarPow(b, e)           stxlib::math::pow(b, e)
 
-#define SkScalarSin(radians)        ((float)std::sin(radians))
-#define SkScalarCos(radians)        ((float)std::cos(radians))
-#define SkScalarTan(radians)        ((float)std::tan(radians))
-#define SkScalarASin(val)           ((float)std::asin(val))
-#define SkScalarACos(val)           ((float)std::acos(val))
-#define SkScalarATan2(y, x)         ((float)std::atan2(y,x))
-#define SkScalarExp(x)              ((float)std::exp(x))
-#define SkScalarLog(x)              ((float)std::log(x))
-#define SkScalarLog2(x)             ((float)std::log2(x))
+#define SkScalarSin(radians)        ((float)stxlib::math::sin(radians))
+#define SkScalarCos(radians)        ((float)stxlib::math::cos(radians))
+#define SkScalarTan(radians)        ((float)stxlib::math::tan(radians))
+#define SkScalarASin(val)           ((float)stxlib::math::asin(val))
+#define SkScalarACos(val)           ((float)stxlib::math::acos(val))
+#define SkScalarATan2(y, x)         ((float)stxlib::math::atan2(y,x))
+#define SkScalarExp(x)              ((float)stxlib::math::exp(x))
+#define SkScalarLog(x)              ((float)stxlib::math::log(x))
+#define SkScalarLog2(x)             ((float)stxlib::math::log2(x))
 
 //////////////////////////////////////////////////////////////////////////////////////////////////
 

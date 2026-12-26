@@ -30,6 +30,7 @@
 #include <cstring>
 #include <iterator>
 #include <utility>
+#include <stxlib/math.hpp>
 
 void SkPixmap::reset() {
     fPixels = nullptr;
@@ -124,7 +125,7 @@ static float srgb_to_linear(float x) {
         return linear;
     }
     const float shifted = x * (1.0f / 1.055f) + (0.055f / 1.055f);
-    const float linear = std::pow(shifted, 2.4f);
+    const float linear = stxlib::math::pow(shifted, 2.4f);
     return linear;
 }
 

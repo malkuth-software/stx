@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <cstring>
 #include <vector>
+#include <stxlib/math.hpp>
 
 namespace {
 
@@ -278,7 +279,7 @@ void append_rotations(Output& output, const SkV3& axis, bool normalizing, bool u
         if (unitForms) {
             set.setRotateUnit(axis, angle);
             append_m44(output, set);
-            set.setRotateUnitSinCos(axis, std::sin(angle), std::cos(angle));
+            set.setRotateUnitSinCos(axis, stxlib::math::sin(angle), stxlib::math::cos(angle));
             append_m44(output, set);
         }
         ++output.cases;

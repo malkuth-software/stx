@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <stxlib/math.hpp>
 
 // The block kernels' operands are stack scratch and a source or target run,
 // which never overlap (each kernel states it); __restrict (the spelling
@@ -1701,8 +1702,8 @@ void draw_affine_store(const BlitTarget& target, const BlitClip& clip, const Aff
     const std::array<std::uint64_t, 4> colour = word_colour(word);
     // The length of each local coordinate's gradient in device pixels: a
     // local distance divided by it is a device distance.
-    const double u_length = std::hypot(inverse.xx, inverse.xy);
-    const double v_length = std::hypot(inverse.yx, inverse.yy);
+    const double u_length = stxlib::math::hypot(inverse.xx, inverse.xy);
+    const double v_length = stxlib::math::hypot(inverse.yx, inverse.yy);
     const Extent extent = clip_extent(reach, target, clip_limit(clip));
     const double right = row.rect.x + row.rect.width;
     const double bottom = row.rect.y + row.rect.height;
