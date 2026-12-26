@@ -71,10 +71,21 @@ struct CoverageView final {
     std::int32_t left{};
     std::int32_t top{};
     // The runs the generator filled whole (coverage 255), by row and then
-    // column, as blend_coverage takes them (CoverageRow::full): a subset,
-    // possibly empty, of the bytes that are 255.
+    // column, disjoint, as blend_coverage takes them (CoverageRow::full): a
+    // subset, possibly empty, of the bytes that are 255.
     std::span<const blit::CoverageSpan> full{};
+    // For a generation for the blend (CoverageUse::blend), one entry per
+    // row: the bytes written (CoverageRow::extents); empty otherwise.
+    std::span<const blit::CoverageRowExtent> extents{};
 };
+
+// How a generation's coverage will be read. plane: every byte, by any
+// reader (the default). blend: only by blit::blend_coverage, given the
+// view's runs and extents (CoverageRow::full, CoverageRow::extents): the
+// generator then writes no whole run's bytes and clears nothing outside
+// what it reaches, and the bytes outside each row's extent and inside its
+// runs are left as they were. Bytes the blend reads are the plane's.
+enum class CoverageUse : std::uint8_t { plane, blend };
 
 // Premultiplied BGRA8 pixels a generator wrote, borrowed as CoverageView.
 struct PixelView final {
@@ -122,6 +133,11 @@ private:
     // reserved with the coverage; runs past it are not recorded.
     std::vector<blit::CoverageSpan> spans_;
     std::size_t span_count_{};
+    // A blend generation's row extents (CoverageUse::blend), one per row of
+    // the largest area, reserved with the coverage; `tracked_` while the
+    // view's generation was one.
+    std::vector<blit::CoverageRowExtent> extents_;
+    bool tracked_{};
     CoverageView view_{};
 };
 
@@ -156,7 +172,7 @@ private:
 
 // A rounded rectangle (its four elliptical radii), with no path built.
 GeneratorStatus rrect_coverage(const DeviceMap& map, const SkRRect& rrect, Edges edges, const SkIRect& area,
-                               CoverageScratch& scratch);
+                               CoverageScratch& scratch, CoverageUse use = CoverageUse::plane);
 
 // The rows rrect_coverage fills whole for `rrect` under `map`, antialiased:
 // where its device bounds lie on whole pixels, the rows clear of every
@@ -171,7 +187,7 @@ GeneratorStatus rrect_coverage(const DeviceMap& map, const SkRRect& rrect, Edges
 // admitted as a DevicePath before it is scan converted, so a ring the map
 // sends past device_coordinate_limit is refused (invalid).
 GeneratorStatus drrect_coverage(const DeviceMap& map, const SkRRect& outer, const SkRRect& inner, const SkIRect& area,
-                                CoverageScratch& scratch);
+                                CoverageScratch& scratch, CoverageUse use = CoverageUse::plane);
 
 // The stroke of a rounded rectangle `width` wide, centred on its edge, with
 // the default miter join: the ring between the rounded rectangle outset by
@@ -240,7 +256,8 @@ struct MappedPath final {
 MappedPath device_path(const DeviceMap& map, const SkPath&& path, CoverageScratch& scratch) = delete;
 
 // A filled device path, its fill type deciding the rule.
-GeneratorStatus path_coverage(const DevicePath& path, Edges edges, const SkIRect& area, CoverageScratch& scratch);
+GeneratorStatus path_coverage(const DevicePath& path, Edges edges, const SkIRect& area, CoverageScratch& scratch,
+                              CoverageUse use = CoverageUse::plane);
 
 // The outline of a stroked path (joins, caps, dashes), made once: the fill
 // path skpathutils::FillPathWithPaint makes of `path` under the stroke's

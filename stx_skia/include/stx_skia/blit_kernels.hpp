@@ -481,11 +481,24 @@ struct CoverageSpan final {
 // them. A run out of that order, or overlapping one before it, is passed
 // over (its pixels read their coverage); a run whose coverage is not 255 is
 // a caller's error, which no blitter checks.
+// A coverage row's bytes that were written: columns [left, right); empty
+// when right <= left.
+struct CoverageRowExtent final {
+    std::int64_t left{};
+    std::int64_t right{};
+};
+
+// `extents`, when it holds one entry per coverage row, says which bytes of
+// each row were written: the rest read as 0 and are not read at all (a
+// generator writing for this blend leaves them, and its whole runs, as they
+// were; generator_kernels.hpp, CoverageUse::blend). The whole runs must then
+// be disjoint and in their order.
 struct CoverageRow final {
     CoverageSource coverage{};
     StraightColour colour{};
     CoverageMode mode{CoverageMode::source_over};
     std::span<const CoverageSpan> full{};
+    std::span<const CoverageRowExtent> extents{};
 };
 [[nodiscard]] BlitStatus blend_coverage(const BlitTarget& target, const BlitClip& clip,
                                         std::span<const CoverageRow> rows) noexcept;

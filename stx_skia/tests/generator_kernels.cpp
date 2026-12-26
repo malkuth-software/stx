@@ -207,6 +207,19 @@ bool whole_runs_hold(const char* name, const std::size_t index, const kernels::C
     return true;
 }
 
+// whole_runs_hold, and no run reaching into the next of its row.
+bool whole_runs_hold_disjoint(const char* name, const std::size_t index, const kernels::CoverageView& view) {
+    for (std::size_t at = 1U; at < view.full.size(); ++at) {
+        const blit::CoverageSpan& before = view.full[at - 1U];
+        const blit::CoverageSpan& run = view.full[at];
+        if (before.y == run.y && run.left < before.right) {
+            std::printf("%s case %zu: whole runs overlap in row %lld\n", name, index, static_cast<long long>(run.y));
+            return false;
+        }
+    }
+    return true;
+}
+
 bool same_coverage(const char* name, const std::size_t index, const kernels::GeneratorStatus status,
                    const kernels::CoverageView& view, const SkIRect& area, const Canvas& made,
                    const std::uint32_t tolerance) {
@@ -634,6 +647,49 @@ bool whole_rows_hold(const std::size_t index, const SkRRect& shape, const SkIRec
     return true;
 }
 
+// A blend generation (CoverageUse::blend) read as blend_coverage reads it:
+// 255 in a whole run, the byte within its row's extent, 0 outside; it must
+// be the plane generation's coverage at every pixel of the area.
+bool blend_reads_the_plane(const char* name, const std::size_t index, const kernels::GeneratorStatus plane_status,
+                           const kernels::CoverageView& plane, const kernels::GeneratorStatus blend_status,
+                           const kernels::CoverageView& blend, const SkIRect& area) {
+    if (plane_status != blend_status) {
+        std::printf("%s case %zu: blend use status %d, plane %d\n", name, index, static_cast<int>(blend_status),
+                    static_cast<int>(plane_status));
+        return false;
+    }
+    if (blend_status != kernels::GeneratorStatus::written) return true;
+    if (blend.extents.size() != static_cast<std::size_t>(blend.height)) {
+        std::printf("%s case %zu: blend use without its row extents\n", name, index);
+        return false;
+    }
+    if (!whole_runs_hold_disjoint(name, index, blend)) return false;
+    std::size_t run_at = 0U;
+    for (std::int32_t y = area.fTop; y < area.fBottom; ++y) {
+        const blit::CoverageRowExtent& written = blend.extents[static_cast<std::size_t>(y - blend.top)];
+        for (std::int32_t x = area.fLeft; x < area.fRight; ++x) {
+            while (run_at < blend.full.size() &&
+                   (blend.full[run_at].y < y || (blend.full[run_at].y == y && blend.full[run_at].right <= x))) {
+                ++run_at;
+            }
+            const bool in_run = run_at < blend.full.size() && blend.full[run_at].y == y && blend.full[run_at].left <= x;
+            std::uint32_t read = 0U;
+            if (in_run) {
+                read = 255U;
+            } else if (x >= written.left && x < written.right) {
+                read = view_coverage(blend, x, y);
+            }
+            const std::uint32_t expected = view_coverage(plane, x, y);
+            if (read != expected) {
+                std::printf("%s case %zu: blend use reads %u at (%d, %d), the plane %u\n", name, index, read, x, y,
+                            expected);
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool check_whole_rows(corpus::Sequence& sequence) {
     kernels::CoverageScratch scratch;
     kernels::CoverageScratch whole;
@@ -665,6 +721,16 @@ bool check_whole_rows(corpus::Sequence& sequence) {
                 return false;
             }
             if (edges == kernels::Edges::antialiased && !whole_rows_hold(index, outer, area, whole)) return false;
+            {
+                kernels::CoverageScratch blend;
+                blend.reserve(area_size(area), 0U);
+                const kernels::GeneratorStatus blend_status = kernels::rrect_coverage(
+                    kernels::identity_map(), outer, edges, area, blend, kernels::CoverageUse::blend);
+                if (!blend_reads_the_plane("rrect_coverage rows", index, status, scratch.view(), blend_status,
+                                           blend.view(), area)) {
+                    return false;
+                }
+            }
             continue;
         }
         const float inset = static_cast<float>(1U + sequence.pick(5U));
@@ -681,6 +747,16 @@ bool check_whole_rows(corpus::Sequence& sequence) {
         const kernels::GeneratorStatus expected = whole_conversion(path, kernels::Edges::antialiased, area, whole);
         if (!same_bytes("drrect_coverage rows", index, status, scratch.view(), expected, whole.view(), area)) {
             return false;
+        }
+        {
+            kernels::CoverageScratch blend;
+            blend.reserve(area_size(area), 0U);
+            const kernels::GeneratorStatus blend_status =
+                kernels::drrect_coverage(kernels::identity_map(), outer, inner, area, blend, kernels::CoverageUse::blend);
+            if (!blend_reads_the_plane("drrect_coverage rows", index, status, scratch.view(), blend_status, blend.view(),
+                                       area)) {
+                return false;
+            }
         }
     }
     return true;
@@ -790,6 +866,19 @@ bool check_path(corpus::Sequence& sequence) {
             return false;
         }
         if (!threads_agree("path_coverage", index, job, single)) return false;
+        {
+            kernels::CoverageScratch blend;
+            blend.reserve(area_size(job.area), static_cast<std::size_t>(path.countPoints()));
+            const kernels::MappedPath device = kernels::device_path(job.map, path, blend);
+            kernels::GeneratorStatus status = device.status;
+            if (status == kernels::GeneratorStatus::written) {
+                status = kernels::path_coverage(device.path, job.edges, job.area, blend, kernels::CoverageUse::blend);
+            }
+            if (!blend_reads_the_plane("path_coverage", index, single.status, single.scratch.view(), status, blend.view(),
+                                       job.area)) {
+                return false;
+            }
+        }
     }
     return true;
 }

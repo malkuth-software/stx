@@ -614,6 +614,7 @@ void blend_scratch(BlitterFrame& frame, const SkColor colour) {
     row.coverage = kernels::coverage_source(view);
     row.colour = straight_of(colour);
     row.full = view.full;
+    row.extents = view.extents;
     static_cast<void>(blit::blend_coverage(frame.target, whole_clip(frame.target),
                                            std::span<const blit::CoverageRow>(&row, 1U)));
 }
@@ -662,7 +663,8 @@ void kernel_rounded_area(BlitterFrame& frame, const RoundedFill& fill, const SkI
     if (area.isEmpty()) return;
     frame.scratch.reserve(static_cast<std::size_t>(area.width()) * static_cast<std::size_t>(area.height()), 0U);
     const kernels::GeneratorStatus status =
-        kernels::rrect_coverage(kernels::identity_map(), fill.shape, kernels::Edges::antialiased, area, frame.scratch);
+        kernels::rrect_coverage(kernels::identity_map(), fill.shape, kernels::Edges::antialiased, area, frame.scratch,
+                                kernels::CoverageUse::blend);
     if (status == kernels::GeneratorStatus::written) blend_scratch(frame, fill.colour);
 }
 
@@ -700,7 +702,7 @@ void kernel_rounded_coverage_only(BlitterFrame& frame) {
         if (area.isEmpty()) continue;
         frame.scratch.reserve(static_cast<std::size_t>(area.width()) * static_cast<std::size_t>(area.height()), 0U);
         static_cast<void>(kernels::rrect_coverage(kernels::identity_map(), fill.shape, kernels::Edges::antialiased,
-                                                  area, frame.scratch));
+                                                  area, frame.scratch, kernels::CoverageUse::blend));
     }
 }
 
@@ -755,7 +757,8 @@ void kernel_paths(BlitterFrame& frame) {
         const kernels::MappedPath device = kernels::device_path(kernels::identity_map(), fill.path, frame.scratch);
         if (device.status != kernels::GeneratorStatus::written) continue;
         const kernels::GeneratorStatus status =
-            kernels::path_coverage(device.path, kernels::Edges::antialiased, area, frame.scratch);
+            kernels::path_coverage(device.path, kernels::Edges::antialiased, area, frame.scratch,
+                                   kernels::CoverageUse::blend);
         if (status == kernels::GeneratorStatus::written) blend_scratch(frame, fill.colour);
     }
 }

@@ -1160,6 +1160,61 @@ bool check_coverage(Scene& scene, corpus::Sequence& sequence) {
             return false;
         }
         if (!same(scene, "blend_coverage with whole runs", index, (*clip).kind, opaque)) return false;
+        // With row extents (a blend generation's, CoverageRow::extents) the
+        // bytes outside each row's written columns, and inside its whole
+        // runs, are not read: made stale here, the same bytes.
+        {
+            fill_background(scene, sequence);
+            reference::coverage(scene.reference, opaque, (*clip).reference, rows[0]);
+            std::vector<blit::CoverageSpan> ordered;
+            std::vector<blit::CoverageRowExtent> extents(source.height);
+            std::vector<std::uint8_t> stale(source.pixels.begin(), source.pixels.end());
+            for (std::uint32_t y = 0U; y < source.height; ++y) {
+                const std::size_t row_at = static_cast<std::size_t>(y) * source.row_bytes;
+                std::uint32_t first = source.width;
+                std::uint32_t end = 0U;
+                for (std::uint32_t x = 0U; x < source.width; ++x) {
+                    if (source.pixels[row_at + x] == 0U) continue;
+                    first = std::min(first, x);
+                    end = x + 1U;
+                }
+                // Some rows written wider than they reach.
+                if (first < end && sequence.pick(3U) == 0U && first > 0U) first -= 1U;
+                if (first < end) {
+                    extents[y] = blit::CoverageRowExtent{source.left + static_cast<std::int64_t>(first),
+                                                         source.left + static_cast<std::int64_t>(end)};
+                }
+                for (std::uint32_t x = 0U; x < source.width; ++x) {
+                    const bool outside = x < first || x >= end;
+                    if (outside) stale[row_at + x] = static_cast<std::uint8_t>(1U + sequence.pick(255U));
+                }
+                std::uint32_t x = first;
+                while (x < end) {
+                    if (source.pixels[row_at + x] != 255U) {
+                        ++x;
+                        continue;
+                    }
+                    const std::uint32_t start = x;
+                    while (x < end && source.pixels[row_at + x] == 255U) ++x;
+                    if (sequence.pick(4U) == 0U) continue;
+                    ordered.push_back(blit::CoverageSpan{source.top + static_cast<std::int64_t>(y),
+                                                         source.left + static_cast<std::int64_t>(start),
+                                                         source.left + static_cast<std::int64_t>(x)});
+                    for (std::uint32_t at = start; at < x; ++at) {
+                        stale[row_at + at] = static_cast<std::uint8_t>(sequence.pick(256U));
+                    }
+                }
+            }
+            blit::CoverageRow tracked = rows[0];
+            tracked.coverage.pixels = std::span<const std::uint8_t>(stale.data(), stale.size());
+            tracked.full = std::span<const blit::CoverageSpan>(ordered.data(), ordered.size());
+            tracked.extents = std::span<const blit::CoverageRowExtent>(extents.data(), extents.size());
+            if (blit::blend_coverage(target, (*clip).clip, std::span<const blit::CoverageRow>(&tracked, 1U)) !=
+                blit::BlitStatus::success) {
+                return false;
+            }
+            if (!same(scene, "blend_coverage with row extents", index, (*clip).kind, opaque)) return false;
+        }
         // At its own size the scaled form samples each byte whole, and the
         // identity affine form likewise: both are blend_coverage.
         fill_background(scene, sequence);

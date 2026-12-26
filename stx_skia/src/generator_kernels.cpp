@@ -39,6 +39,15 @@ public:
     static void set_view(CoverageScratch& scratch, const CoverageView& view) noexcept {
         scratch.view_ = view;
         scratch.span_count_ = 0U;
+        scratch.tracked_ = false;
+    }
+    // A blend generation's row extents, all empty, for `rows` rows (at most
+    // the reserved maximum_generator_side); the view carries them.
+    static blit::CoverageRowExtent* begin_tracked(CoverageScratch& scratch, const std::size_t rows) noexcept {
+        blit::CoverageRowExtent* const extents = scratch.extents_.data();
+        std::fill(extents, extents + rows, blit::CoverageRowExtent{});
+        scratch.tracked_ = true;
+        return extents;
     }
     // The recorded runs in row, then column, order: the scan converter
     // blits a band of whole rows (blitRect) before the partial row above it
@@ -46,10 +55,11 @@ public:
     static void order_spans(CoverageScratch& scratch) noexcept;
     // Records a whole run of the coverage being written (dropped once the
     // capacity is reached: the runs are a hint).
-    static void record_span(CoverageScratch& scratch, const blit::CoverageSpan& span) noexcept {
-        if (scratch.span_count_ >= scratch.spans_.size()) return;
+    static bool record_span(CoverageScratch& scratch, const blit::CoverageSpan& span) noexcept {
+        if (scratch.span_count_ >= scratch.spans_.size()) return false;
         scratch.spans_[scratch.span_count_] = span;
         scratch.span_count_ += 1U;
+        return true;
     }
     static std::vector<std::uint8_t>& pixels(PixelScratch& scratch) noexcept { return scratch.pixels_; }
     static void set_view(PixelScratch& scratch, const PixelView& view) noexcept { scratch.view_ = view; }
@@ -91,6 +101,19 @@ struct SpanBefore final {
 void GeneratorAccess::order_spans(CoverageScratch& scratch) noexcept {
     blit::CoverageSpan* const first = scratch.spans_.data();
     std::sort(first, first + scratch.span_count_, SpanBefore{});
+    // Runs of one row that meet or overlap joined: the blitters take them
+    // disjoint.
+    std::size_t kept = 0U;
+    for (std::size_t at = 0U; at < scratch.span_count_; ++at) {
+        const blit::CoverageSpan run = first[at];
+        if (kept != 0U && first[kept - 1U].y == run.y && run.left <= first[kept - 1U].right) {
+            first[kept - 1U].right = std::max(first[kept - 1U].right, run.right);
+            continue;
+        }
+        first[kept] = run;
+        kept += 1U;
+    }
+    scratch.span_count_ = kept;
 }
 
 SkPathRaw GeneratorAccess::raw(const DevicePath& path) noexcept {
@@ -210,17 +233,24 @@ class CoverageCapture final : public SkBlitter {
 public:
     // `spans`, when not null, records each run blitH fills whole: its bytes
     // are 255 and stay so (a later reach c of a pixel at 255 keeps 255).
+    // `extents`, when not null (a blend generation, CoverageUse::blend),
+    // tracks each row's written bytes: nothing was cleared, so a reach first
+    // clears the bytes it adds to its row's extent, and a recorded run's own
+    // bytes are not written at all.
     CoverageCapture(std::uint8_t* rows, const std::size_t row_bytes, const SkIRect& area,
-                    CoverageScratch* const spans = nullptr) noexcept
-        : rows_(rows), row_bytes_(row_bytes), area_(area), spans_(spans) {}
+                    CoverageScratch* const spans = nullptr, blit::CoverageRowExtent* const extents = nullptr) noexcept
+        : rows_(rows), row_bytes_(row_bytes), area_(area), spans_(spans), extents_(extents) {}
 
     void blitH(const std::int32_t x, const std::int32_t y, const std::int32_t width) override {
-        std::uint8_t* const row = address(x, y);
-        std::memset(row, 255, static_cast<std::size_t>(std::max(width, 0)));
-        if (spans_ != nullptr && width > 0) {
+        if (width <= 0) return;
+        touch(x, y, width, true);
+        bool recorded = false;
+        if (spans_ != nullptr) {
             const blit::CoverageSpan span{y, x, static_cast<std::int64_t>(x) + width};
-            GeneratorAccess::record_span(*spans_, span);
+            recorded = GeneratorAccess::record_span(*spans_, span);
         }
+        if (recorded && extents_ != nullptr) return;
+        std::memset(address(x, y), 255, static_cast<std::size_t>(width));
     }
 
     void blitAntiH(std::int32_t x, const std::int32_t y, const SkAlpha antialias[], const int16_t runs[]) override {
@@ -234,6 +264,7 @@ public:
                 // (combined(p, 255) is 255): blitH's run.
                 blitH(x, y, count);
             } else if (alpha != 0U) {
+                touch(x, y, count, false);
                 std::uint8_t* const row = address(x, y);
                 for (std::int32_t index = 0; index < count; ++index) row[index] = combined(row[index], alpha);
             }
@@ -244,6 +275,7 @@ public:
 
     void blitV(const std::int32_t x, const std::int32_t y, const std::int32_t height, const SkAlpha alpha) override {
         for (std::int32_t row = 0; row < height; ++row) {
+            touch(x, y + row, 1, false);
             std::uint8_t* const pixel = address(x, y + row);
             *pixel = combined(*pixel, alpha);
         }
@@ -264,12 +296,15 @@ public:
     }
 
     void blitAntiH2(const std::int32_t x, const std::int32_t y, const U8CPU first, const U8CPU second) override {
+        touch(x, y, 2, false);
         std::uint8_t* const pixel = address(x, y);
         pixel[0] = combined(pixel[0], first);
         pixel[1] = combined(pixel[1], second);
     }
 
     void blitAntiV2(const std::int32_t x, const std::int32_t y, const U8CPU first, const U8CPU second) override {
+        touch(x, y, 1, false);
+        touch(x, y + 1, 1, false);
         std::uint8_t* const upper = address(x, y);
         std::uint8_t* const lower = address(x, y + 1);
         *upper = combined(*upper, first);
@@ -283,8 +318,9 @@ public:
         }
         for (std::int32_t y = clip.fTop; y < clip.fBottom; ++y) {
             const std::uint8_t* const source = mask.getAddr8(clip.fLeft, y);
-            std::uint8_t* const row = address(clip.fLeft, y);
             const std::int32_t width = clip.width();
+            touch(clip.fLeft, y, width, false);
+            std::uint8_t* const row = address(clip.fLeft, y);
             for (std::int32_t index = 0; index < width; ++index) row[index] = combined(row[index], source[index]);
         }
     }
@@ -297,14 +333,53 @@ private:
         return pixel;
     }
 
+    // Columns [from, to) of row y cleared, but [skip_from, skip_to).
+    void clear_but(const std::int32_t y, const std::int64_t from, const std::int64_t to, const std::int64_t skip_from,
+                   const std::int64_t skip_to) const noexcept {
+        const std::int64_t first_end = std::min(to, skip_from);
+        if (from < first_end) {
+            std::memset(address(static_cast<std::int32_t>(from), y), 0, static_cast<std::size_t>(first_end - from));
+        }
+        const std::int64_t second_from = std::max(from, skip_to);
+        if (second_from < to) {
+            std::memset(address(static_cast<std::int32_t>(second_from), y), 0,
+                        static_cast<std::size_t>(to - second_from));
+        }
+    }
+
+    // A reach of [x, x + width) of row y in a blend generation: the bytes it
+    // adds to the row's extent cleared (but a run's own, which are not
+    // written), the extent grown over them.
+    void touch(const std::int32_t x, const std::int32_t y, const std::int32_t width, const bool run) noexcept {
+        if (extents_ == nullptr) return;
+        blit::CoverageRowExtent& extent = extents_[static_cast<std::size_t>(static_cast<std::int64_t>(y) - area_.fTop)];
+        const std::int64_t left = x;
+        const std::int64_t right = static_cast<std::int64_t>(x) + width;
+        const std::int64_t skip_from = run ? left : right;
+        const std::int64_t skip_to = run ? right : right;
+        if (extent.left >= extent.right) {
+            clear_but(y, left, right, skip_from, skip_to);
+            extent = blit::CoverageRowExtent{left, right};
+            return;
+        }
+        if (left < extent.left) clear_but(y, left, extent.left, skip_from, skip_to);
+        if (right > extent.right) clear_but(y, extent.right, right, skip_from, skip_to);
+        extent.left = std::min(extent.left, left);
+        extent.right = std::max(extent.right, right);
+    }
+
     std::uint8_t* rows_{};
     std::size_t row_bytes_{};
     SkIRect area_{};
     CoverageScratch* spans_{};
+    blit::CoverageRowExtent* extents_{};
 };
 
 // Scan converts `raw` into the scratch over `area` (checked by the caller).
-GeneratorStatus fill_raw(const SkPathRaw& raw, const Edges edges, const SkIRect& area, CoverageScratch& scratch) {
+// For the blend (CoverageUse::blend) nothing is cleared: the capture tracks
+// each row's extent and clears only what it adds.
+GeneratorStatus fill_raw(const SkPathRaw& raw, const Edges edges, const SkIRect& area, CoverageScratch& scratch,
+                         const CoverageUse use = CoverageUse::plane) {
     if (!raw.isInverseFillType()) {
         const SkIRect reach = raw.bounds().roundOut().makeOutset(1, 1);
         if (!SkIRect::Intersects(reach, area)) {
@@ -312,10 +387,13 @@ GeneratorStatus fill_raw(const SkPathRaw& raw, const Edges edges, const SkIRect&
             return GeneratorStatus::nothing;
         }
     }
-    std::uint8_t* const rows = begin_coverage(scratch, area);
+    const bool blend = use == CoverageUse::blend;
+    std::uint8_t* const rows = blend ? begin_coverage_rows(scratch, area) : begin_coverage(scratch, area);
+    blit::CoverageRowExtent* const extents =
+        blend ? GeneratorAccess::begin_tracked(scratch, static_cast<std::size_t>(area_height(area))) : nullptr;
     SkRasterClip clip;
     clip.setRect(area);
-    CoverageCapture capture(rows, static_cast<std::size_t>(area_width(area)), area, &scratch);
+    CoverageCapture capture(rows, static_cast<std::size_t>(area_width(area)), area, &scratch, extents);
     if (edges == Edges::antialiased) {
         SkScan::AntiFillPath(raw, clip, &capture);
     } else {
@@ -411,20 +489,45 @@ void write_straight_row(std::uint8_t* const row, const SkIRect& area, const Whol
 }
 
 // Straight row y's whole runs (write_straight_row's 255s), recorded.
-void record_straight_row(CoverageScratch& scratch, const SkIRect& area, const WholeRows& outer,
+// Answers whether every run was recorded.
+bool record_straight_row(CoverageScratch& scratch, const SkIRect& area, const WholeRows& outer,
                          const WholeRows* const inner, const std::int64_t y) noexcept {
-    if (!inside_rows(outer, y)) return;
+    if (!inside_rows(outer, y)) return true;
     const std::int64_t left = std::max(outer.left, static_cast<std::int64_t>(area.fLeft));
     const std::int64_t right = std::min(outer.right, static_cast<std::int64_t>(area.fRight));
     if (inner == nullptr || !inside_rows(*inner, y)) {
-        if (left < right) GeneratorAccess::record_span(scratch, blit::CoverageSpan{y, left, right});
-        return;
+        if (left < right) return GeneratorAccess::record_span(scratch, blit::CoverageSpan{y, left, right});
+        return true;
     }
     // The inner bounds held within the row's run, which they may miss.
     const std::int64_t gap_left = std::min(right, std::max(left, (*inner).left));
     const std::int64_t gap_right = std::max(gap_left, std::min(right, (*inner).right));
-    if (left < gap_left) GeneratorAccess::record_span(scratch, blit::CoverageSpan{y, left, gap_left});
-    if (gap_right < right) GeneratorAccess::record_span(scratch, blit::CoverageSpan{y, gap_right, right});
+    bool recorded = true;
+    if (left < gap_left) recorded = GeneratorAccess::record_span(scratch, blit::CoverageSpan{y, left, gap_left});
+    if (gap_right < right) {
+        recorded = GeneratorAccess::record_span(scratch, blit::CoverageSpan{y, gap_right, right}) && recorded;
+    }
+    return recorded;
+}
+
+// A straight row for the blend: its runs recorded and not written, its
+// extent the outer bounds within the area, the inner gap cleared; written
+// whole (write_straight_row) where a run could not be recorded.
+void blend_straight_row(std::uint8_t* const row, CoverageScratch& scratch, blit::CoverageRowExtent* const extents,
+                        const SkIRect& area, const WholeRows& outer, const WholeRows* const inner,
+                        const std::int64_t y) noexcept {
+    blit::CoverageRowExtent& extent = extents[static_cast<std::size_t>(y - area.fTop)];
+    if (!record_straight_row(scratch, area, outer, inner, y)) {
+        write_straight_row(row, area, outer, inner, y);
+        extent = blit::CoverageRowExtent{area.fLeft, area.fRight};
+        return;
+    }
+    if (!inside_rows(outer, y)) return;
+    const std::int64_t left = std::max(outer.left, static_cast<std::int64_t>(area.fLeft));
+    const std::int64_t right = std::min(outer.right, static_cast<std::int64_t>(area.fRight));
+    if (left >= right) return;
+    extent = blit::CoverageRowExtent{left, right};
+    if (inner != nullptr && inside_rows(*inner, y)) set_columns(row, area, (*inner).left, (*inner).right, 0U);
 }
 
 // `bytes` bytes copied in 16-byte steps and a tail, inline: a straight row
@@ -448,16 +551,21 @@ StraightKind straight_kind(const WholeRows& outer, const WholeRows* const inner,
 
 // Rows [top, bottom) of `area` cleared and scan converted, the converter
 // clipped to them.
+// For the blend (`extents` not null) the rows are not cleared: the capture
+// tracks their extents.
 void convert_band(const SkPathRaw& raw, const Edges edges, const SkIRect& area, std::uint8_t* const rows,
-                  const std::int64_t top, const std::int64_t bottom, CoverageScratch& scratch) {
+                  const std::int64_t top, const std::int64_t bottom, CoverageScratch& scratch,
+                  blit::CoverageRowExtent* const extents) {
     const std::size_t row_bytes = static_cast<std::size_t>(area_width(area));
-    std::memset(rows + static_cast<std::size_t>(top - area.fTop) * row_bytes, 0,
-                static_cast<std::size_t>(bottom - top) * row_bytes);
+    if (extents == nullptr) {
+        std::memset(rows + static_cast<std::size_t>(top - area.fTop) * row_bytes, 0,
+                    static_cast<std::size_t>(bottom - top) * row_bytes);
+    }
     const SkIRect band = SkIRect::MakeLTRB(area.fLeft, static_cast<std::int32_t>(top), area.fRight,
                                            static_cast<std::int32_t>(bottom));
     SkRasterClip clip;
     clip.setRect(band);
-    CoverageCapture capture(rows, row_bytes, area, &scratch);
+    CoverageCapture capture(rows, row_bytes, area, &scratch, extents);
     if (edges == Edges::antialiased) {
         SkScan::AntiFillPath(raw, clip, &capture);
     } else {
@@ -468,13 +576,17 @@ void convert_band(const SkPathRaw& raw, const Edges edges, const SkIRect& area, 
 // `raw` (`outer` less `inner`, inner inside outer or none) over `area`:
 // straight rows as runs, each band of corner rows scan converted.
 GeneratorStatus fill_whole_rows(const SkPathRaw& raw, const Edges edges, const WholeRows& outer,
-                                const WholeRows* const inner, const SkIRect& area, CoverageScratch& scratch) {
+                                const WholeRows* const inner, const SkIRect& area, CoverageScratch& scratch,
+                                const CoverageUse use = CoverageUse::plane) {
     const SkIRect reach = raw.bounds().roundOut().makeOutset(1, 1);
     if (!SkIRect::Intersects(reach, area)) {
         clear_view(scratch);
         return GeneratorStatus::nothing;
     }
     std::uint8_t* const rows = begin_coverage_rows(scratch, area);
+    blit::CoverageRowExtent* const extents =
+        use == CoverageUse::blend ? GeneratorAccess::begin_tracked(scratch, static_cast<std::size_t>(area_height(area)))
+                                  : nullptr;
     const std::size_t row_bytes = static_cast<std::size_t>(area_width(area));
     const std::int64_t first = area.fTop;
     const std::int64_t end = area.fBottom;
@@ -487,11 +599,15 @@ GeneratorStatus fill_whole_rows(const SkPathRaw& raw, const Edges edges, const W
             band_top = std::min(band_top, y);
             continue;
         }
-        if (band_top < y) convert_band(raw, edges, area, rows, band_top, y, scratch);
+        if (band_top < y) convert_band(raw, edges, area, rows, band_top, y, scratch, extents);
         band_top = end;
         std::uint8_t* const row = rows + static_cast<std::size_t>(y - first) * row_bytes;
+        if (extents != nullptr) {
+            blend_straight_row(row, scratch, extents, area, outer, inner, y);
+            continue;
+        }
         const std::size_t kind = static_cast<std::size_t>(straight_kind(outer, inner, y));
-        record_straight_row(scratch, area, outer, inner, y);
+        static_cast<void>(record_straight_row(scratch, area, outer, inner, y));
         if (made[kind] != nullptr) {
             copy_row(row, made[kind], row_bytes);
             continue;
@@ -499,7 +615,7 @@ GeneratorStatus fill_whole_rows(const SkPathRaw& raw, const Edges edges, const W
         write_straight_row(row, area, outer, inner, y);
         made[kind] = row;
     }
-    if (band_top < end) convert_band(raw, edges, area, rows, band_top, end, scratch);
+    if (band_top < end) convert_band(raw, edges, area, rows, band_top, end, scratch, extents);
     GeneratorAccess::order_spans(scratch);
     return GeneratorStatus::written;
 }
@@ -895,23 +1011,30 @@ blit::PixelSource pixel_source(const PixelView& view) noexcept {
 }
 
 void CoverageScratch::reserve(const std::size_t area_pixels_wanted, const std::size_t points) {
-    // Held already: nothing allocated, the view forgotten.
-    if (coverage_.size() >= area_pixels_wanted && points_.size() >= points) {
+    // Held already: nothing allocated, the view forgotten. A row extent for
+    // each row an area the coverage holds can have (no more rows than
+    // pixels, nor than the side limit).
+    const std::size_t coverage_size = std::max(coverage_.size(), area_pixels_wanted);
+    const std::size_t extent_rows = std::min(static_cast<std::size_t>(maximum_generator_side), coverage_size);
+    if (coverage_.size() >= area_pixels_wanted && points_.size() >= points && extents_.size() >= extent_rows) {
         span_count_ = 0U;
+        tracked_ = false;
         view_ = CoverageView{};
         return;
     }
-    // Both grow before either is published, so a failure leaves the sizes.
-    const std::size_t coverage_size = std::max(coverage_.size(), area_pixels_wanted);
+    // All grow before any is published, so a failure leaves the sizes.
     const std::size_t point_size = std::max(points_.size(), points);
     // Room for whole runs: one per 16 pixels of the area, and some.
     const std::size_t span_size = std::max(spans_.size(), coverage_size / 16U + 256U);
     std::vector<std::uint8_t> coverage(coverage_size);
     std::vector<SkPoint> mapped(point_size);
     std::vector<blit::CoverageSpan> spans(span_size);
+    std::vector<blit::CoverageRowExtent> extents(std::max(extents_.size(), extent_rows));
     coverage_ = std::move(coverage);
     points_ = std::move(mapped);
     spans_ = std::move(spans);
+    extents_ = std::move(extents);
+    tracked_ = false;
     span_count_ = 0U;
     view_ = CoverageView{};
 }
@@ -927,6 +1050,9 @@ std::size_t CoverageScratch::point_capacity() const noexcept {
 CoverageView CoverageScratch::view() const& noexcept {
     CoverageView view = view_;
     view.full = std::span<const blit::CoverageSpan>(spans_.data(), span_count_);
+    if (tracked_) {
+        view.extents = std::span<const blit::CoverageRowExtent>(extents_.data(), static_cast<std::size_t>(view_.height));
+    }
     return view;
 }
 
@@ -977,7 +1103,7 @@ CoverageView BlurScratch::view() const& noexcept {
 // Shapes.
 
 GeneratorStatus rrect_coverage(const DeviceMap& map, const SkRRect& rrect, const Edges edges, const SkIRect& area,
-                               CoverageScratch& scratch) {
+                               CoverageScratch& scratch, const CoverageUse use) {
     const GeneratorStatus checked = check_shape_area(area, scratch);
     if (checked != GeneratorStatus::written) return checked;
     if (!finite_map(map)) return GeneratorStatus::invalid;
@@ -993,9 +1119,9 @@ GeneratorStatus rrect_coverage(const DeviceMap& map, const SkRRect& rrect, const
     // conic against the clip), so its corner rows may differ by a pixel.
     const std::optional<WholeRows> rows = whole_rows(*device);
     if (rows.has_value() && (edges == Edges::antialiased || (*device).isRect())) {
-        return fill_whole_rows(raw, edges, *rows, nullptr, area, scratch);
+        return fill_whole_rows(raw, edges, *rows, nullptr, area, scratch, use);
     }
-    const GeneratorStatus status = fill_raw(raw, edges, area, scratch);
+    const GeneratorStatus status = fill_raw(raw, edges, area, scratch, use);
     return status;
 }
 
@@ -1010,7 +1136,7 @@ std::optional<blit::PixelRect> rrect_whole_rows(const DeviceMap& map, const SkRR
 }
 
 GeneratorStatus drrect_coverage(const DeviceMap& map, const SkRRect& outer, const SkRRect& inner, const SkIRect& area,
-                                CoverageScratch& scratch) {
+                                CoverageScratch& scratch, const CoverageUse use) {
     const GeneratorStatus checked = check_shape_area(area, scratch);
     if (checked != GeneratorStatus::written) return checked;
     if (!finite_map(map)) return GeneratorStatus::invalid;
@@ -1028,8 +1154,10 @@ GeneratorStatus drrect_coverage(const DeviceMap& map, const SkRRect& outer, cons
         const std::optional<DevicePath> admitted = GeneratorAccess::admit(outline);
         if (!admitted.has_value()) return GeneratorStatus::invalid;
         const SkPathRaw raw = GeneratorAccess::raw(*admitted);
-        if (outer_rows.has_value()) return fill_whole_rows(raw, Edges::antialiased, *outer_rows, nullptr, area, scratch);
-        const GeneratorStatus status = fill_raw(raw, Edges::antialiased, area, scratch);
+        if (outer_rows.has_value()) {
+            return fill_whole_rows(raw, Edges::antialiased, *outer_rows, nullptr, area, scratch, use);
+        }
+        const GeneratorStatus status = fill_raw(raw, Edges::antialiased, area, scratch, use);
         return status;
     }
     const SkPathRawShapes::RRect outer_raw(*device_outer, SkPathDirection::kCW);
@@ -1050,9 +1178,9 @@ GeneratorStatus drrect_coverage(const DeviceMap& map, const SkRRect& outer, cons
     const SkPathRaw raw = GeneratorAccess::raw(*admitted);
     const std::optional<WholeRows> inner_rows = whole_rows(*device_inner);
     if (outer_rows.has_value() && inner_rows.has_value() && rows_within(*inner_rows, *outer_rows)) {
-        return fill_whole_rows(raw, Edges::antialiased, *outer_rows, &*inner_rows, area, scratch);
+        return fill_whole_rows(raw, Edges::antialiased, *outer_rows, &*inner_rows, area, scratch, use);
     }
-    const GeneratorStatus status = fill_raw(raw, Edges::antialiased, area, scratch);
+    const GeneratorStatus status = fill_raw(raw, Edges::antialiased, area, scratch, use);
     return status;
 }
 
@@ -1159,7 +1287,7 @@ MappedPath device_path(const DeviceMap& map, const SkPath& path, CoverageScratch
 }
 
 GeneratorStatus path_coverage(const DevicePath& path, const Edges edges, const SkIRect& area,
-                              CoverageScratch& scratch) {
+                              CoverageScratch& scratch, const CoverageUse use) {
     const GeneratorStatus checked = check_shape_area(area, scratch);
     if (checked != GeneratorStatus::written) return checked;
     const SkPathRaw raw = GeneratorAccess::raw(path);
@@ -1167,7 +1295,7 @@ GeneratorStatus path_coverage(const DevicePath& path, const Edges edges, const S
         clear_view(scratch);
         return GeneratorStatus::nothing;
     }
-    const GeneratorStatus status = fill_raw(raw, edges, area, scratch);
+    const GeneratorStatus status = fill_raw(raw, edges, area, scratch, use);
     return status;
 }
 
