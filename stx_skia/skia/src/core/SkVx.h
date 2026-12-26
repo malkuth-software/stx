@@ -1002,6 +1002,43 @@ SIN Vec<N,uint32_t> mull(const Vec<N,uint16_t>& x,
 #endif
 }
 
+#if SKVX_USE_SIMD && defined(__clang__)
+// The odd lanes of v, which hold the high halves of v's double-width lanes on a little-endian
+// target (the even lanes on a big-endian one).
+template <int N, typename T, size_t... I>
+SI VExt<N,T> high_halves(const VExt<2*N,T>& v, std::index_sequence<I...>) {
+    #if defined(SK_CPU_BENDIAN)
+    return __builtin_shufflevector(v, v, (2*static_cast<int>(I))...);
+    #else
+    return __builtin_shufflevector(v, v, (2*static_cast<int>(I) + 1)...);
+    #endif
+}
+
+// mulhi's portable form: the high 16 bits of each lane's 32-bit product, as _mm_mulhi_epu16
+// gives them. The products are widened, multiplied and then narrowed by a shuffle: a shift and
+// a narrowing conversion compile to one multiply per lane on wasm.
+SIN Vec<N,uint16_t> mulhi_autovec(const Vec<N,uint16_t>& x, const Vec<N,uint16_t>& y) {
+    static_assert(N >= 2, "mulhi_autovec takes 2 lanes or more");
+    const VExt<N,uint32_t> wide_x = __builtin_convertvector(to_vext(x), VExt<N,uint32_t>);
+    const VExt<N,uint32_t> wide_y = __builtin_convertvector(to_vext(y), VExt<N,uint32_t>);
+    const VExt<N,uint32_t> products = wide_x * wide_y;
+    const VExt<2*N,uint16_t> halves = sk_bit_cast<VExt<2*N,uint16_t>>(products);
+    return to_vec<N,uint16_t>(high_halves<N,uint16_t>(halves, std::make_index_sequence<N>{}));
+}
+#endif
+
+#if SKVX_USE_SIMD && defined(__wasm_simd128__)
+// mulhi's wasm form for 8 lanes: the products' high halves by one shuffle.
+SI Vec<8,uint16_t> mulhi_wasm128(const Vec<8,uint16_t>& x, const Vec<8,uint16_t>& y) {
+    const v128_t a = sk_bit_cast<v128_t>(x);
+    const v128_t b = sk_bit_cast<v128_t>(y);
+    const v128_t low_products = wasm_u32x4_extmul_low_u16x8(a, b);
+    const v128_t high_products = wasm_u32x4_extmul_high_u16x8(a, b);
+    return sk_bit_cast<Vec<8,uint16_t>>(wasm_i16x8_shuffle(low_products, high_products,
+                                                           1, 3, 5, 7, 9, 11, 13, 15));
+}
+#endif
+
 SIN Vec<N,uint16_t> mulhi(const Vec<N,uint16_t>& x,
                           const Vec<N,uint16_t>& y) {
 #if SKVX_USE_SIMD && SK_CPU_X64_LEVEL >= SK_CPU_X64_LEVEL_SSE1
@@ -1022,6 +1059,20 @@ SIN Vec<N,uint16_t> mulhi(const Vec<N,uint16_t>& x,
         return mulhi(join(x,x), join(y,y)).lo;
     } else { // N > 8
         return join(mulhi(x.lo, y.lo), mulhi(x.hi, y.hi));
+    }
+#elif SKVX_WASM_INTRINSICS
+    if constexpr (N == 8) {
+        return mulhi_wasm128(x, y);
+    } else if constexpr (N < 8) {
+        return mulhi(join(x,x), join(y,y)).lo;
+    } else { // N > 8
+        return join(mulhi(x.lo, y.lo), mulhi(x.hi, y.hi));
+    }
+#elif SKVX_USE_SIMD && defined(__clang__)
+    if constexpr (N >= 2) {
+        return mulhi_autovec(x, y);
+    } else {
+        return skvx::cast<uint16_t>(mull(x, y) >> 16);
     }
 #else
     return skvx::cast<uint16_t>(mull(x, y) >> 16);
