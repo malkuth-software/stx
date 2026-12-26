@@ -1141,10 +1141,151 @@ SINT bool isfinite(const Vec<N, T>& v) {
     return true;
 }
 
-// De-interleaving load of 4 vectors.
+// De-interleaving loads of 4 and of 2 vectors.
 //
-// WARNING: These are really only supported well on NEON. Consider restructuring your data before
-// resorting to these methods.
+// NEON loads 8- and 16-byte vectors of 8-, 16- and 32-bit lanes with one vld4 or vld2, and SSE
+// transposes 4 floats for strided_load4 (the overloads after the generic forms). Every other
+// vector takes the portable form (one load, then a shuffle per output) or, on wasm, the wasm form
+// for 8- and 16-byte vectors. All forms give the same lanes.
+
+// Whether the generic strided_load4 (Four true) or strided_load2 (false) reaches one of the NEON
+// or SSE overloads for Vec<N,T>, directly or by halving.
+template <bool Four, int N, typename T>
+SI constexpr bool strided_load_has_intrinsics() {
+#if SKVX_USE_SIMD && defined(SK_ARM_HAS_NEON)
+    constexpr bool neon_lane = std::is_same_v<T,uint8_t> || std::is_same_v<T,int8_t> ||
+                               std::is_same_v<T,uint16_t> || std::is_same_v<T,int16_t> ||
+                               std::is_same_v<T,uint32_t> || std::is_same_v<T,int32_t> ||
+                               std::is_same_v<T,float>;
+    return neon_lane && N*sizeof(T) >= 8;
+#elif SKVX_USE_SIMD && SK_CPU_X64_LEVEL >= SK_CPU_X64_LEVEL_SSE1
+    return Four && std::is_same_v<T,float> && N >= 4;
+#else
+    return false;
+#endif
+}
+
+#if SKVX_USE_SIMD && defined(__clang__)
+// Lanes First, First + Stride, First + 2*Stride, ... of v, one for each index in I.
+template <int First, int Stride, int M, typename T, size_t... I>
+SI Vec<sizeof...(I),T> strided_lanes(const VExt<M,T>& v, std::index_sequence<I...>) {
+    constexpr int N = static_cast<int>(sizeof...(I));
+    return to_vec<N,T>(__builtin_shufflevector(v, v, (First + Stride*static_cast<int>(I))...));
+}
+
+// strided_load4's portable form: the 4*N interleaved values in one load, then every fourth lane
+// for each output.
+SINT void strided_load4_autovec(const T* v,
+                                Vec<N,T>& a,
+                                Vec<N,T>& b,
+                                Vec<N,T>& c,
+                                Vec<N,T>& d) {
+    const VExt<4*N,T> interleaved = sk_unaligned_load<VExt<4*N,T>>(v);
+    a = strided_lanes<0, 4, 4*N, T>(interleaved, std::make_index_sequence<N>{});
+    b = strided_lanes<1, 4, 4*N, T>(interleaved, std::make_index_sequence<N>{});
+    c = strided_lanes<2, 4, 4*N, T>(interleaved, std::make_index_sequence<N>{});
+    d = strided_lanes<3, 4, 4*N, T>(interleaved, std::make_index_sequence<N>{});
+}
+
+// strided_load2's portable form: the 2*N interleaved values in one load, then the even and the
+// odd lanes.
+SINT void strided_load2_autovec(const T* v, Vec<N,T>& a, Vec<N,T>& b) {
+    const VExt<2*N,T> interleaved = sk_unaligned_load<VExt<2*N,T>>(v);
+    a = strided_lanes<0, 2, 2*N, T>(interleaved, std::make_index_sequence<N>{});
+    b = strided_lanes<1, 2, 2*N, T>(interleaved, std::make_index_sequence<N>{});
+}
+#endif
+
+#if SKVX_USE_SIMD && defined(__wasm_simd128__)
+// The even and the odd lanes of the 32 bytes lo:hi, for lanes of S bytes.
+template <int S>
+SI v128_t even_lanes_wasm128(const v128_t& lo, const v128_t& hi) {
+    if constexpr (S == 1) {
+        return wasm_i8x16_shuffle(lo, hi, 0, 2, 4, 6, 8, 10, 12, 14,
+                                          16, 18, 20, 22, 24, 26, 28, 30);
+    } else if constexpr (S == 2) {
+        return wasm_i16x8_shuffle(lo, hi, 0, 2, 4, 6, 8, 10, 12, 14);
+    } else {
+        return wasm_i32x4_shuffle(lo, hi, 0, 2, 4, 6);
+    }
+}
+template <int S>
+SI v128_t odd_lanes_wasm128(const v128_t& lo, const v128_t& hi) {
+    if constexpr (S == 1) {
+        return wasm_i8x16_shuffle(lo, hi, 1, 3, 5, 7, 9, 11, 13, 15,
+                                          17, 19, 21, 23, 25, 27, 29, 31);
+    } else if constexpr (S == 2) {
+        return wasm_i16x8_shuffle(lo, hi, 1, 3, 5, 7, 9, 11, 13, 15);
+    } else {
+        return wasm_i32x4_shuffle(lo, hi, 1, 3, 5, 7);
+    }
+}
+
+// The low 8 bytes of v as an 8-byte Vec.
+SINT Vec<N,T> low_half_wasm128(const v128_t& v) {
+    static_assert(N*sizeof(T) == 8, "low_half_wasm128 gives 8 bytes");
+    const int64_t low = wasm_i64x2_extract_lane(v, 0);
+    return sk_bit_cast<Vec<N,T>>(low);
+}
+
+// Whether Vec<N,T> has a wasm form of the strided loads: 8- or 16-byte vectors of 8-, 16- or
+// 32-bit lanes, the vectors NEON loads with vld4 and vld2.
+template <int N, typename T>
+SI constexpr bool strided_load_has_wasm128() {
+    return sizeof(T) <= 4 && (N*sizeof(T) == 8 || N*sizeof(T) == 16);
+}
+
+// strided_load4's wasm form. Two passes of even and odd lanes: the first separates lanes 0 and 2
+// of each group of four (ac) from lanes 1 and 3 (bd), the second separates a from c and b from d.
+SINT void strided_load4_wasm128(const T* v,
+                                Vec<N,T>& a,
+                                Vec<N,T>& b,
+                                Vec<N,T>& c,
+                                Vec<N,T>& d) {
+    constexpr int S = static_cast<int>(sizeof(T));
+    if constexpr (N*sizeof(T) == 16) {
+        const v128_t v0 = wasm_v128_load(v);
+        const v128_t v1 = wasm_v128_load(v + N);
+        const v128_t v2 = wasm_v128_load(v + 2*N);
+        const v128_t v3 = wasm_v128_load(v + 3*N);
+        const v128_t ac_lo = even_lanes_wasm128<S>(v0, v1);
+        const v128_t bd_lo = odd_lanes_wasm128<S>(v0, v1);
+        const v128_t ac_hi = even_lanes_wasm128<S>(v2, v3);
+        const v128_t bd_hi = odd_lanes_wasm128<S>(v2, v3);
+        a = sk_bit_cast<Vec<N,T>>(even_lanes_wasm128<S>(ac_lo, ac_hi));
+        b = sk_bit_cast<Vec<N,T>>(even_lanes_wasm128<S>(bd_lo, bd_hi));
+        c = sk_bit_cast<Vec<N,T>>(odd_lanes_wasm128<S>(ac_lo, ac_hi));
+        d = sk_bit_cast<Vec<N,T>>(odd_lanes_wasm128<S>(bd_lo, bd_hi));
+    } else {
+        // 8-byte outputs: the 32 bytes are two v128, and each output is the low half of a
+        // second-pass result.
+        const v128_t v0 = wasm_v128_load(v);
+        const v128_t v1 = wasm_v128_load(v + 2*N);
+        const v128_t ac = even_lanes_wasm128<S>(v0, v1);
+        const v128_t bd = odd_lanes_wasm128<S>(v0, v1);
+        a = low_half_wasm128<N,T>(even_lanes_wasm128<S>(ac, ac));
+        b = low_half_wasm128<N,T>(even_lanes_wasm128<S>(bd, bd));
+        c = low_half_wasm128<N,T>(odd_lanes_wasm128<S>(ac, ac));
+        d = low_half_wasm128<N,T>(odd_lanes_wasm128<S>(bd, bd));
+    }
+}
+
+// strided_load2's wasm form: one pass of even and odd lanes.
+SINT void strided_load2_wasm128(const T* v, Vec<N,T>& a, Vec<N,T>& b) {
+    constexpr int S = static_cast<int>(sizeof(T));
+    if constexpr (N*sizeof(T) == 16) {
+        const v128_t v0 = wasm_v128_load(v);
+        const v128_t v1 = wasm_v128_load(v + N);
+        a = sk_bit_cast<Vec<N,T>>(even_lanes_wasm128<S>(v0, v1));
+        b = sk_bit_cast<Vec<N,T>>(odd_lanes_wasm128<S>(v0, v1));
+    } else {
+        const v128_t v0 = wasm_v128_load(v);
+        a = low_half_wasm128<N,T>(even_lanes_wasm128<S>(v0, v0));
+        b = low_half_wasm128<N,T>(odd_lanes_wasm128<S>(v0, v0));
+    }
+}
+#endif
+
 SIT void strided_load4(const T* v,
                        Vec<1,T>& a,
                        Vec<1,T>& b,
@@ -1160,6 +1301,22 @@ SINT void strided_load4(const T* v,
                         Vec<N,T>& b,
                         Vec<N,T>& c,
                         Vec<N,T>& d) {
+#if SKVX_WASM_INTRINSICS
+    if constexpr (strided_load_has_wasm128<N,T>()) {
+        strided_load4_wasm128(v, a, b, c, d);
+        return;
+    } else if constexpr (N*sizeof(T) > 16 && sizeof(T) <= 4) {
+        strided_load4(v, a.lo, b.lo, c.lo, d.lo);
+        strided_load4(v + 4*(N/2), a.hi, b.hi, c.hi, d.hi);
+        return;
+    }
+#endif
+#if SKVX_USE_SIMD && defined(__clang__)
+    if constexpr (!strided_load_has_intrinsics<true,N,T>()) {
+        strided_load4_autovec(v, a, b, c, d);
+        return;
+    }
+#endif
     strided_load4(v, a.lo, b.lo, c.lo, d.lo);
     strided_load4(v + 4*(N/2), a.hi, b.hi, c.hi, d.hi);
 }
@@ -1240,15 +1397,27 @@ SI void strided_load4(const int* v,
 }
 #endif
 
-// De-interleaving load of 2 vectors.
-//
-// WARNING: These are really only supported well on NEON. Consider restructuring your data before
-// resorting to these methods.
 SIT void strided_load2(const T* v, Vec<1,T>& a, Vec<1,T>& b) {
     a.val = v[0];
     b.val = v[1];
 }
 SINT void strided_load2(const T* v, Vec<N,T>& a, Vec<N,T>& b) {
+#if SKVX_WASM_INTRINSICS
+    if constexpr (strided_load_has_wasm128<N,T>()) {
+        strided_load2_wasm128(v, a, b);
+        return;
+    } else if constexpr (N*sizeof(T) > 16 && sizeof(T) <= 4) {
+        strided_load2(v, a.lo, b.lo);
+        strided_load2(v + 2*(N/2), a.hi, b.hi);
+        return;
+    }
+#endif
+#if SKVX_USE_SIMD && defined(__clang__)
+    if constexpr (!strided_load_has_intrinsics<false,N,T>()) {
+        strided_load2_autovec(v, a, b);
+        return;
+    }
+#endif
     strided_load2(v, a.lo, b.lo);
     strided_load2(v + 2*(N/2), a.hi, b.hi);
 }
