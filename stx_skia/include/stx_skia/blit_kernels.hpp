@@ -37,6 +37,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -481,27 +482,50 @@ struct CoverageSpan final {
 // them. A run out of that order, or overlapping one before it, is passed
 // over (its pixels read their coverage); a run whose coverage is not 255 is
 // a caller's error, which no blitter checks.
-// A coverage row's bytes that were written: columns [left, right); empty
-// when right <= left.
-struct CoverageRowExtent final {
-    std::int64_t left{};
-    std::int64_t right{};
-};
-
-// `extents`, when it holds one entry per coverage row, says which bytes of
-// each row were written: the rest read as 0 and are not read at all (a
-// generator writing for this blend leaves them, and its whole runs, as they
-// were; generator_kernels.hpp, CoverageUse::blend). The whole runs must then
-// be disjoint and in their order.
 struct CoverageRow final {
     CoverageSource coverage{};
     StraightColour colour{};
     CoverageMode mode{CoverageMode::source_over};
     std::span<const CoverageSpan> full{};
-    std::span<const CoverageRowExtent> extents{};
 };
 [[nodiscard]] BlitStatus blend_coverage(const BlitTarget& target, const BlitClip& clip,
                                         std::span<const CoverageRow> rows) noexcept;
+
+// blend_coverage fed as the coverage is made: a generator (generator
+// kernels, a CoverageStream given) hands each reach of its coverage here and
+// it is blended at once, with no coverage stored. The bytes are
+// blend_coverage's over the coverage the reaches make, provided no pixel is
+// reached twice (the scan converters reach each pixel of a fill once, as
+// Skia's own blitters require). Reaches outside `area`, the clip's limit or
+// the target are dropped.
+class CoverageStream final {
+public:
+    CoverageStream();
+    ~CoverageStream();
+    CoverageStream(const CoverageStream&) = delete;
+    CoverageStream& operator=(const CoverageStream&) = delete;
+    CoverageStream(CoverageStream&&) noexcept;
+    CoverageStream& operator=(CoverageStream&&) noexcept;
+
+    // A blend of `colour` in `mode` begun over `target` under `clip` for
+    // coverage within `area`: false when the target or clip is invalid
+    // (nothing is drawn). A colour that draws nothing begins a blend that
+    // drops every reach.
+    [[nodiscard]] bool begin(const BlitTarget& target, const BlitClip& clip, const StraightColour& colour,
+                             CoverageMode mode, const PixelRect& area) noexcept;
+    // Row y, columns [left, right), coverage 255.
+    void run(std::int64_t y, std::int64_t left, std::int64_t right) noexcept;
+    // Rows [top, bottom), columns [left, right), coverage 255.
+    void rows(std::int64_t top, std::int64_t bottom, std::int64_t left, std::int64_t right) noexcept;
+    // Row y, columns [left, right), every pixel `coverage`.
+    void constant(std::int64_t y, std::int64_t left, std::int64_t right, std::uint8_t coverage) noexcept;
+    // Row y, `count` pixels from column left, their coverages.
+    void pixels(std::int64_t y, std::int64_t left, const std::uint8_t* coverage, std::size_t count) noexcept;
+
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
 
 // A colour over a rectangle of whole pixels, source-over: the pixels
 // blend_coverage writes for a coverage of 255 in every pixel of the

@@ -984,34 +984,12 @@ std::uint32_t coverage_alpha(const std::uint64_t coverage, const std::uint64_t c
 }
 
 // Coverage pixels [from, to) of row y, each weighted by the clip's coverage.
-// Whether a whole run lies before column x of row y, in row, then column,
-// order (the runs' order, CoverageRow::full; disjoint): partition_point's
-// predicate.
-struct RunBeforeColumn final {
-    std::int64_t y{};
-    std::int64_t x{};
-    [[nodiscard]] bool operator()(const CoverageSpan& run) const noexcept {
-        if (run.y != y) return run.y < y;
-        return run.right <= x;
-    }
-};
-
-// Columns [from, to) of row y. `full`, when not empty, are the row's whole
-// runs, whose bytes are not read (a blend generation may leave them stale,
-// CoverageRow::extents): a pixel in one has coverage 255.
 void coverage_edge_span(const CoverageSource& coverage, const BlitTarget& target, const BlitClip& clip,
                         const CoverageBlend& blend, const std::int64_t y, const std::int64_t from,
-                        const std::int64_t to, const std::span<const CoverageSpan> full = {}) noexcept {
-    if (from >= to) return;
+                        const std::int64_t to) noexcept {
     const std::size_t source_row = static_cast<std::size_t>(y - coverage.top) * coverage.row_bytes;
-    const CoverageSpan* run = full.data();
-    const CoverageSpan* const runs_end = full.data() + full.size();
-    if (!full.empty()) run = std::partition_point(run, runs_end, RunBeforeColumn{y, from});
     for (std::int64_t x = from; x < to; ++x) {
-        while (run != runs_end && (*run).y == y && (*run).right <= x) ++run;
-        const bool in_run = run != runs_end && (*run).y == y && (*run).left <= x;
-        const std::uint64_t value =
-            in_run ? 255U : coverage.pixels[source_row + static_cast<std::size_t>(x - coverage.left)];
+        const std::uint64_t value = coverage.pixels[source_row + static_cast<std::size_t>(x - coverage.left)];
         if (value == 0U) continue;
         const std::uint64_t clipped = static_cast<std::uint64_t>(prepared_clip_coverage(clip, x, y));
         if (clipped == 0U) continue;
@@ -1056,22 +1034,22 @@ void coverage_gap(const CoverageSource& coverage, const BlitTarget& target, cons
 // from `full_at`: each run within it, past what was drawn, by covered_pixels
 // (the coverage there is 255), the columns between by
 // coverage_interior_span. Runs of earlier rows, or before the cursor, are
-// passed over. Answers row y's first run, where the next call (a later
-// interior of the same row, or a later row) starts its search.
+// passed over. Answers the first run past row y.
 std::size_t spanned_interior(const CoverageSource& coverage, const BlitTarget& target, const CoverageBlend& blend,
                              const std::int64_t y, const ColumnSpan& span, const std::span<const CoverageSpan> full,
                              std::size_t full_at, CoverageBlockScratch& scratch) noexcept {
     while (full_at < full.size() && full[full_at].y < y) ++full_at;
     std::int64_t cursor = span.from;
-    for (std::size_t at = full_at; at < full.size() && full[at].y == y; ++at) {
-        const std::int64_t left = std::max(full[at].left, cursor);
-        const std::int64_t right = std::min(full[at].right, span.to);
+    while (full_at < full.size() && full[full_at].y == y) {
+        const std::int64_t left = std::max(full[full_at].left, cursor);
+        const std::int64_t right = std::min(full[full_at].right, span.to);
         if (left < right) {
             if (cursor < left) coverage_gap(coverage, target, blend, y, ColumnSpan{cursor, left}, scratch);
             covered_pixels(target_pixel(target, left, y), static_cast<std::size_t>(right - left),
                            static_cast<std::uint8_t>(blend.colour_alpha), scratch);
             cursor = right;
         }
+        ++full_at;
     }
     if (cursor < span.to) coverage_gap(coverage, target, blend, y, ColumnSpan{cursor, span.to}, scratch);
     return full_at;
@@ -1090,30 +1068,15 @@ void draw_coverage_row(const BlitTarget& target, const BlitClip& clip, const Cov
     fill_pattern(scratch, blend);
     fill_full_alphas(scratch, static_cast<std::uint8_t>(blend.colour_alpha), target.opaque);
     const ClipInterior interior = clip_interior(clip, limit, extent);
-    // Rows with extents given are read only within them (the rest is 0).
-    const bool extents = row.extents.size() >= static_cast<std::size_t>(coverage.height);
-    // Without extents a run's bytes are 255 and the edges read them; with
-    // them a run's bytes may be stale and the edges look the runs up.
-    const std::span<const CoverageSpan> edge_full = extents ? row.full : std::span<const CoverageSpan>{};
     // The next of the row's whole runs not yet passed.
     std::size_t full_at = 0U;
     for (std::int64_t y = extent.top; y < extent.bottom; ++y) {
-        std::int64_t left = extent.left;
-        std::int64_t right = extent.right;
-        if (extents) {
-            const CoverageRowExtent& written = row.extents[static_cast<std::size_t>(y - coverage.top)];
-            left = std::max(left, written.left);
-            right = std::min(right, written.right);
-            if (left >= right) continue;
-        }
-        ColumnSpan span = interior_span(interior, y);
-        span.from = std::max(span.from, left);
-        span.to = std::min(span.to, right);
+        const ColumnSpan span = interior_span(interior, y);
         if (span.from >= span.to) {
-            coverage_edge_span(coverage, target, clip, blend, y, left, right, edge_full);
+            coverage_edge_span(coverage, target, clip, blend, y, extent.left, extent.right);
             continue;
         }
-        coverage_edge_span(coverage, target, clip, blend, y, left, span.from, edge_full);
+        coverage_edge_span(coverage, target, clip, blend, y, extent.left, span.from);
         if (!clip.mask.has_value() && !row.full.empty()) {
             full_at = spanned_interior(coverage, target, blend, y, span, row.full, full_at, scratch);
         } else if (!clip.mask.has_value()) {
@@ -1124,16 +1087,12 @@ void draw_coverage_row(const BlitTarget& target, const BlitClip& clip, const Cov
             std::int64_t cursor = span.from;
             while (cursor < span.to) {
                 const ColumnSpan run = full_mask_run(*clip.mask, y, cursor, span.to);
-                coverage_edge_span(coverage, target, clip, blend, y, cursor, run.from, edge_full);
-                if (run.from < run.to && !row.full.empty()) {
-                    full_at = spanned_interior(coverage, target, blend, y, run, row.full, full_at, scratch);
-                } else if (run.from < run.to) {
-                    coverage_interior_span(coverage, target, blend, y, run, scratch);
-                }
+                coverage_edge_span(coverage, target, clip, blend, y, cursor, run.from);
+                if (run.from < run.to) coverage_interior_span(coverage, target, blend, y, run, scratch);
                 cursor = run.to;
             }
         }
-        coverage_edge_span(coverage, target, clip, blend, y, span.to, right, edge_full);
+        coverage_edge_span(coverage, target, clip, blend, y, span.to, extent.right);
     }
 }
 
@@ -2573,6 +2532,170 @@ BlitStatus copy_rows_affine(const BlitTarget& target, const BlitClip& clip,
         draw_affine_pixels_row(target, clip, affine, *inverse, *reach);
     }
     return BlitStatus::success;
+}
+
+namespace {
+
+// ---------------------------------------------------------------------------
+// The coverage stream: blend_coverage a reach at a time.
+
+// Columns [from, to) of row y at coverage 255, each weighted by the clip.
+void whole_edge_span(const BlitTarget& target, const BlitClip& clip, const CoverageBlend& blend, const std::int64_t y,
+                     const std::int64_t from, const std::int64_t to) noexcept {
+    for (std::int64_t x = from; x < to; ++x) {
+        const std::uint64_t clipped = static_cast<std::uint64_t>(prepared_clip_coverage(clip, x, y));
+        if (clipped == 0U) continue;
+        const std::uint32_t alpha = coverage_alpha(255U, blend.colour_alpha, clipped);
+        if (alpha == 0U) continue;
+        blend_coverage_pixel(target_pixel(target, x, y), blend, alpha);
+    }
+}
+
+} // namespace
+
+struct CoverageStream::State final {
+    BlitTarget target{};
+    BlitClip clip{};
+    CoverageBlend blend{};
+    Extent extent{};
+    ClipInterior interior{};
+    bool masked{};
+    bool active{};
+    CoverageBlockScratch scratch{};
+};
+
+CoverageStream::CoverageStream() : state_(std::make_unique<State>()) {}
+
+CoverageStream::~CoverageStream() = default;
+
+CoverageStream::CoverageStream(CoverageStream&&) noexcept = default;
+
+CoverageStream& CoverageStream::operator=(CoverageStream&&) noexcept = default;
+
+bool CoverageStream::begin(const BlitTarget& target, const BlitClip& clip, const StraightColour& colour,
+                           const CoverageMode mode, const PixelRect& area) noexcept {
+    State& state = *state_;
+    state.active = false;
+    if (!valid_target(target) || !valid_clip(clip) || !valid_pixel_rect(area)) return false;
+    const bool source = mode == CoverageMode::source;
+    if (colour.alpha == 0U && !source) return true;
+    state.target = target;
+    state.clip = clip;
+    const FixedRect limit = clip_limit(clip);
+    state.extent = blit_extent(target, limit, area.left, area.top, area.right, area.bottom);
+    if (state.extent.left >= state.extent.right || state.extent.top >= state.extent.bottom) return true;
+    state.blend = coverage_blend(colour, mode, target.opaque);
+    fill_pattern(state.scratch, state.blend);
+    fill_full_alphas(state.scratch, static_cast<std::uint8_t>(state.blend.colour_alpha), target.opaque);
+    state.interior = clip_interior(clip, limit, state.extent);
+    state.masked = clip.mask.has_value();
+    state.active = true;
+    return true;
+}
+
+void CoverageStream::run(const std::int64_t y, std::int64_t left, std::int64_t right) noexcept {
+    State& state = *state_;
+    if (!state.active || y < state.extent.top || y >= state.extent.bottom) return;
+    left = std::max(left, state.extent.left);
+    right = std::min(right, state.extent.right);
+    if (left >= right) return;
+    const ColumnSpan span = interior_span(state.interior, y);
+    const std::int64_t from = std::max(left, span.from);
+    const std::int64_t to = std::min(right, span.to);
+    if (from >= to) {
+        whole_edge_span(state.target, state.clip, state.blend, y, left, right);
+        return;
+    }
+    whole_edge_span(state.target, state.clip, state.blend, y, left, from);
+    const std::uint8_t colour_alpha = static_cast<std::uint8_t>(state.blend.colour_alpha);
+    if (!state.masked) {
+        covered_pixels(target_pixel(state.target, from, y), static_cast<std::size_t>(to - from), colour_alpha,
+                       state.scratch);
+    } else {
+        std::int64_t cursor = from;
+        while (cursor < to) {
+            const ColumnSpan whole = full_mask_run(*state.clip.mask, y, cursor, to);
+            whole_edge_span(state.target, state.clip, state.blend, y, cursor, whole.from);
+            if (whole.from < whole.to) {
+                covered_pixels(target_pixel(state.target, whole.from, y), static_cast<std::size_t>(whole.to - whole.from),
+                               colour_alpha, state.scratch);
+            }
+            cursor = whole.to;
+        }
+    }
+    whole_edge_span(state.target, state.clip, state.blend, y, to, right);
+}
+
+void CoverageStream::rows(std::int64_t top, std::int64_t bottom, std::int64_t left, std::int64_t right) noexcept {
+    State& state = *state_;
+    if (!state.active) return;
+    top = std::max(top, state.extent.top);
+    bottom = std::min(bottom, state.extent.bottom);
+    left = std::max(left, state.extent.left);
+    right = std::min(right, state.extent.right);
+    if (top >= bottom || left >= right) return;
+    // The rows whose interior spans the run whole, in one loop.
+    const ClipInterior& interior = state.interior;
+    std::int64_t whole_top = bottom;
+    std::int64_t whole_bottom = bottom;
+    if (!state.masked && interior.inner_left <= left && interior.inner_right >= right) {
+        whole_top = std::min(bottom, std::max({top, interior.inner_top, interior.band_top}));
+        whole_bottom = std::max(whole_top, std::min({bottom, interior.inner_bottom, interior.band_bottom}));
+        covered_rows(state.target, left, whole_top, right, whole_bottom,
+                     static_cast<std::uint8_t>(state.blend.colour_alpha), state.scratch);
+    }
+    for (std::int64_t y = top; y < bottom; ++y) {
+        if (y == whole_top) {
+            y = whole_bottom;
+            if (y >= bottom) break;
+        }
+        run(y, left, right);
+    }
+}
+
+void CoverageStream::constant(const std::int64_t y, std::int64_t left, std::int64_t right,
+                              const std::uint8_t coverage) noexcept {
+    if (coverage == 255U) {
+        run(y, left, right);
+        return;
+    }
+    State& state = *state_;
+    if (coverage == 0U || !state.active || y < state.extent.top || y >= state.extent.bottom) return;
+    left = std::max(left, state.extent.left);
+    right = std::min(right, state.extent.right);
+    const ColumnSpan span = state.masked ? ColumnSpan{} : interior_span(state.interior, y);
+    const std::uint32_t inside = coverage_alpha(coverage, state.blend.colour_alpha, static_cast<std::uint64_t>(unit));
+    for (std::int64_t x = left; x < right; ++x) {
+        std::uint32_t alpha = inside;
+        if (x < span.from || x >= span.to) {
+            const std::uint64_t clipped = static_cast<std::uint64_t>(prepared_clip_coverage(state.clip, x, y));
+            if (clipped == 0U) continue;
+            alpha = coverage_alpha(coverage, state.blend.colour_alpha, clipped);
+        }
+        if (alpha == 0U) continue;
+        blend_coverage_pixel(target_pixel(state.target, x, y), state.blend, alpha);
+    }
+}
+
+void CoverageStream::pixels(const std::int64_t y, const std::int64_t left, const std::uint8_t* const coverage,
+                            const std::size_t count) noexcept {
+    State& state = *state_;
+    if (!state.active || y < state.extent.top || y >= state.extent.bottom) return;
+    const std::int64_t from = std::max(left, state.extent.left);
+    const std::int64_t to = std::min(left + static_cast<std::int64_t>(count), state.extent.right);
+    const ColumnSpan span = state.masked ? ColumnSpan{} : interior_span(state.interior, y);
+    for (std::int64_t x = from; x < to; ++x) {
+        const std::uint64_t value = coverage[static_cast<std::size_t>(x - left)];
+        if (value == 0U) continue;
+        std::uint64_t clipped = static_cast<std::uint64_t>(unit);
+        if (x < span.from || x >= span.to) {
+            clipped = static_cast<std::uint64_t>(prepared_clip_coverage(state.clip, x, y));
+            if (clipped == 0U) continue;
+        }
+        const std::uint32_t alpha = coverage_alpha(value, state.blend.colour_alpha, clipped);
+        if (alpha == 0U) continue;
+        blend_coverage_pixel(target_pixel(state.target, x, y), state.blend, alpha);
+    }
 }
 
 BlitStatus blend_coverage(const BlitTarget& target, const BlitClip& clip,

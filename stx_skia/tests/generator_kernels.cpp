@@ -207,19 +207,6 @@ bool whole_runs_hold(const char* name, const std::size_t index, const kernels::C
     return true;
 }
 
-// whole_runs_hold, and no run reaching into the next of its row.
-bool whole_runs_hold_disjoint(const char* name, const std::size_t index, const kernels::CoverageView& view) {
-    for (std::size_t at = 1U; at < view.full.size(); ++at) {
-        const blit::CoverageSpan& before = view.full[at - 1U];
-        const blit::CoverageSpan& run = view.full[at];
-        if (before.y == run.y && run.left < before.right) {
-            std::printf("%s case %zu: whole runs overlap in row %lld\n", name, index, static_cast<long long>(run.y));
-            return false;
-        }
-    }
-    return true;
-}
-
 bool same_coverage(const char* name, const std::size_t index, const kernels::GeneratorStatus status,
                    const kernels::CoverageView& view, const SkIRect& area, const Canvas& made,
                    const std::uint32_t tolerance) {
@@ -315,6 +302,9 @@ struct RRectJob final {
     kernels::GeneratorStatus run(Scratch& scratch) const {
         return kernels::rrect_coverage(map, rrect, edges, area, scratch);
     }
+    kernels::GeneratorStatus stream(Scratch& scratch, blit::CoverageStream& into) const {
+        return kernels::rrect_coverage(map, rrect, edges, area, scratch, &into);
+    }
 };
 
 struct DRRectJob final {
@@ -327,6 +317,9 @@ struct DRRectJob final {
     kernels::GeneratorStatus run(Scratch& scratch) const {
         return kernels::drrect_coverage(map, outer, inner, area, scratch);
     }
+    kernels::GeneratorStatus stream(Scratch& scratch, blit::CoverageStream& into) const {
+        return kernels::drrect_coverage(map, outer, inner, area, scratch, &into);
+    }
 };
 
 struct StrokeRRectJob final {
@@ -338,6 +331,9 @@ struct StrokeRRectJob final {
     void reserve(Scratch& scratch) const { scratch.reserve(area_size(area), 0U); }
     kernels::GeneratorStatus run(Scratch& scratch) const {
         return kernels::stroke_rrect_coverage(map, rrect, width, area, scratch);
+    }
+    kernels::GeneratorStatus stream(Scratch& scratch, blit::CoverageStream& into) const {
+        return kernels::stroke_rrect_coverage(map, rrect, width, area, scratch, &into);
     }
 };
 
@@ -368,6 +364,11 @@ struct PathJob final {
         const kernels::MappedPath device = kernels::device_path(map, *path, scratch);
         if (device.status != kernels::GeneratorStatus::written) return device.status;
         return kernels::path_coverage(device.path, edges, area, scratch);
+    }
+    kernels::GeneratorStatus stream(Scratch& scratch, blit::CoverageStream& into) const {
+        const kernels::MappedPath device = kernels::device_path(map, *path, scratch);
+        if (device.status != kernels::GeneratorStatus::written) return device.status;
+        return kernels::path_coverage(device.path, edges, area, scratch, &into);
     }
 };
 
@@ -493,6 +494,99 @@ void draw_drrect(SkCanvas& canvas, const SkRRect& outer, const SkRRect& inner) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// The stream: a generation handed to blit::CoverageStream reach by reach is,
+// byte for byte, its coverage plane blended by blend_coverage (with the
+// plane's whole runs), over a random background, colour and clip (none, a
+// rectangle at fractions, a rounded rectangle, a mask), on an opaque target
+// and not. This holds only while the converter reaches no pixel twice.
+
+constexpr std::uint32_t stream_side = 80U;
+
+template <typename Job>
+bool stream_is_the_plane(const char* name, const std::size_t index, corpus::Sequence& sequence, const Job& job,
+                         const Single<Job>& single) {
+    std::vector<std::uint8_t> background(stream_side * stream_side * 4U);
+    for (std::uint8_t& byte : background) byte = static_cast<std::uint8_t>(sequence.pick(256U));
+    const bool opaque = sequence.pick(3U) == 0U;
+    if (opaque) {
+        for (std::size_t at = 3U; at < background.size(); at += 4U) background[at] = 255U;
+    }
+    std::vector<std::uint8_t> planed = background;
+    std::vector<std::uint8_t> streamed = background;
+    blit::StraightColour colour{};
+    colour.red = static_cast<std::uint8_t>(sequence.pick(256U));
+    colour.green = static_cast<std::uint8_t>(sequence.pick(256U));
+    colour.blue = static_cast<std::uint8_t>(sequence.pick(256U));
+    colour.alpha = static_cast<std::uint8_t>(sequence.pick(3U) == 0U ? 255U : sequence.pick(256U));
+    blit::ClipShape shape{};
+    std::vector<std::uint16_t> mask;
+    const std::size_t kind = sequence.pick(4U);
+    shape.rect = blit::ClipArea{0.0, 0.0, static_cast<double>(stream_side), static_cast<double>(stream_side)};
+    if (kind != 0U) {
+        const double x = static_cast<double>(sequence.pick(40U)) + static_cast<double>(sequence.pick(256U)) / 256.0;
+        const double y = static_cast<double>(sequence.pick(40U)) + static_cast<double>(sequence.pick(256U)) / 256.0;
+        const double width = 4.0 + static_cast<double>(sequence.pick(60U)) + static_cast<double>(sequence.pick(256U)) / 256.0;
+        const double height = 4.0 + static_cast<double>(sequence.pick(60U)) + static_cast<double>(sequence.pick(256U)) / 256.0;
+        shape.rect = blit::ClipArea{x, y, width, height};
+        if (kind == 2U) {
+            shape.rounded = blit::RoundedClipArea{shape.rect, static_cast<double>(sequence.pick(20U))};
+        }
+    }
+    if (kind == 3U) {
+        mask.resize(static_cast<std::size_t>(stream_side) * stream_side);
+        for (std::uint16_t& entry : mask) {
+            const std::size_t pick = sequence.pick(4U);
+            entry = static_cast<std::uint16_t>(pick == 0U ? 0U : (pick == 1U ? sequence.pick(257U) : 256U));
+        }
+        shape.mask = blit::CoverageClipView{std::span<const std::uint16_t>(mask.data(), mask.size()), stream_side,
+                                            stream_side, 0, 0};
+    }
+    const std::optional<blit::BlitClip> clip = blit::clip_of_shape(shape);
+    if (!clip.has_value()) {
+        std::printf("%s case %zu: the stream's clip was refused\n", name, index);
+        return false;
+    }
+    blit::BlitTarget planed_target{planed.data(), stream_side * 4U, stream_side, stream_side, opaque};
+    blit::BlitTarget streamed_target{streamed.data(), stream_side * 4U, stream_side, stream_side, opaque};
+    if (single.status == kernels::GeneratorStatus::written) {
+        const kernels::CoverageView view = single.scratch.view();
+        blit::CoverageRow row{};
+        row.coverage = kernels::coverage_source(view);
+        row.colour = colour;
+        row.full = view.full;
+        if (blit::blend_coverage(planed_target, *clip, std::span<const blit::CoverageRow>(&row, 1U)) !=
+            blit::BlitStatus::success) {
+            std::printf("%s case %zu: the plane's blend was refused\n", name, index);
+            return false;
+        }
+    }
+    kernels::CoverageScratch scratch;
+    job.reserve(scratch);
+    blit::CoverageStream stream;
+    const blit::PixelRect area{job.area.fLeft, job.area.fTop, job.area.fRight, job.area.fBottom};
+    if (!stream.begin(streamed_target, *clip, colour, blit::CoverageMode::source_over, area)) {
+        std::printf("%s case %zu: the stream did not begin\n", name, index);
+        return false;
+    }
+    const kernels::GeneratorStatus status = job.stream(scratch, stream);
+    if (status != single.status) {
+        std::printf("%s case %zu: stream status %d, plane %d\n", name, index, static_cast<int>(status),
+                    static_cast<int>(single.status));
+        return false;
+    }
+    for (std::size_t at = 0U; at < planed.size(); ++at) {
+        if (planed[at] != streamed[at]) {
+            const std::size_t pixel = at / 4U;
+            std::printf("%s case %zu: stream byte %u, plane %u at (%zu, %zu) channel %zu\n", name, index,
+                        static_cast<unsigned>(streamed[at]), static_cast<unsigned>(planed[at]), pixel % stream_side,
+                        pixel / stream_side, at % 4U);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool check_rrect(corpus::Sequence& sequence) {
     for (std::size_t index = 0U; index < cases_per_generator; ++index) {
         RRectJob job{};
@@ -508,6 +602,7 @@ bool check_rrect(corpus::Sequence& sequence) {
             return false;
         }
         if (!threads_agree("rrect_coverage", index, job, single)) return false;
+        if (!stream_is_the_plane("rrect_coverage stream", index, sequence, job, single)) return false;
     }
     return true;
 }
@@ -533,6 +628,7 @@ bool check_drrect(corpus::Sequence& sequence) {
             return false;
         }
         if (!threads_agree("drrect_coverage", index, job, single)) return false;
+        if (!stream_is_the_plane("drrect_coverage stream", index, sequence, job, single)) return false;
     }
     return true;
 }
@@ -647,49 +743,6 @@ bool whole_rows_hold(const std::size_t index, const SkRRect& shape, const SkIRec
     return true;
 }
 
-// A blend generation (CoverageUse::blend) read as blend_coverage reads it:
-// 255 in a whole run, the byte within its row's extent, 0 outside; it must
-// be the plane generation's coverage at every pixel of the area.
-bool blend_reads_the_plane(const char* name, const std::size_t index, const kernels::GeneratorStatus plane_status,
-                           const kernels::CoverageView& plane, const kernels::GeneratorStatus blend_status,
-                           const kernels::CoverageView& blend, const SkIRect& area) {
-    if (plane_status != blend_status) {
-        std::printf("%s case %zu: blend use status %d, plane %d\n", name, index, static_cast<int>(blend_status),
-                    static_cast<int>(plane_status));
-        return false;
-    }
-    if (blend_status != kernels::GeneratorStatus::written) return true;
-    if (blend.extents.size() != static_cast<std::size_t>(blend.height)) {
-        std::printf("%s case %zu: blend use without its row extents\n", name, index);
-        return false;
-    }
-    if (!whole_runs_hold_disjoint(name, index, blend)) return false;
-    std::size_t run_at = 0U;
-    for (std::int32_t y = area.fTop; y < area.fBottom; ++y) {
-        const blit::CoverageRowExtent& written = blend.extents[static_cast<std::size_t>(y - blend.top)];
-        for (std::int32_t x = area.fLeft; x < area.fRight; ++x) {
-            while (run_at < blend.full.size() &&
-                   (blend.full[run_at].y < y || (blend.full[run_at].y == y && blend.full[run_at].right <= x))) {
-                ++run_at;
-            }
-            const bool in_run = run_at < blend.full.size() && blend.full[run_at].y == y && blend.full[run_at].left <= x;
-            std::uint32_t read = 0U;
-            if (in_run) {
-                read = 255U;
-            } else if (x >= written.left && x < written.right) {
-                read = view_coverage(blend, x, y);
-            }
-            const std::uint32_t expected = view_coverage(plane, x, y);
-            if (read != expected) {
-                std::printf("%s case %zu: blend use reads %u at (%d, %d), the plane %u\n", name, index, read, x, y,
-                            expected);
-                return false;
-            }
-        }
-    }
-    return true;
-}
-
 bool check_whole_rows(corpus::Sequence& sequence) {
     kernels::CoverageScratch scratch;
     kernels::CoverageScratch whole;
@@ -721,16 +774,14 @@ bool check_whole_rows(corpus::Sequence& sequence) {
                 return false;
             }
             if (edges == kernels::Edges::antialiased && !whole_rows_hold(index, outer, area, whole)) return false;
-            {
-                kernels::CoverageScratch blend;
-                blend.reserve(area_size(area), 0U);
-                const kernels::GeneratorStatus blend_status = kernels::rrect_coverage(
-                    kernels::identity_map(), outer, edges, area, blend, kernels::CoverageUse::blend);
-                if (!blend_reads_the_plane("rrect_coverage rows", index, status, scratch.view(), blend_status,
-                                           blend.view(), area)) {
-                    return false;
-                }
-            }
+            RRectJob job{};
+            job.map = kernels::identity_map();
+            job.rrect = outer;
+            job.edges = edges;
+            job.area = area;
+            Single<RRectJob> single;
+            run_single(job, single);
+            if (!stream_is_the_plane("rrect_coverage rows stream", index, sequence, job, single)) return false;
             continue;
         }
         const float inset = static_cast<float>(1U + sequence.pick(5U));
@@ -748,16 +799,14 @@ bool check_whole_rows(corpus::Sequence& sequence) {
         if (!same_bytes("drrect_coverage rows", index, status, scratch.view(), expected, whole.view(), area)) {
             return false;
         }
-        {
-            kernels::CoverageScratch blend;
-            blend.reserve(area_size(area), 0U);
-            const kernels::GeneratorStatus blend_status =
-                kernels::drrect_coverage(kernels::identity_map(), outer, inner, area, blend, kernels::CoverageUse::blend);
-            if (!blend_reads_the_plane("drrect_coverage rows", index, status, scratch.view(), blend_status, blend.view(),
-                                       area)) {
-                return false;
-            }
-        }
+        DRRectJob job{};
+        job.map = kernels::identity_map();
+        job.outer = outer;
+        job.inner = inner;
+        job.area = area;
+        Single<DRRectJob> single;
+        run_single(job, single);
+        if (!stream_is_the_plane("drrect_coverage rows stream", index, sequence, job, single)) return false;
     }
     return true;
 }
@@ -785,6 +834,7 @@ bool check_stroke_rrect(corpus::Sequence& sequence) {
             return false;
         }
         if (!threads_agree("stroke_rrect_coverage", index, job, single)) return false;
+        if (!stream_is_the_plane("stroke_rrect_coverage stream", index, sequence, job, single)) return false;
     }
     return true;
 }
@@ -866,19 +916,7 @@ bool check_path(corpus::Sequence& sequence) {
             return false;
         }
         if (!threads_agree("path_coverage", index, job, single)) return false;
-        {
-            kernels::CoverageScratch blend;
-            blend.reserve(area_size(job.area), static_cast<std::size_t>(path.countPoints()));
-            const kernels::MappedPath device = kernels::device_path(job.map, path, blend);
-            kernels::GeneratorStatus status = device.status;
-            if (status == kernels::GeneratorStatus::written) {
-                status = kernels::path_coverage(device.path, job.edges, job.area, blend, kernels::CoverageUse::blend);
-            }
-            if (!blend_reads_the_plane("path_coverage", index, single.status, single.scratch.view(), status, blend.view(),
-                                       job.area)) {
-                return false;
-            }
-        }
+        if (!stream_is_the_plane("path_coverage stream", index, sequence, job, single)) return false;
     }
     return true;
 }
