@@ -101,12 +101,17 @@ struct StageContext {
 
 #if defined(SKRP_CPU_SCALAR) || defined(SKRP_CPU_NEON) || defined(SKRP_CPU_AVX2) || \
         defined(SKRP_CPU_ML4) || defined(SKRP_CPU_AVX) || defined(SKRP_CPU_SSE41) || \
-        defined(SKRP_CPU_SSE2)
+        defined(SKRP_CPU_SSE2) || defined(SKRP_CPU_WASM128) || defined(SKRP_CPU_AUTOVEC)
     // Honor the existing setting
 #elif !defined(__clang__) && !defined(__GNUC__)
     #define SKRP_CPU_SCALAR
+#elif defined(STX_SKIA_AUTOVEC)
+    // stx_skia's autovectorized units (SkOpts_SetTarget.h): portable vectors, no intrinsics.
+    #define SKRP_CPU_AUTOVEC
 #elif defined(SK_ARM_HAS_NEON)
     #define SKRP_CPU_NEON
+#elif defined(SK_CPU_WASM_SIMD128)
+    #define SKRP_CPU_WASM128
 #elif SK_CPU_X64_LEVEL >= SK_CPU_X64_LEVEL_ML4
     #define SKRP_CPU_ML4
 #elif SK_CPU_X64_LEVEL >= SK_CPU_X64_LEVEL_AVX2
@@ -125,8 +130,15 @@ struct StageContext {
     #define SKRP_CPU_SCALAR
 #endif
 
-#if defined(SKRP_CPU_SCALAR)
+// The sections whose highp block and lowp hooks live in their own files (included below).
+#if defined(SKRP_CPU_WASM128) || defined(SKRP_CPU_AUTOVEC)
+    #define SKRP_SECTION_HOOKS
+#endif
+
+#if defined(SKRP_CPU_SCALAR) || defined(SKRP_CPU_AUTOVEC)
     #include <math.h>
+#elif defined(SKRP_CPU_WASM128)
+    #include <wasm_simd128.h>
 #elif defined(SKRP_CPU_NEON)
     #include <arm_neon.h>
 #elif defined(SKRP_CPU_LASX)
@@ -151,7 +163,8 @@ struct StageContext {
 //   architecturally defined: Intel and AMD return different bits for the same input, so pixels
 //   would depend on the CPU that drew them. Division is correctly
 //   rounded everywhere, and equals the scalar reference's 1.0f / v. NEON's estimates
-//   (vrecpe, vrsqrte) are defined by the architecture and stay.
+//   (vrecpe, vrsqrte) are defined by the architecture and stay. wasm SIMD128 divides as x86
+//   does (its estimates exist only in relaxed SIMD, whose results depend on the engine).
 
 namespace SK_OPTS_NS {
 #if defined(SKRP_CPU_SCALAR)
@@ -1573,6 +1586,12 @@ namespace SK_OPTS_NS {
         __lsx_vst(a, ptr, 48);
     }
 
+#elif defined(SKRP_CPU_AUTOVEC)
+    #include "src/opts/SkRasterPipeline_autovec.inc"
+
+#elif defined(SKRP_CPU_WASM128)
+    #include "src/opts/SkRasterPipeline_wasm128.inc"
+
 #endif
 
 // Helpers to do scalar -> vector promotion on GCC (clang does this automatically)
@@ -1633,7 +1652,13 @@ static constexpr F F0 = F_(0.0f),
 #else
     SI F   cast  (U32 v) { return      __builtin_convertvector(bit_cast_lanes<I32>(v),   F); }
     SI F   cast64(U64 v) { return      __builtin_convertvector(     v,   F); }
+#if defined(SKRP_CPU_WASM128)
+    // cvttps2dq's 0x80000000 for NaN and out-of-range lanes, as on x86, where wasm's
+    // conversion saturates.
+    SI U32 trunc_(F   v) { return bit_cast_lanes<U32>(cvtt_epi32(v)); }
+#else
     SI U32 trunc_(F   v) { return bit_cast_lanes<U32>(__builtin_convertvector(     v, I32)); }
+#endif
     SI U32 expand(U16 v) { return      __builtin_convertvector(     v, U32); }
     SI U32 expand(U8  v) { return      __builtin_convertvector(     v, U32); }
 #endif
@@ -1691,6 +1716,10 @@ SI F from_half(U16 h) {
 #if defined(SKRP_CPU_NEON) && defined(SK_CPU_ARM64)
     return vcvt_f32_f16(bit_cast_lanes<float16x4_t>(h));
 
+#elif defined(SKRP_CPU_AUTOVEC) && defined(SK_CPU_ARM64)
+    // NEON's hardware conversion, from the autovectorized section.
+    return section_from_half(h);
+
 #elif defined(SKRP_CPU_ML4)
     return _mm512_cvtph_ps(bit_cast_lanes<__m256i>(h));
 
@@ -1715,6 +1744,10 @@ SI F from_half(U16 h) {
 SI U16 to_half(F f) {
 #if defined(SKRP_CPU_NEON) && defined(SK_CPU_ARM64)
     return bit_cast_lanes<U16>(vcvt_f16_f32(f));
+
+#elif defined(SKRP_CPU_AUTOVEC) && defined(SK_CPU_ARM64)
+    // NEON's hardware conversion, from the autovectorized section.
+    return section_to_half(f);
 
 #elif defined(SKRP_CPU_ML4)
     return bit_cast_lanes<U16>(_mm512_cvtps_ph(f, _MM_FROUND_CUR_DIRECTION));
@@ -1781,8 +1814,11 @@ static void restore_memory_contexts(
     }
 }
 
-#if defined(SKRP_CPU_SCALAR) || defined(SKRP_CPU_SSE2) || (defined(SKRP_CPU_AVX2) && defined(STX_SKIA_ML3_VECTOR128_ROUNDING))
+#if defined(SKRP_CPU_SCALAR) || defined(SKRP_CPU_SSE2) || \
+        (defined(SKRP_CPU_AVX2) && defined(STX_SKIA_ML3_VECTOR128_ROUNDING)) || \
+        defined(SKRP_CPU_WASM128) || (defined(SKRP_CPU_AUTOVEC) && !defined(SK_CPU_ARM64))
     // In scalar and SSE2 mode, we always use precise math so we can have more predictable results.
+    // The wasm section and the x86 autovectorized sections give the SSE2 bits, so they do too.
     // Chrome will use the SSE2 implementation when --disable-skia-runtime-opts is set. (b/40042946)
     SI F rcp_fast(F v) { return rcp_precise(v); }
     SI F rsqrt(F v)    { return rcp_precise(sqrt_(v)); }
@@ -1814,8 +1850,10 @@ static constexpr size_t N = sizeof(F) / sizeof(float);
     // System V ABI passes all eight in registers.
     #define ABI __attribute__((sysv_abi))
     #define SKRP_NARROW_STAGES 0
-#elif defined(__x86_64__) || defined(SK_CPU_ARM64) || defined(SK_CPU_LOONGARCH)
-    // These platforms are ideal for wider stages, and their default ABI is ideal.
+#elif defined(__x86_64__) || defined(SK_CPU_ARM64) || defined(SK_CPU_LOONGARCH) || \
+        defined(__wasm__)
+    // These platforms are ideal for wider stages, and their default ABI is ideal. wasm passes
+    // every argument, v128 included, by value.
     #define ABI
     #define SKRP_NARROW_STAGES 0
 #else
