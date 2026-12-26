@@ -172,6 +172,9 @@
 # 0c8dc675 is STXlib main after stxlib#49: the SIMD path (wasm SIMD128 and autovectorized
 # forms beside the intrinsics; state layout 22), the FFT, resampler and JSON scan's wasm and
 # autovectorized forms, and the hosted JSON scan resolved once per read.
+# 43538d93 (claude/web-builder-integration) is 0c8dc675 with claude/wasm32-regions: 16 MiB
+# stx_minmallocpp regions on wasm32, zeroed only where written, a 1 MiB default Thread stack
+# on wasm32, and the IC records over the wasm32 layout.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "0c8dc675c07706df8bc01137d2e42797a10468ec"
+commit = "43538d93bc12163a43e3d39d1d7710eb146744e0"
