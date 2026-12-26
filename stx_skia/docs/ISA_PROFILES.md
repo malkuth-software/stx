@@ -19,7 +19,7 @@ shipped.
 | `candidate` | `baseline` | SSE2, NEON or Wasm SIMD128 |
 | `candidate-scalar` | `scalar` | no intrinsics, no vectors, no fused multiply-add |
 | `candidate-x86-64-v2` | `x86-64-v2` | SSE4.2 (x86-64 only) |
-| `candidate-x86-64-v3` | `x86-64-v3` | AVX2 and FMA (x86-64 only) |
+| `candidate-x86-64-v3` | `x86-64-v3` | AVX2 and FMA (x86-64 only), the avx2_fma tier's unfused rounding |
 
 **The scalar reference** uses Skia's own switches and takes vectors away from the compiler too:
 - **skvx** stores plain arrays (`SKVX_DISABLE_SIMD`).
@@ -208,19 +208,20 @@ second record or a pinned tier. `--cpu` prints only the CPU; CI prints it before
 scalar profile exactly. A SIMD profile can differ from the scalar one for these known reasons:
 - **Low precision.** The SIMD pipelines run 8- and 16-bit fixed-point stages wherever every
   stage has one. Their rounding differs from the float stages by at most one or two per channel.
-- **Fused multiply-add.** The standalone x86-64-v3 experiment allows fusion. The
-  dispatched tiers round before adding to preserve the texel choice at an exact boundary.
-- **Vector approximations.** SIMD stages round halves to even. Scalar stages round them up.
-  The dispatched pipelines divide for reciprocals and use the same software half conversion.
-  The standalone x86-64-v3 experiment uses hardware half conversion.
+- **Rounding ties.** SIMD stages round halves to even. Scalar stages round them up.
 - **NaN signs and hand-written code.** A NaN that propagates through vector code can keep a
   different operand's sign. The legacy blit rows have their own NEON and SSE2 versions.
 
-The arm64 and x86-64 scalar profiles differ from each other as well: in NaN encoding, in the last
-bits of the C library's math functions, and in allocation sizes and `max_align_t`. Compare a
-SIMD profile only with the scalar profile of its own architecture. The 2026-10-28 measurements,
-and the trace of every difference to its cause, are in the notes repository's gui_forms branch
-under `results/2026-10-28-e4-stx-skia-isa`.
+Every SIMD profile and tier on every architecture computes pixels with one arithmetic, the
+SSE2 reference: a multiply and an add rounded separately, division for reciprocals and a square root then division for reciprocal roots,
+SSE2's truncation and half-to-even rounding, and the software half conversion. wasm runs SIMD128
+with no relaxed operations. The compiler never contracts (`-ffp-contract=off` everywhere); a
+kernel calls a fused multiply-add explicitly only where the product is exact, so the result is
+the unfused one, as in STXlib's math. So a profile's pixels are the same bytes on x86-64, arm64 and wasm,
+and `tests/isa_bounds.txt` names only differences between that arithmetic and the scalar
+profile, which are the same on every architecture. Outputs that are not pixels can still
+differ between architectures: allocation layouts (`max_align_t`, block sizes) and scalar
+geometry floats that pass through the C library's math or carry a NaN's sign.
 
 ## Speed: `tools/measure_isa.py`
 
