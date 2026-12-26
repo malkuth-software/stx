@@ -369,6 +369,77 @@ SI AutovecWords div255_round_words(AutovecWords products) {
     return quotient;
 }
 
+// Each byte of colors scaled by the byte of multipliers in its place, (c*m+127)/255, in 16-bit
+// lanes (sixteen products, eight to a vector).
+SI AutovecBytes scale_bytes(AutovecBytes colors, AutovecBytes multipliers) {
+    const AutovecHalfBytes colors_low = __builtin_shufflevector(colors, colors, 0, 1, 2, 3, 4, 5, 6, 7);
+    const AutovecHalfBytes colors_high = __builtin_shufflevector(colors, colors, 8, 9, 10, 11, 12, 13, 14, 15);
+    const AutovecHalfBytes multipliers_low = __builtin_shufflevector(multipliers, multipliers, 0, 1, 2, 3, 4, 5, 6, 7);
+    const AutovecHalfBytes multipliers_high = __builtin_shufflevector(multipliers, multipliers, 8, 9, 10, 11, 12, 13, 14, 15);
+    const AutovecWords color_words_low = __builtin_convertvector(colors_low, AutovecWords);
+    const AutovecWords color_words_high = __builtin_convertvector(colors_high, AutovecWords);
+    const AutovecWords multiplier_words_low = __builtin_convertvector(multipliers_low, AutovecWords);
+    const AutovecWords multiplier_words_high = __builtin_convertvector(multipliers_high, AutovecWords);
+    const AutovecWords products_low = color_words_low * multiplier_words_low;
+    const AutovecWords products_high = color_words_high * multiplier_words_high;
+    const AutovecWords scaled_low = div255_round_words(products_low);
+    const AutovecWords scaled_high = div255_round_words(products_high);
+    const AutovecHalfBytes bytes_low = __builtin_convertvector(scaled_low, AutovecHalfBytes);
+    const AutovecHalfBytes bytes_high = __builtin_convertvector(scaled_high, AutovecHalfBytes);
+    const AutovecBytes scaled = __builtin_shufflevector(bytes_low, bytes_high,
+                                                        0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    return scaled;
+}
+
+// Each pixel's fourth byte (alpha, or black) for its first three bytes, and 255 for the fourth.
+SI AutovecBytes fourth_byte_multipliers(AutovecBytes pixels) {
+    const AutovecBytes opaque = opaque_bytes();
+    const AutovecBytes multipliers = __builtin_shufflevector(pixels, opaque,
+                                                             3,3,3,16, 7,7,7,16, 11,11,11,16, 15,15,15,16);
+    return multipliers;
+}
+
+// The premultiplying swizzlers' four-pixel blocks. The plain loops vectorize, but on wasm they
+// divide by 255 lane by lane; here the division is adds and shifts. Alpha is scaled by 255,
+// which keeps it. dst and src hold 4*blocks pixels and may be the same.
+template <bool kSwapRB>
+static void premul_blocks(uint32_t* dst, const uint32_t* src, int blocks) {
+    for (int block = 0; block < blocks; block++) {
+        AutovecBytes pixels{};
+        std::memcpy(&pixels, src + 4*block, sizeof(pixels));
+        AutovecBytes colors{};
+        if constexpr (kSwapRB) {
+            colors = __builtin_shufflevector(pixels, pixels, 2,1,0,3, 6,5,4,7, 10,9,8,11, 14,13,12,15);
+        } else {
+            colors = pixels;
+        }
+        const AutovecBytes multipliers = fourth_byte_multipliers(pixels);
+        const AutovecBytes premultiplied = scale_bytes(colors, multipliers);
+        std::memcpy(dst + 4*block, &premultiplied, sizeof(premultiplied));
+    }
+}
+
+// The inverted CMYK swizzlers' four-pixel blocks, as premul_blocks: cyan, magenta and yellow
+// scaled by black into red, green and blue (blue, green and red for BGR1), and 255 scaled by
+// 255, which is 255, for alpha. dst and src hold 4*blocks pixels and may be the same.
+template <bool kBGR1>
+static void inverted_cmyk_blocks(uint32_t* dst, const uint32_t* src, int blocks) {
+    const AutovecBytes opaque = opaque_bytes();
+    for (int block = 0; block < blocks; block++) {
+        AutovecBytes pixels{};
+        std::memcpy(&pixels, src + 4*block, sizeof(pixels));
+        AutovecBytes colors{};
+        if constexpr (kBGR1) {
+            colors = __builtin_shufflevector(pixels, opaque, 2,1,0,16, 6,5,4,16, 10,9,8,16, 14,13,12,16);
+        } else {
+            colors = __builtin_shufflevector(pixels, opaque, 0,1,2,16, 4,5,6,16, 8,9,10,16, 12,13,14,16);
+        }
+        const AutovecBytes multipliers = fourth_byte_multipliers(pixels);
+        const AutovecBytes converted = scale_bytes(colors, multipliers);
+        std::memcpy(dst + 4*block, &converted, sizeof(converted));
+    }
+}
+
 // grayA_to_rgbA's eight-pixel blocks. The plain loop's stride-2 byte loads do not vectorize at
 // the x86-64 baseline (the cost model refuses them); here the grays and alphas are separated
 // by shuffles, widened, premultiplied and shuffled back. dst holds 8*blocks pixels and src
@@ -1971,9 +2042,10 @@ void rgbA_to_BGRA(uint32_t* dst, const uint32_t* src, int count) {
 
 #else
 // -- Portable -------------------------------------------------------------------------------------
-// The scalar reference profile, and the autovectorized form (STX_SKIA_AUTOVEC): these plain
-// counted loops vectorize on x86-64, arm64 and wasm, except grayA_to_rgbA's at the x86-64
-// baseline, which the autovectorized form replaces with whole-vector blocks.
+// The scalar reference profile, and the autovectorized form (STX_SKIA_AUTOVEC): plain counted
+// loops, which vectorize on x86-64, arm64 and wasm. The autovectorized form runs the
+// premultiplying, grayA_to_rgbA and CMYK swizzlers in whole-vector blocks (above), and the
+// plain loops for the tails.
 
 void rgbA_to_RGBA(uint32_t* dst, const uint32_t* src, int count) {
     rgbA_to_RGBA_portable(dst, src, count);
@@ -1984,11 +2056,23 @@ void rgbA_to_BGRA(uint32_t* dst, const uint32_t* src, int count) {
 }
 
 void RGBA_to_rgbA(uint32_t* dst, const uint32_t* src, int count) {
+#if defined(STX_SKIA_AUTOVEC)
+    const int blocks = count / 4;
+    premul_blocks</*kSwapRB=*/false>(dst, src, blocks);
+    RGBA_to_rgbA_portable(dst + 4*blocks, src + 4*blocks, count - 4*blocks);
+#else
     RGBA_to_rgbA_portable(dst, src, count);
+#endif
 }
 
 void RGBA_to_bgrA(uint32_t* dst, const uint32_t* src, int count) {
+#if defined(STX_SKIA_AUTOVEC)
+    const int blocks = count / 4;
+    premul_blocks</*kSwapRB=*/true>(dst, src, blocks);
+    RGBA_to_bgrA_portable(dst + 4*blocks, src + 4*blocks, count - 4*blocks);
+#else
     RGBA_to_bgrA_portable(dst, src, count);
+#endif
 }
 
 void RGBA_to_BGRA(uint32_t* dst, const uint32_t* src, int count) {
@@ -2010,11 +2094,23 @@ void grayA_to_rgbA(uint32_t dst[], const uint8_t* src, int count) {
 }
 
 void inverted_CMYK_to_RGB1(uint32_t dst[], const uint32_t* src, int count) {
+#if defined(STX_SKIA_AUTOVEC)
+    const int blocks = count / 4;
+    inverted_cmyk_blocks</*kBGR1=*/false>(dst, src, blocks);
+    inverted_CMYK_to_RGB1_portable(dst + 4*blocks, src + 4*blocks, count - 4*blocks);
+#else
     inverted_CMYK_to_RGB1_portable(dst, src, count);
+#endif
 }
 
 void inverted_CMYK_to_BGR1(uint32_t dst[], const uint32_t* src, int count) {
+#if defined(STX_SKIA_AUTOVEC)
+    const int blocks = count / 4;
+    inverted_cmyk_blocks</*kBGR1=*/true>(dst, src, blocks);
+    inverted_CMYK_to_BGR1_portable(dst + 4*blocks, src + 4*blocks, count - 4*blocks);
+#else
     inverted_CMYK_to_BGR1_portable(dst, src, count);
+#endif
 }
 #endif
 
