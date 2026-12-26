@@ -173,6 +173,7 @@
 # intrinsics; state layout 22), the FFT and resampler wasm tiers and the JSON scan's wasm form.
 # 7394fbac selects the portable FFT, resampler and hosted JSON paths.
 # edd69cb4 bounds decimal accumulation and makes modular products and carries explicit.
+# 60e8866d keeps the FFT reverse walks inside their unsigned bounds.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "edd69cb4bd05d99fac5f0dba4138f71718023074"
+commit = "60e8866daebbf7c3ad1277b6aa8907d759dfd837"
