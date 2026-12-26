@@ -21,10 +21,11 @@ again in both trees with those offsets, and prints the source line, case and val
 each one.
 
 --tiers runs every corpus program of the SIMD tree again at each SIMD tier this machine can
-run (STX_SIMD_LEVEL, which tests/corpus_tier.cpp honours: vector128, and avx2_fma on x86-64),
-compares each tier's files with the scalar profile as above, and requires every tier to write
-the same bytes as every other: stx_skia's output must not depend on the tier the CPU selects.
-It prints the CPU and the tier each run selected first. --cpu prints only the CPU: its vendor,
+run (STX_SIMD_LEVEL, which tests/corpus_tier.cpp honours: vector128, and avx2_fma on x86-64)
+on each SIMD path (STX_SIMD_PATH: intrinsics and autovectorized), compares each run's files
+with the scalar profile as above, and requires every run to write the same bytes as every
+other: stx_skia's output must depend neither on the tier the CPU selects nor on the path.
+It prints the CPU and the tier and path each run selected first. --cpu prints only the CPU: its vendor,
 model and the instruction-set flags stx_skia's dispatch reads.
 """
 
@@ -42,9 +43,10 @@ NAME_BYTES = 32
 WORKLOAD_PREFIX = "isa-workload"
 # How many differing offsets of one byte-compared file are printed and traced.
 SHOWN_OFFSETS = 8
-# The SIMD tiers --tiers runs (include/stx_skia/simd.hpp).
+# The SIMD tiers and paths --tiers runs (include/stx_skia/simd.hpp).
 X86_TIERS = ("vector128", "avx2_fma")
 OTHER_TIERS = ("vector128",)
+PATHS = ("intrinsics", "autovectorized")
 # The /proc/cpuinfo flags stx_skia's dispatch (SkCpu) and the CPU's arithmetic depend on.
 SHOWN_CPU_FLAGS = ("sse2", "ssse3", "sse4_1", "sse4_2", "avx", "avx2", "fma", "f16c", "bmi1", "bmi2",
                    "erms", "avx512f", "avx512dq", "avx512cd", "avx512bw", "avx512vl", "avx512_vbmi2")
@@ -132,10 +134,17 @@ def corpus_programs(path: pathlib.Path) -> list[tuple[str, list[str]]]:
     return programs
 
 
-def run_tier(tree: pathlib.Path, level: str, output: pathlib.Path, root: pathlib.Path) -> tuple[int, set[str]]:
-    """Runs every corpus program of tree with STX_SIMD_LEVEL=level, writing into output.
-    Returns the number of programs that failed and the tiers the runs reported selecting."""
-    environment = dict(os.environ, STX_SIMD_LEVEL=level)
+def reported_lines(stderr: str, prefix: str) -> list[str]:
+    """The values of the lines of stderr that start with prefix."""
+    return [line.split(":", 1)[1].strip() for line in stderr.splitlines() if line.startswith(prefix)]
+
+
+def run_tier(tree: pathlib.Path, level: str, path: str, output: pathlib.Path,
+             root: pathlib.Path) -> tuple[int, set[str]]:
+    """Runs every corpus program of tree with STX_SIMD_LEVEL=level and STX_SIMD_PATH=path,
+    writing into output. Returns the number of programs that failed and the tier/path pairs the
+    runs reported selecting."""
+    environment = dict(os.environ, STX_SIMD_LEVEL=level, STX_SIMD_PATH=path)
     environment.pop("STX_SKIA_CORPUS_TRACE", None)
     failures = 0
     selected: set[str] = set()
@@ -144,18 +153,24 @@ def run_tier(tree: pathlib.Path, level: str, output: pathlib.Path, root: pathlib
         try:
             completed = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=600)
         except (OSError, subprocess.TimeoutExpired) as error:
-            print(f"FAIL {program} at {level}: {error}")
+            print(f"FAIL {program} at {level} {path}: {error}")
             failures += 1
             continue
         if completed.returncode != 0:
-            print(f"FAIL {program} at {level}: exit {completed.returncode}: {completed.stderr.strip()[-400:]}")
+            print(f"FAIL {program} at {level} {path}: exit {completed.returncode}: "
+                  f"{completed.stderr.strip()[-400:]}")
             failures += 1
-        reported = [line.split(":", 1)[1].strip() for line in completed.stderr.splitlines()
-                    if line.startswith("stx_skia corpus tier:")]
-        if not reported:
-            print(f"FAIL {program} at {level}: reported no tier (is tests/corpus_tier.cpp linked in?)")
+        tiers = reported_lines(completed.stderr, "stx_skia corpus tier:")
+        paths = reported_lines(completed.stderr, "stx_skia corpus path:")
+        if not tiers or not paths:
+            print(f"FAIL {program} at {level} {path}: reported no tier or path "
+                  "(is tests/corpus_tier.cpp linked in?)")
             failures += 1
-        selected.update(reported)
+            continue
+        if paths[0] != path:
+            print(f"FAIL {program} at {level} {path}: selected path {paths[0]}")
+            failures += 1
+        selected.add(f"{tiers[0]} {paths[0]}")
     return failures, selected
 
 
@@ -164,27 +179,31 @@ def compare_tiers(scalar_tree: pathlib.Path, simd_tree: pathlib.Path, root: path
     for line in cpu_description():
         print(line)
     machine = platform.machine().lower()
-    tiers = X86_TIERS if machine in ("x86_64", "amd64", "x64") else OTHER_TIERS
+    levels = X86_TIERS if machine in ("x86_64", "amd64", "x64") else OTHER_TIERS
+    # Each run is one tier on one path, named "<level>-<path>".
+    tiers = [f"{level}-{path}" for level in levels for path in PATHS]
     corpus_names = read_listed_names(root / "tests" / "corpora.txt")
     failures = 0
     report: dict[str, object] = {"cpu": cpu_description(), "tiers": {}}
     with tempfile.TemporaryDirectory() as directory:
         outputs: dict[str, pathlib.Path] = {}
-        for level in tiers:
-            output = pathlib.Path(directory) / level
-            output.mkdir()
-            run_failures, selected = run_tier(simd_tree, level, output, root)
-            failures += run_failures
-            print(f"tier {level}: selected {', '.join(sorted(selected)) or '(none reported)'}")
-            print(f"== tier {level} against the scalar profile")
-            tier_failures, tier_report = compare(scalar_tree, output, root, program_tree=simd_tree)
-            failures += tier_failures
-            tier_report["selected"] = sorted(selected)
-            report["tiers"][level] = tier_report
-            outputs[level] = output
+        for level in levels:
+            for path in PATHS:
+                run = f"{level}-{path}"
+                output = pathlib.Path(directory) / run
+                output.mkdir()
+                run_failures, selected = run_tier(simd_tree, level, path, output, root)
+                failures += run_failures
+                print(f"tier {level} path {path}: selected {', '.join(sorted(selected)) or '(none reported)'}")
+                print(f"== tier {level} path {path} against the scalar profile")
+                tier_failures, tier_report = compare(scalar_tree, output, root, program_tree=simd_tree)
+                failures += tier_failures
+                tier_report["selected"] = sorted(selected)
+                report["tiers"][run] = tier_report
+                outputs[run] = output
         first = tiers[0]
         for level in tiers[1:]:
-            print(f"== tier {level} against tier {first} (must be identical)")
+            print(f"== {level} against {first} (must be identical)")
             same = 0
             for name in corpus_names:
                 a = outputs[first] / name
@@ -206,7 +225,7 @@ def compare_tiers(scalar_tree: pathlib.Path, simd_tree: pathlib.Path, root: path
                     print(f"  offset {offset}: {first} {describe_offset(a_bytes, offset)}, "
                           f"{level} {describe_offset(b_bytes, offset)}")
             print(f"{same}/{len(corpus_names)} files identical between {first} and {level}")
-    print(f"tiers {', '.join(tiers)}: {failures} failures")
+    print(f"tiers and paths {', '.join(tiers)}: {failures} failures")
     report["failures"] = failures
     return failures, report
 

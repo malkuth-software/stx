@@ -1,7 +1,9 @@
 # Instruction-set profiles
 
-GUI.Forms ships stx_skia at the compiler's baseline, SSE2 on x86-64 and NEON on arm64, plus one
-wider tier on x86-64: AVX2 with FMA, chosen at run time (see "SIMD tiers" below). Skia's own
+GUI.Forms ships stx_skia at the compiler's baseline, SSE2 on x86-64, NEON on arm64 and SIMD128 on
+WebAssembly, plus one wider tier on x86-64: AVX2 with FMA, chosen at run time (see "SIMD tiers"
+below). At each tier a kernel family runs one of two forms, its hand-written intrinsics or
+autovectorized portable code (see "SIMD paths"). Skia's own
 run-time dispatch is otherwise removed (`cmake/prune.cmake`, `STX_SKIA_SIMD_TIERS`). Each
 baseline path that ships is checked here against a scalar build of the same source, first for
 its pixels and then for its speed, and the AVX2 tier against the baseline. Wider x86 builds are
@@ -38,7 +40,7 @@ CMake refuses it inside GUI.Forms.
 ## SIMD tiers
 
 `include/stx_skia/simd.hpp` names three levels, after STXlib's (and BFFT's): `scalar`,
-`vector128` (SSE2 or NEON, the baseline) and `avx2_fma` (AVX2 and FMA at 256 bits). There is no
+`vector128` (SSE2, NEON or wasm SIMD128, the baseline) and `avx2_fma` (AVX2 and FMA at 256 bits). There is no
 AVX-only, SSSE3, SSE4 or AVX-512 tier.
 - **What has two tiers.** On x86-64 builds of the `baseline` profile, `cmake/prune.cmake` adds
   stx_skia's own avx2_fma units: the raster pipeline (`skia/src/opts/SkOpts_ml3.cpp`), the row
@@ -82,6 +84,85 @@ AVX-only, SSSE3, SSE4 or AVX-512 tier.
   0.03 of the fused one on every case. In GUI.Forms, the ranges-and-progress page's process CPU
   fell from about 15% to about 10.5% at avx2_fma (private desktop, three rounds).
 
+## SIMD paths
+
+Beside the level, `include/stx_skia/simd.hpp` names two paths, as STXlib's `Path` does:
+`autovectorized`, the default, and `intrinsics`. They choose between a family's two forms at the
+selected level:
+- **The intrinsics form** is the hand-written code: SSE2 or NEON blocks at `vector128`, the wasm
+  SIMD128 blocks (`<wasm_simd128.h>`, under `SK_CPU_WASM_SIMD128`) on WebAssembly, and the
+  `ml3` units at `avx2_fma`. These are the static defaults of the SkOpts tables.
+- **The autovectorized form** is portable code: plain counted loops, plain-lane structs, clang's
+  vector extensions and `__builtin_*` operations, with no intrinsic and no intrinsic header.
+  The compiler vectorizes it on every target. It is compiled in `SkOpts_SetTarget.h`'s
+  `SK_OPTS_TARGET_AUTOVEC` region (namespace `autovec`, at the build's baseline) and, on x86-64,
+  in its `SK_OPTS_TARGET_AUTOVEC_ML3` region (namespace `autovec_ml3`, under the ML3 target).
+  Inside both regions the x86 and LoongArch levels, `SK_ARM_HAS_NEON` and
+  `SK_CPU_WASM_SIMD128` are hidden and restored afterwards, so every opts header compiles its
+  portable branch. `STX_SKIA_AUTOVEC` and `STX_SKIA_AUTOVEC_LANES` (4, or 8 in `autovec_ml3`)
+  are defined there.
+- **The units.** Each family's autovectorized form is its own unit, beside its ml3 unit:
+
+  | Family | Units | Installed by |
+  |---|---|---|
+  | raster pipeline | `skia/src/opts/SkOpts_autovec.cpp`, `SkOpts_autovec_ml3.cpp` | `Init_autovec`, `Init_autovec_ml3` |
+  | row blitters | `skia/src/core/SkBlitRow_opts_autovec.cpp`, `..._autovec_ml3.cpp` | `Init_BlitRow_autovec`, `Init_BlitRow_autovec_ml3` |
+  | swizzlers | `skia/src/core/SkSwizzler_opts_autovec.cpp`, `..._autovec_ml3.cpp` | `Init_Swizzler_autovec`, `Init_Swizzler_autovec_ml3` |
+  | mask blitter | `skia/src/core/SkBlitMask_opts_autovec.cpp` | `Init_BlitMask_autovec` |
+  | memset | `skia/src/core/SkMemset_opts_autovec.cpp` | `Init_Memset_autovec` |
+
+  In the `baseline` profile `cmake/prune.cmake` compiles each unit that exists (the ml3 ones on
+  x86-64 only), and `CMakeLists.txt` defines `STX_SKIA_AUTOVEC_<FAMILY>` and
+  `STX_SKIA_AUTOVEC_ML3_<FAMILY>` for them (`RP`, `BLITROW`, `SWIZZLER`, `BLITMASK`, `MEMSET`).
+  A family's form is offered exactly when its unit is compiled.
+- **Selection.** `SkGraphics::Init()` runs each family's `init()` once, which installs the form
+  `select_variant` names from the level, the path and what the family compiled. On the
+  autovectorized path: `autovec_ml3` at `avx2_fma` where it exists, else `autovec`, else the
+  intrinsics. On the intrinsics path: `ml3` at `avx2_fma` where it exists, else the baseline.
+  The path is the build's default, CMake's `STX_SIMD_DEFAULT_PATH` (`autovectorized` or
+  `intrinsics`, the same cache entry as STXlib's), replaced by `request_path()` or the
+  environment variable `STX_SIMD_PATH` and fixed once per process. One variable drives
+  stx_skia and STXlib. Programs that never call `SkGraphics::Init()` run the baseline
+  intrinsics. A kernel outside the SkOpts tables resolves its form through `select_variant`
+  once, at first use, into a function pointer it calls once per row, never per pixel.
+- **WebAssembly.** The web build passes `-msimd128` and no `-msse*`, so no x86 intrinsic
+  path is compiled. `SK_CPU_WASM_SIMD128` (`SkFeatures.h`, from `__wasm_simd128__`) selects the
+  wasm blocks, the baseline unit's namespace is `wasm128`, and the level is `vector128`, named
+  `wasm-simd-128`. The raster pipeline takes `SKRP_CPU_WASM128` when its section files exist and
+  the scalar stages otherwise. wasm runs the wide stages, since it passes v128 arguments by value.
+- **The raster pipeline's sections.** `SkRasterPipeline_opts.h` selects `SKRP_CPU_AUTOVEC` in the
+  autovectorized regions and `SKRP_CPU_WASM128` on wasm. Each includes its section files in
+  namespace `SK_OPTS_NS`: `SkRasterPipeline_autovec.inc` or `SkRasterPipeline_wasm128.inc` holds
+  the SSE2 block's list of types and lane operations, and `..._autovec_lowp.inc` or
+  `..._wasm128_lowp.inc` the low-precision hooks. Every low-precision function whose gate has an
+  SSE2, SSE4.1, AVX, AVX2, ML4 or NEON branch calls its `section_<name>` hook in both forms; the
+  list is in the header at the hook prototypes. Each gate's portable body is a named
+  `generic_<name>` function a hook may call. The NEON gates of the header test `SKRP_CPU_NEON`
+  with `SK_CPU_ARM64`, so arm64's autovectorized form never reaches a NEON intrinsic.
+- **Same pixels.** Every form must give its reference's bytes:
+
+  | Form | Target | Reference |
+  |---|---|---|
+  | `autovec` | x86-64 | `sse2` on the same machine |
+  | `autovec_ml3` | x86-64 | `sse2`, which `ml3` equals |
+  | `autovec` | arm64 | `neon` on the same machine |
+  | `autovec`, `wasm128` | wasm | `sse2` on x86-64 |
+
+  So on x86-64 and wasm `min` and `max` are SSE2's `minps` and `maxps` (`a < b ? a : b`), `mad`
+  is unfused, rounding to an integer is half to even with SSE2's value for NaN and out of
+  range, and reciprocals and square roots divide. A difference the code cannot avoid is a
+  bound in `tests/simd_path_bounds.txt`, with its case, its size and its reason; the file
+  names none. A bound may hold on one architecture only (`arch=`).
+- **The checks.** `stx_skia_simd_path_contract` (`cmake/simd_paths.cmake`) records the workload on
+  both paths at each level the build has (`vector128`, and `avx2_fma` on x86-64 baseline
+  builds, skipped on a machine without it), through the raster pipeline at both precisions and
+  through Skia's own blitter choice, and compares each pair against
+  `tests/simd_path_bounds.txt`. `tools/compare_isa.py --tiers` runs every corpus program at each
+  tier on each path and requires the same bytes from all of them.
+  `tools/check_corpora.py <tree> --host linux-x86_64` holds a wasm build's corpora to x86-64's
+  record. Running GUI.Forms' raster tests with `STX_SIMD_PATH=intrinsics` and
+  `=autovectorized` covers both paths there, as `STX_SIMD_LEVEL` covers the tiers.
+
 ## The workload
 
 `tests/isa_workload.cpp` draws twelve cases that follow GUI.Forms' paint profile: clears,
@@ -104,10 +185,11 @@ that differ, the largest difference in each channel and a histogram. Every other
 compared byte for byte.
 
 With `--tiers` it first prints the CPU (vendor, model and the flags the dispatch reads), then runs
-every corpus program of the SIMD tree again at each tier the machine can run (`STX_SIMD_LEVEL`,
-which `tests/corpus_tier.cpp`, linked into every corpus program, honours by calling
-`SkGraphics::Init()`): vector128, and avx2_fma on x86-64. Each tier's files are compared with
-the scalar profile as above, and every tier must write the same bytes as every other. Output
+every corpus program of the SIMD tree again at each tier the machine can run on each path
+(`STX_SIMD_LEVEL` and `STX_SIMD_PATH`, which `tests/corpus_tier.cpp`, linked into every corpus
+program, honours by calling `SkGraphics::Init()`): vector128, and avx2_fma on x86-64, each with
+the intrinsics and the autovectorized path. Each run's files are compared with the scalar
+profile as above, and every run must write the same bytes as every other. Output
 that depends on the tier, or on the CPU that runs it, is a defect to fix in the kernel, never a
 second record or a pinned tier. `--cpu` prints only the CPU; CI prints it before the corpora.
 
