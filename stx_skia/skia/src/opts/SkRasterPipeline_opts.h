@@ -4759,28 +4759,34 @@ static void start_pipeline(size_t x0,     size_t y0,
  * div255 favors speed over accuracy. It uses formula [2] on NEON (where we can compute it as fast
  * as [3]), and uses [3] elsewhere.
  */
+SI U16 generic_div255(U16 v) {
+    // Otherwise, use [3], which is never wrong by more than 1:
+    return (v+255)/256;
+}
 SI U16 div255(U16 v) {
 #if defined(SKRP_CPU_NEON)
     // With NEON we can compute [2] just as fast as [3], so let's be correct.
     // First we compute v + ((v+128)>>8), then one more round of (...+128)>>8 to finish up:
     return vrshrq_n_u16(vrsraq_n_u16(v, v, 8), 8);
 #else
-    // Otherwise, use [3], which is never wrong by more than 1:
-    return (v+255)/256;
+    return generic_div255(v);
 #endif
 }
 
 /**
  * div255_accurate guarantees the right answer on all platforms, at the expense of performance.
  */
+SI U16 generic_div255_accurate(U16 v) {
+    // This is [2] (the same formulation as NEON), but written without the benefit of intrinsics:
+    v += 128;
+    return (v+(v/256))/256;
+}
 SI U16 div255_accurate(U16 v) {
 #if defined(SKRP_CPU_NEON)
     // Our NEON implementation of div255 is already correct for all inputs:
     return div255(v);
 #else
-    // This is [2] (the same formulation as NEON), but written without the benefit of intrinsics:
-    v += 128;
-    return (v+(v/256))/256;
+    return generic_div255_accurate(v);
 #endif
 }
 
@@ -4867,6 +4873,12 @@ SI U16 min(uint16_t a, U16      b) { return min(U16_(a),      b ); }
 // DO NOT globally replace the conditional (bitwise) min/max with these.
 // In highly complex stages (like mirror_x_1 or gradient), intrinsics can cause regressions from
 // port contention (e.g. creating a traffic jam on AVX-512 math execution ports).
+SI F   generic_max_intr(F x, F y) { return max(x, y); }
+SI F   generic_min_intr(F x, F y) { return min(x, y); }
+SI I32 generic_max_intr(I32 x, I32 y) { return max(x, y); }
+SI I32 generic_min_intr(I32 x, I32 y) { return min(x, y); }
+SI U16 generic_max_intr(U16 x, U16 y) { return max(x, y); }
+SI U16 generic_min_intr(U16 x, U16 y) { return min(x, y); }
 #if defined(SKRP_CPU_ML4)
 SI F max_intr(F x, F y) { return _mm512_max_ps(x, y); }
 SI F min_intr(F x, F y) { return _mm512_min_ps(x, y); }
@@ -4961,12 +4973,12 @@ SI U16 min_intr(U16 x, U16 y) { return min(x, y); }
 #endif // defined(SKRP_CPU_SSE41) || defined(SKRP_CPU_AVX)
 #else
 // TODO(kjlubick) make sure NEON and other architectures are handling this well
-SI F   max_intr(F x, F y) { return max(x, y); }
-SI F   min_intr(F x, F y) { return min(x, y); }
-SI I32 max_intr(I32 x, I32 y) { return max(x, y); }
-SI I32 min_intr(I32 x, I32 y) { return min(x, y); }
-SI U16 max_intr(U16 x, U16 y) { return max(x, y); }
-SI U16 min_intr(U16 x, U16 y) { return min(x, y); }
+SI F   max_intr(F x, F y) { return generic_max_intr(x, y); }
+SI F   min_intr(F x, F y) { return generic_min_intr(x, y); }
+SI I32 max_intr(I32 x, I32 y) { return generic_max_intr(x, y); }
+SI I32 min_intr(I32 x, I32 y) { return generic_min_intr(x, y); }
+SI U16 max_intr(U16 x, U16 y) { return generic_max_intr(x, y); }
+SI U16 min_intr(U16 x, U16 y) { return generic_min_intr(x, y); }
 #endif
 
 #if defined(SKRP_CPU_ML4)
@@ -5017,6 +5029,7 @@ SI F nmad(float f, float m, F     a) { return nmad(F_(f), F_(m),    a ); }
 SI U32 trunc_(F x) { return bit_cast_lanes<U32>(cast<I32>(x)); }
 
 // 1/x: IEEE division on x86 (the notes at the top), an estimate and Newton-Raphson steps elsewhere.
+SI F generic_rcp_precise(F x) { return 1.0f / x; }
 SI F rcp_precise(F x) {
 #if defined(SKRP_CPU_ML4)
     return _mm512_div_ps(_mm512_set1_ps(1.0f), x);  // not rcp14 (the notes at the top)
@@ -5044,7 +5057,7 @@ SI F rcp_precise(F x) {
     split(x, &lo,&hi);
     return join<F>(__lsx_vfrecip_s(lo), __lsx_vfrecip_s(hi));
 #else
-    return 1.0f / x;
+    return generic_rcp_precise(x);
 #endif
 }
 #if defined(SKRP_CPU_NEON) && !defined(SK_CPU_ARM64)
@@ -5056,6 +5069,14 @@ SI float32x4_t sqrt_neon(float32x4_t v) {
     return v*est;
 }
 #endif
+// sqrtf per lane, at either lowp width.
+SI F generic_sqrt(F x) {
+    F roots = x;
+    for (size_t i = 0; i < N; ++i) {
+        roots[i] = sqrtf(x[i]);
+    }
+    return roots;
+}
 SI F sqrt_(F x) {
 #if defined(SKRP_CPU_ML4)
     return _mm512_sqrt_ps(x);
@@ -5087,13 +5108,14 @@ SI F sqrt_(F x) {
     split(x, &lo,&hi);
     return join<F>(__lsx_vfsqrt_s(lo), __lsx_vfsqrt_s(hi));
 #else
-    return F{
-        sqrtf(x[0]), sqrtf(x[1]), sqrtf(x[2]), sqrtf(x[3]),
-        sqrtf(x[4]), sqrtf(x[5]), sqrtf(x[6]), sqrtf(x[7]),
-    };
+    return generic_sqrt(x);
 #endif
 }
 
+SI F generic_floor(F x) {
+    F roundtrip = cast<F>(cast<I32>(x));
+    return roundtrip - if_then_else(roundtrip > x, F_(1), F_(0));
+}
 SI F floor_(F x) {
 #if defined(SK_CPU_ARM64)
     float32x4_t lo;
@@ -5121,8 +5143,7 @@ SI F floor_(F x) {
     split(x, &lo,&hi);
     return join<F>(__lsx_vfrintrm_s(lo), __lsx_vfrintrm_s(hi));
 #else
-    F roundtrip = cast<F>(cast<I32>(x));
-    return roundtrip - if_then_else(roundtrip > x, F_(1), F_(0));
+    return generic_floor(x);
 #endif
 }
 
@@ -5131,6 +5152,10 @@ SI F floor_(F x) {
 //     (2 * a * b + (1 << 15)) >> 16
 // The result is a number on [-1, 1).
 // Note: on neon this is a saturating multiply while the others are not.
+SI I16 generic_scaled_mult(I16 a, I16 b) {
+    const I32 roundingTerm = I32_(1 << 14);
+    return cast<I16>((cast<I32>(a) * cast<I32>(b) + roundingTerm) >> 15);
+}
 SI I16 scaled_mult(I16 a, I16 b) {
 #if defined(SKRP_CPU_ML4)
     return bit_cast_lanes<I16>(_mm256_mulhrs_epi16(bit_cast_lanes<__m256i>(a), bit_cast_lanes<__m256i>(b)));
@@ -5149,8 +5174,7 @@ SI I16 scaled_mult(I16 a, I16 b) {
     I16 res = __lsx_vmuh_h(a, b);
     return __lsx_vslli_h(res, 1);
 #else
-    const I32 roundingTerm = I32_(1 << 14);
-    return cast<I16>((cast<I32>(a) * cast<I32>(b) + roundingTerm) >> 15);
+    return generic_scaled_mult(a, b);
 #endif
 }
 
@@ -5474,6 +5498,24 @@ SI void store(T* ptr, V v) {
     memcpy(ptr, &v, sizeof(v));
 }
 
+// One element per lane, at either lowp width.
+template <typename V, typename T>
+SI V generic_gather(const T* ptr, U32 ix) {
+    if constexpr (N == 16) {
+        return V{ ptr[ix[ 0]], ptr[ix[ 1]], ptr[ix[ 2]], ptr[ix[ 3]],
+                  ptr[ix[ 4]], ptr[ix[ 5]], ptr[ix[ 6]], ptr[ix[ 7]],
+                  ptr[ix[ 8]], ptr[ix[ 9]], ptr[ix[10]], ptr[ix[11]],
+                  ptr[ix[12]], ptr[ix[13]], ptr[ix[14]], ptr[ix[15]], };
+    } else {
+        return V{ ptr[ix[ 0]], ptr[ix[ 1]], ptr[ix[ 2]], ptr[ix[ 3]],
+                  ptr[ix[ 4]], ptr[ix[ 5]], ptr[ix[ 6]], ptr[ix[ 7]], };
+    }
+}
+template <typename V, typename T>
+SI V generic_gather_unaligned(const T* ptr, U32 ix) {
+    return generic_gather<V, T>(ptr, ix);
+}
+
 #if defined(SKRP_CPU_ML4)
     template <typename V, typename T>
     SI V gather(const T* ptr, U32 ix) {
@@ -5567,13 +5609,12 @@ SI void store(T* ptr, V v) {
 #else
     template <typename V, typename T>
     SI V gather(const T* ptr, U32 ix) {
-        return V{ ptr[ix[ 0]], ptr[ix[ 1]], ptr[ix[ 2]], ptr[ix[ 3]],
-                  ptr[ix[ 4]], ptr[ix[ 5]], ptr[ix[ 6]], ptr[ix[ 7]], };
+        return generic_gather<V, T>(ptr, ix);
     }
 
     template <typename V, typename T>
     SI V gather_unaligned(const T* ptr, U32 ix) {
-        return gather<V, T>(ptr, ix);
+        return generic_gather_unaligned<V, T>(ptr, ix);
     }
 #endif
 
@@ -5602,6 +5643,12 @@ SI void store(T* ptr, V v) {
     }
 #endif
 
+SI void generic_from_8888(U32 rgba, U16* r, U16* g, U16* b, U16* a) {
+    *r = from_8888_cast_U16(rgba & 65535) & 255;
+    *g = from_8888_cast_U16(rgba & 65535) >>  8;
+    *b = from_8888_cast_U16(rgba >>   16) & 255;
+    *a = from_8888_cast_U16(rgba >>   16) >>  8;
+}
 SI void from_8888(U32 rgba, U16* r, U16* g, U16* b, U16* a) {
 #if defined(SKRP_CPU_ML4)
     // Turns [0xAABBGGRR, 0xAABBGGRR, 0xAABBGGRR, ... 13 more times] to
@@ -5642,13 +5689,13 @@ SI void from_8888(U32 rgba, U16* r, U16* g, U16* b, U16* a) {
         rgba = join<U32>(_02, _13);
     #endif
 
-    *r = from_8888_cast_U16(rgba & 65535) & 255;
-    *g = from_8888_cast_U16(rgba & 65535) >>  8;
-    *b = from_8888_cast_U16(rgba >>   16) & 255;
-    *a = from_8888_cast_U16(rgba >>   16) >>  8;
+    generic_from_8888(rgba, r, g, b, a);
 #endif
 }
 
+SI void generic_load_8888_(const uint32_t* ptr, U16* r, U16* g, U16* b, U16* a) {
+    from_8888(load<U32>(ptr), r,g,b,a);
+}
 SI void load_8888_(const uint32_t* ptr, U16* r, U16* g, U16* b, U16* a) {
 #if defined(SKRP_CPU_NEON)
     uint8x8x4_t rgba = vld4_u8(reinterpret_cast<const uint8_t*>((ptr)));
@@ -5657,8 +5704,17 @@ SI void load_8888_(const uint32_t* ptr, U16* r, U16* g, U16* b, U16* a) {
     *b = cast<U16>(rgba.val[2]);
     *a = cast<U16>(rgba.val[3]);
 #else
-    from_8888(load<U32>(ptr), r,g,b,a);
+    generic_load_8888_(ptr, r, g, b, a);
 #endif
+}
+SI void generic_store_8888_(uint32_t* ptr, U16 r, U16 g, U16 b, U16 a) {
+    r = min(r, 255);
+    g = min(g, 255);
+    b = min(b, 255);
+    a = min(a, 255);
+
+    store(ptr, cast<U32>(r | (g<<8)) <<  0
+             | cast<U32>(b | (a<<8)) << 16);
 }
 SI void store_8888_(uint32_t* ptr, U16 r, U16 g, U16 b, U16 a) {
 #if defined(SKRP_CPU_LSX)
@@ -5684,13 +5740,12 @@ SI void store_8888_(uint32_t* ptr, U16 r, U16 g, U16 b, U16 a) {
     r = r_lo | a_lo;
     a = r_hi | a_hi;
     store(ptr, join<U32>(r, a));
-#else
+#elif defined(SKRP_CPU_NEON)
     r = min(r, 255);
     g = min(g, 255);
     b = min(b, 255);
     a = min(a, 255);
 
-#if defined(SKRP_CPU_NEON)
     uint8x8x4_t rgba = {{
         cast<U8>(r),
         cast<U8>(g),
@@ -5699,9 +5754,7 @@ SI void store_8888_(uint32_t* ptr, U16 r, U16 g, U16 b, U16 a) {
     }};
     vst4_u8(reinterpret_cast<uint8_t*>((ptr)), rgba);
 #else
-    store(ptr, cast<U32>(r | (g<<8)) <<  0
-             | cast<U32>(b | (a<<8)) << 16);
-#endif
+    generic_store_8888_(ptr, r, g, b, a);
 #endif
 }
 
@@ -5860,28 +5913,37 @@ SI void from_88(U16 rg, U16* r, U16* g) {
     *g = (rg >> 8);
 }
 
+SI void generic_load_88_(const uint16_t* ptr, U16* r, U16* g) {
+    from_88(load<U16>(ptr), r,g);
+}
 SI void load_88_(const uint16_t* ptr, U16* r, U16* g) {
 #if defined(SKRP_CPU_NEON)
     uint8x8x2_t rg = vld2_u8(reinterpret_cast<const uint8_t*>((ptr)));
     *r = cast<U16>(rg.val[0]);
     *g = cast<U16>(rg.val[1]);
 #else
-    from_88(load<U16>(ptr), r,g);
+    generic_load_88_(ptr, r, g);
 #endif
 }
 
-SI void store_88_(uint16_t* ptr, U16 r, U16 g) {
+SI void generic_store_88_(uint16_t* ptr, U16 r, U16 g) {
     r = min(r, 255);
     g = min(g, 255);
 
+    store(ptr, cast<U16>(r | (g<<8)) <<  0);
+}
+SI void store_88_(uint16_t* ptr, U16 r, U16 g) {
 #if defined(SKRP_CPU_NEON)
+    r = min(r, 255);
+    g = min(g, 255);
+
     uint8x8x2_t rg = {{
         cast<U8>(r),
         cast<U8>(g),
     }};
     vst2_u8(reinterpret_cast<uint8_t*>((ptr)), rg);
 #else
-    store(ptr, cast<U16>(r | (g<<8)) <<  0);
+    generic_store_88_(ptr, r, g);
 #endif
 }
 
@@ -6205,6 +6267,30 @@ SI void round_F_to_U16(F R, F G, F B, F A, U16* r, U16* g, U16* b, U16* a) {
     *g = round_color_to_U16(min(max(0, G), 1));
     *b = round_color_to_U16(min(max(0, B), 1));
     *a = round_color_to_U16(A);  // we assume alpha is already in [0,1].
+}
+
+// The generic gather of gradient_lookup below, for the section hooks. gradient_lookup keeps its
+// own copy, so the x86 and NEON stages compile as they did.
+SI void generic_gradient_lookup(const SkRasterPipelineContexts::GradientCtx* c,
+                                U32 idx,
+                                F t,
+                                U16* r,
+                                U16* g,
+                                U16* b,
+                                U16* a) {
+    F fr = gather<F>((*c).factors[0], idx);
+    F fg = gather<F>((*c).factors[1], idx);
+    F fb = gather<F>((*c).factors[2], idx);
+    F fa = gather<F>((*c).factors[3], idx);
+    F br = gather<F>((*c).biases[0], idx);
+    F bg = gather<F>((*c).biases[1], idx);
+    F bb = gather<F>((*c).biases[2], idx);
+    F ba = gather<F>((*c).biases[3], idx);
+    round_F_to_U16(mad(t, fr, br),
+                   mad(t, fg, bg),
+                   mad(t, fb, bb),
+                   mad(t, fa, ba),
+                   r,g,b,a);
 }
 
 SI void gradient_lookup(const SkRasterPipelineContexts::GradientCtx* c,
