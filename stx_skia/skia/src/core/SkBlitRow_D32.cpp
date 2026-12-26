@@ -606,17 +606,41 @@ static void blit_row_s32_opaque(SkPMColor* dst,
     }
 #endif
 
-// stx: the autovectorized forms (include/stx_skia/simd.hpp, Path): plain loops over pixels that
-// give the intrinsics rows' bytes for every input on the same machine, and on wasm x86-64's.
-//
+// stx: the autovectorized forms (include/stx_skia/simd.hpp, Path). They give the intrinsics
+// rows' bytes for every input on the same machine, and on wasm x86-64's. Four pixels are one
+// 16-byte vector in clang's portable vectors; no intrinsic is named, and each target lowers the
+// shuffles, extends and sixteen-bit multiplies to its own instructions. A loop over a pixel's four
+// channels would vectorize across pixels instead, which needs a deinterleaving load that wasm
+// lacks. Each row takes the layout measured fastest on wasm (2048x1536 rows, against the
+// intrinsics).
+using row_bytes = uint8_t __attribute__((ext_vector_type(16)));
+using row_words = uint16_t __attribute__((ext_vector_type(16)));
+using row_pixels = uint32_t __attribute__((ext_vector_type(4)));
+using row_pairs = uint16_t __attribute__((ext_vector_type(8)));
+
 // blit_row_s32_blend: every row above computes d + (((s - d)*scale mod 2^16) >> 8) in each byte,
 // which is SkPMLerp's d + floor((s - d)*scale/256) (and NEON's (s*scale + d*(256 - scale)) >> 8),
-// so one loop serves every target.
+// so one form serves every target. Each byte widens to its own sixteen-bit lane. The last
+// count % 4 pixels take the same arithmetic one at a time. The sixteen-bit vectors stay inside
+// the row: as a function's argument or result they would change the ABI on targets without AVX.
 static void blit_row_s32_blend_autovec(SkPMColor* dst, const SkPMColor* src, int count,
                                        U8CPU alpha) {
     SkASSERT(alpha <= 255);
-    const uint32_t scale = SkAlpha255To256(alpha);
-    for (int index = 0; index < count; ++index) {
+    const uint16_t scale = static_cast<uint16_t>(SkAlpha255To256(alpha));
+    const row_words scales = scale;
+    const int lanes = count - count % 4;
+    for (int index = 0; index < lanes; index += 4) {
+        row_bytes source;
+        row_bytes target;
+        std::memcpy(&source, src + index, sizeof(source));
+        std::memcpy(&target, dst + index, sizeof(target));
+        const row_words s16 = __builtin_convertvector(source, row_words);
+        const row_words d16 = __builtin_convertvector(target, row_words);
+        const row_words moved = (s16 - d16) * scales;
+        const row_bytes blended = __builtin_convertvector(d16 + (moved >> 8), row_bytes);
+        std::memcpy(dst + index, &blended, sizeof(blended));
+    }
+    for (int index = lanes; index < count; ++index) {
         uint8_t source[4];
         uint8_t target[4];
         uint8_t blended[4];
@@ -635,24 +659,34 @@ static void blit_row_s32_blend_autovec(SkPMColor* dst, const SkPMColor* src, int
 // byte, dst_scale being SkAlphaMulInv256(sa, alpha256). SSE2, NEON and wasm do so for each
 // group of four and finish the row with SkBlendARGB32, whose 32-bit sums
 // carry between channels where a source is not premultiplied.
+//
+// The layout is SSE2's: each pixel's red and blue, then its alpha and green, as two sixteen-bit
+// lanes of one vector, and dst_scale computed once per pixel in 32-bit lanes, then copied into
+// both of its sixteen-bit lanes.
 static void blit_row_s32a_blend_autovec(SkPMColor* dst, const SkPMColor* src, int count,
                                         U8CPU alpha) {
     SkASSERT(alpha <= 255);
+    static_assert(SK_A32_SHIFT == 24, "the vector form reads alpha from each pixel's top byte");
     const uint32_t src_scale = SkAlpha255To256(alpha);
+    const row_pairs src_scales = static_cast<uint16_t>(src_scale);
+    const row_pixels mask = 0x00FF00FFu;
     const int lanes = count - count % 4;
-    for (int index = 0; index < lanes; ++index) {
-        uint8_t source[4];
-        uint8_t target[4];
-        uint8_t blended[4];
-        std::memcpy(source, src + index, sizeof(source));
-        std::memcpy(target, dst + index, sizeof(target));
-        const uint32_t dst_scale = SkAlphaMulInv256(source[SK_A32_SHIFT / 8], src_scale);
-        for (int channel = 0; channel < 4; ++channel) {
-            const uint16_t sum = static_cast<uint16_t>(source[channel] * src_scale +
-                                                       target[channel] * dst_scale);
-            blended[channel] = static_cast<uint8_t>(sum >> 8);
-        }
-        std::memcpy(dst + index, blended, sizeof(blended));
+    for (int index = 0; index < lanes; index += 4) {
+        row_pixels source;
+        row_pixels target;
+        std::memcpy(&source, src + index, sizeof(source));
+        std::memcpy(&target, dst + index, sizeof(target));
+        const row_pixels inverse = 0xFFFFu - (source >> 24) * src_scale;
+        const row_pixels dst_scale = (inverse + (inverse >> 8)) >> 8;
+        const row_pairs halves = __builtin_bit_cast(row_pairs, dst_scale);
+        const row_pairs dst_scales = __builtin_shufflevector(halves, halves, 0, 0, 2, 2, 4, 4, 6, 6);
+        const row_pairs rb = __builtin_bit_cast(row_pairs, source & mask) * src_scales +
+                             __builtin_bit_cast(row_pairs, target & mask) * dst_scales;
+        const row_pairs ag = (__builtin_bit_cast(row_pairs, source) >> 8) * src_scales +
+                             (__builtin_bit_cast(row_pairs, target) >> 8) * dst_scales;
+        const row_pixels blended = __builtin_bit_cast(row_pixels, rb >> 8) |
+                                   (__builtin_bit_cast(row_pixels, ag) & ~mask);
+        std::memcpy(dst + index, &blended, sizeof(blended));
     }
     for (int index = lanes; index < count; ++index) {
         dst[index] = SkBlendARGB32(src[index], dst[index], alpha);

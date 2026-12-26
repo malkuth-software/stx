@@ -157,6 +157,9 @@ jobs:
           python -B -m unittest discover -s tools -p test_check_stx_skia_style.py
           python -B tools/check_stx_skia_style.py
           python -B template_harness/harness/check_lifetime_rules.py stx_skia
+          # Every host's corpus record equals every other's outside the memory-layout files.
+          python -B -m unittest discover -s stx_skia/tools -p test_check_records.py
+          python -B stx_skia/tools/check_records.py
       # A host with no record fails here; build/candidate/corpora-record.json,
       # uploaded below, is then the record to commit once the corpora are right.
       - name: Build and test, and check the corpora against the record

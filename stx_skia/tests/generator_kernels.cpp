@@ -35,6 +35,7 @@
 #include <thread>
 #include <variant>
 #include <vector>
+#include <stxlib/math.hpp>
 
 namespace kernels = stx_skia::kernels;
 
@@ -806,7 +807,7 @@ Position reference_position(const kernels::DeviceMap& map, const kernels::Gradie
     } else if (const kernels::ConicGradient* conic = std::get_if<kernels::ConicGradient>(&geometry)) {
         const double dx = local_x - static_cast<double>((*conic).centre.fX);
         const double dy = local_y - static_cast<double>((*conic).centre.fY);
-        double degrees = std::atan2(dy, dx) * 180.0 / 3.14159265358979323846;
+        double degrees = stxlib::math::atan2(dy, dx) * 180.0 / 3.14159265358979323846;
         if (degrees < 0.0) degrees += 360.0;
         const double start = static_cast<double>((*conic).start_degrees);
         position.t = (degrees - start) / (static_cast<double>((*conic).end_degrees) - start);

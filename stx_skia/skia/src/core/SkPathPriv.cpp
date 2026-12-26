@@ -1579,10 +1579,14 @@ SkRect SkPathPriv::ComputeTightBounds(SkSpan<const SkPoint> points,
         }
         for (int i = 0; i < count; ++i) {
             const SkPoint p = extremas[i];
-            L = std::fminf(p.fX, L);
-            T = std::fminf(p.fY, T);
-            R = std::fmaxf(p.fX, R);
-            B = std::fmaxf(p.fY, B);
+            // Compare and select, as SkRect::Bounds: a tie keeps the bound already held, the
+            // same zero on every target. A NaN extremum is skipped, as fminf skipped it; a NaN
+            // first point, which fminf would have replaced, stays in the bounds (such a path
+            // is not finite, and its bounds are not used as finite ones).
+            L = p.fX < L ? p.fX : L;
+            T = p.fY < T ? p.fY : T;
+            R = p.fX > R ? p.fX : R;
+            B = p.fY > B ? p.fY : B;
         }
     }
     const SkRect bounds{L, T, R, B};

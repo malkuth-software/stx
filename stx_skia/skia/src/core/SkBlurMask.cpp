@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cstring>
 #include <utility>
+#include <stxlib/math.hpp>
 
 using namespace skia_private;
 
@@ -587,7 +588,7 @@ bool SkBlurMask::BlurGroundTruth(SkScalar sigma, SkMaskBuilder* dst,
     float windowSum = 1;
     for (int x = 1; x <= pad; ++x) {
         const float position = static_cast<float>(x);
-        const float gaussian = expf(-position * position / (2 * variance));
+        const float gaussian = stxlib::math::exp(-position * position / (2 * variance));
         gaussWindow[pad + x] = gaussian;
         gaussWindow[pad - x] = gaussian;
         windowSum += 2 * gaussian;

@@ -24,6 +24,7 @@
 #include <cstddef>
 #include <memory>
 #include <utility>
+#include <stxlib/math.hpp>
 
 static SkSamplingOptions rescaling_to_sampling(SkImage::RescaleMode mode) {
     SkSamplingOptions sampling;
@@ -51,10 +52,10 @@ void SkRescaleAndReadPixels(SkBitmap bmp,
     int stepsX;
     int stepsY;
     if (rescaleMode != SkImage::RescaleMode::kNearest) {
-        stepsX = static_cast<int>((sx > 1.f) ? std::ceil(std::log2f(sx))
-                                             : std::floor(std::log2f(sx)));
-        stepsY = static_cast<int>((sy > 1.f) ? std::ceil(std::log2f(sy))
-                                             : std::floor(std::log2f(sy)));
+        stepsX = static_cast<int>((sx > 1.f) ? std::ceil(stxlib::math::log2(sx))
+                                             : std::floor(stxlib::math::log2(sx)));
+        stepsY = static_cast<int>((sy > 1.f) ? std::ceil(stxlib::math::log2(sy))
+                                             : std::floor(stxlib::math::log2(sy)));
     } else {
         stepsX = sx != 1.f;
         stepsY = sy != 1.f;

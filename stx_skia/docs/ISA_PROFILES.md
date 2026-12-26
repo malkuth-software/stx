@@ -32,6 +32,10 @@ shipped.
   undefined, so `SK_ARM_HAS_NEON` is never defined.
 - **The compiler** neither vectorizes nor contracts: `-fno-vectorize -fno-slp-vectorize
   -ffp-contract=off`, for the tests' inline Skia code as well as the library.
+- **STXlib**, whose `stxlib::math` gives stx_skia its transcendental functions, is the same
+  build in every profile: it is configured in its own tree (`tools/build_native.sh`,
+  `<root>/stxlib`) with its own flags, which turn contraction off, so none of these flags
+  reaches it.
 
 The flags apply to every target in the stx_skia directory, so the tests and the library agree
 on vector layouts. A profile other than `baseline` is for standalone stx_skia builds only;
@@ -170,8 +174,9 @@ selected level:
   double before computing pixel coordinates.
   `tools/compare_isa.py --tiers` runs every corpus program at each
   tier on each path and requires the same bytes from all of them.
-  `tools/check_corpora.py <tree> --host linux-x86_64` holds a wasm build's corpora to x86-64's
-  record. Running GUI.Forms' raster tests with `STX_SIMD_PATH=intrinsics` and
+  `tools/check_corpora.py <tree> --host wasm32` holds a wasm build's corpora to
+  `recorded/wasm32/`, and `tools/check_records.py` holds every host's record to every other's
+  outside the layout files (below). Running GUI.Forms' raster tests with `STX_SIMD_PATH=intrinsics` and
   `=autovectorized` covers both paths there, as `STX_SIMD_LEVEL` covers the tiers.
 
 ## The workload
@@ -219,9 +224,29 @@ with no relaxed operations. The compiler never contracts (`-ffp-contract=off` ev
 kernel calls a fused multiply-add explicitly only where the product is exact, so the result is
 the unfused one, as in STXlib's math. So a profile's pixels are the same bytes on x86-64, arm64 and wasm,
 and `tests/isa_bounds.txt` names only differences between that arithmetic and the scalar
-profile, which are the same on every architecture. Outputs that are not pixels can still
-differ between architectures: allocation layouts (`max_align_t`, block sizes) and scalar
-geometry floats that pass through the C library's math or carry a NaN's sign.
+profile, which are the same on every architecture. Scalar geometry, colour conversion and
+filter weights call STXlib's transcendental functions (`stxlib::math`: sine, cosine, arc
+tangent, exponential, logarithm, power, cube root and the rest), never the C library's, so
+they are the same bits on every architecture, compiler and C library too (PROVENANCE.md,
+"Transcendental functions"). STXlib compiles in its own tree with its own flags, so the
+scalar profile's flags do not reach it and every profile computes the same values with it.
+Outputs that are not pixels can still differ between targets:
+- **Memory layouts:** pointer size, `alignof(std::max_align_t)` and each C library's malloc
+  size classes. `tests/layout_corpora.txt` names the seven corpus files that record them, and
+  why; each host keeps its own record of those (`recorded/<host>/`, and `recorded/wasm32/` for
+  WebAssembly). Every other corpus file has the same digest in every host's record, which
+  `tools/check_records.py` checks. A `size_t` count is written as 8 bytes on every target.
+- **The sign of a NaN** an operation produces, which IEEE 754 leaves to the target: x86-64
+  produces a negative NaN, arm64 a positive one, and wasm takes the machine's. No record holds
+  a NaN: the corpus writers (`tests/differential_corpus.h`) write every NaN float or double as
+  +0. The pass runs in the writers, never in the library.
+
+The sign of a zero is the same everywhere: no bound, minimum or maximum takes the C library's
+`fmin` or `fmax`, which C leaves free to return either zero for +0 and -0 (x86-64's `minps`
+keeps the second operand's, arm64's `fminnm` orders -0 first). `SkRect::Bounds`,
+`SkPathPriv::ComputeTightBounds` and the scalar pipeline's `min` and `max` compare and select
+(`a < b ? a : b` and `a > b ? a : b`, SSE2's answer), and `tools/check_stx_skia_style.py`
+refuses `fmin` and `fmax`.
 
 ## Speed: `tools/measure_isa.py`
 

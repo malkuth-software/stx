@@ -26,6 +26,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stxlib/math.hpp>
 
 // Point mapping processes the shorter of the two spans. Spans are bounded by
 // SkPath and vertex limits, so the count fits in int.
@@ -456,12 +457,12 @@ SkMatrix& SkMatrix::setSinCos(SkScalar sinV, SkScalar cosV) {
     return *this;
 }
 
-// Round the unit rotation to float once. The float math libraries
-// disagree by one bit for some angles, enough to move a sampled texel.
+// Round the unit rotation to float once, from STXlib's double sine and cosine (the same bits
+// on every target): one bit in either moves a sampled texel.
 static SkPoint rotation_pair(const SkScalar degrees) {
     const double radians = static_cast<double>(SkDegreesToRadians(degrees));
-    const float sine = static_cast<float>(std::sin(radians));
-    const float cosine = static_cast<float>(std::cos(radians));
+    const float sine = static_cast<float>(stxlib::math::sin(radians));
+    const float cosine = static_cast<float>(stxlib::math::cos(radians));
     const SkPoint pair{SkScalarNearlyZero(sine, SK_ScalarSinCosNearlyZero) ? 0.0f : sine,
                        SkScalarNearlyZero(cosine, SK_ScalarSinCosNearlyZero) ? 0.0f : cosine};
     return pair;
