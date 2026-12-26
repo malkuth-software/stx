@@ -95,5 +95,42 @@ class AllowanceTests(unittest.TestCase):
         self.assertEqual(written, original)
 
 
+# C library transcendental calls, each on its own line: the checker must name all four.
+C_LIBRARY_CALLS: str = ('float f(float x) {\n    return std::sin(x)\n        + powf(x, 2.0f)\n'
+                        '        + ::cbrt(x)\n        + __builtin_expf(x);\n}\n')
+# The same names where they are not C library calls: STXlib's functions, members, longer names,
+# comments, strings and the exact functions that stay.
+NOT_C_LIBRARY_CALLS: str = ('// std::sin(x) in a comment\n/* pow(x, y) */\n'
+                            'float g(float x, S s) {\n    const char* t = "exp(x)";\n'
+                            '    return stxlib::math::sin(x) + s.log(x) + s->exp(x) + approx_log2(x)\n'
+                            '        + std::sqrt(x) + std::fmod(x, 2.0f) + std::floor(x) + sinpi_kernel(x);\n}\n')
+
+
+class MathCallTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.directory: tempfile.TemporaryDirectory[str] = tempfile.TemporaryDirectory()
+        self.root: Path = Path(self.directory.name) / 'stx_skia'
+        (self.root / 'skia' / 'src').mkdir(parents=True)
+        (self.root / check_stx_skia_style.ALLOWANCE_NAME).write_text('# none\n', encoding='utf-8')
+
+    def tearDown(self) -> None:
+        self.directory.cleanup()
+
+    def test_c_library_calls_fail_with_their_lines(self) -> None:
+        (self.root / 'skia' / 'src' / 'calls.h').write_text(C_LIBRARY_CALLS, encoding='utf-8')
+        calls: list[check_stx_skia_style.MathCall] = check_stx_skia_style.c_library_math_calls(self.root)
+        self.assertEqual([(call.line, call.name) for call in calls], [(2, 'sin'), (3, 'pow'), (4, 'cbrt'), (5, 'exp')])
+        output: io.StringIO = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            status: int = check_stx_skia_style.main(['--root', str(self.root)])
+        self.assertEqual(status, 1)
+        self.assertIn("skia/src/calls.h:2: calls the C library's sin", output.getvalue())
+
+    def test_stxlib_members_comments_and_exact_functions_pass(self) -> None:
+        (self.root / 'skia' / 'src' / 'clean.cpp').write_text(NOT_C_LIBRARY_CALLS, encoding='utf-8')
+        calls: list[check_stx_skia_style.MathCall] = check_stx_skia_style.c_library_math_calls(self.root)
+        self.assertEqual(calls, [])
+
+
 if __name__ == '__main__':
     unittest.main()
