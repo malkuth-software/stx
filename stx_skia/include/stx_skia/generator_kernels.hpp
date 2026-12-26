@@ -70,6 +70,10 @@ struct CoverageView final {
     std::int32_t height{};
     std::int32_t left{};
     std::int32_t top{};
+    // The runs the generator filled whole (coverage 255), by row and then
+    // column, as blend_coverage takes them (CoverageRow::full): a subset,
+    // possibly empty, of the bytes that are 255.
+    std::span<const blit::CoverageSpan> full{};
 };
 
 // Premultiplied BGRA8 pixels a generator wrote, borrowed as CoverageView.
@@ -114,6 +118,10 @@ private:
     friend class GeneratorAccess;
     std::vector<std::uint8_t> coverage_;
     std::vector<SkPoint> points_;
+    // The whole runs recorded since the view was set: a fixed capacity
+    // reserved with the coverage; runs past it are not recorded.
+    std::vector<blit::CoverageSpan> spans_;
+    std::size_t span_count_{};
     CoverageView view_{};
 };
 
