@@ -1160,6 +1160,49 @@ bool check_coverage(Scene& scene, corpus::Sequence& sequence) {
     return true;
 }
 
+// blend_colour is blend_coverage at a coverage of 255 over its rectangle:
+// the reference blends that coverage, the candidate the colour alone.
+bool check_colour(Scene& scene, corpus::Sequence& sequence) {
+    for (std::size_t index = 0U; index < cases_per_blitter; ++index) {
+        fill_background(scene, sequence);
+        const std::optional<CaseClip> clip = random_clip(scene, sequence, index);
+        if (!clip.has_value()) return false;
+        const bool opaque = sequence.pick(4U) == 0U;
+        const std::size_t count = 1U + sequence.pick(3U);
+        std::array<blit::ColourRow, 3> rows{};
+        for (std::size_t row = 0U; row < count; ++row) {
+            const std::uint32_t width = 1U + static_cast<std::uint32_t>(sequence.pick(150U));
+            const std::uint32_t height = 1U + static_cast<std::uint32_t>(sequence.pick(50U));
+            const std::int64_t left = static_cast<std::int64_t>(sequence.pick(60U)) - 8;
+            const std::int64_t top = static_cast<std::int64_t>(sequence.pick(44U)) - 8;
+            rows[row].rect = blit::PixelRect{left, top, left + static_cast<std::int64_t>(width),
+                                             top + static_cast<std::int64_t>(height)};
+            rows[row].colour = random_colour(sequence);
+            // An opaque colour a quarter of the time: the interior is stored.
+            if (sequence.pick(4U) == 0U) rows[row].colour.alpha = 255U;
+            std::vector<std::uint8_t>& storage = scene.sources[row];
+            storage.assign(static_cast<std::size_t>(width) * height, 255U);
+            blit::CoverageRow covered{};
+            covered.coverage.pixels = std::span<const std::uint8_t>(storage.data(), storage.size());
+            covered.coverage.width = width;
+            covered.coverage.height = height;
+            covered.coverage.row_bytes = width;
+            covered.coverage.left = left;
+            covered.coverage.top = top;
+            covered.colour = rows[row].colour;
+            reference::coverage(scene.reference, opaque, (*clip).reference, covered);
+        }
+        const blit::BlitTarget target = candidate_target(scene, opaque);
+        if (blit::blend_colour(target, (*clip).clip, std::span<const blit::ColourRow>(rows.data(), count)) !=
+            blit::BlitStatus::success) {
+            std::printf("blend_colour refused case %zu\n", index);
+            return false;
+        }
+        if (!same(scene, "blend_colour", index, (*clip).kind, opaque)) return false;
+    }
+    return true;
+}
+
 bool check_polygon(corpus::Sequence& sequence) {
     blit::PolygonWorkspace workspace;
     workspace.reserve(64U, 96U);
@@ -1270,7 +1313,7 @@ int main() {
     const bool passed = check_clip_coverage(scene, sequence) && check_store(scene, sequence) &&
                         check_copy_and_pixels(scene, sequence) && check_over_blocks(scene) &&
                         check_scaled(scene, sequence) && check_scaled_reuse(scene) &&
-                        check_coverage(scene, sequence) && check_polygon(sequence) && check_refusals(scene, sequence);
+                        check_coverage(scene, sequence) && check_colour(scene, sequence) && check_polygon(sequence) && check_refusals(scene, sequence);
     if (!passed) return 1;
     std::puts("blit kernels: every case matches the compositor's per-pixel arithmetic");
     return 0;
