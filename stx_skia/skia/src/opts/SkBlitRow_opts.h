@@ -12,6 +12,8 @@
 #include "src/core/SkMSAN.h"
 #include "src/core/SkVx.h"
 
+#include <cstring>
+
 // Helpers for blit_row_s32a_opaque(),
 // then blit_row_s32a_opaque() itself,
 // then unrelated blit_row_color32() at the bottom.
@@ -114,6 +116,58 @@
         return vqadd_u8(src, SkMulDiv255Round_neon8(nalphas, dst));
     }
 
+#endif
+
+#if defined(SK_CPU_WASM_SIMD128)
+    #include <wasm_simd128.h>
+
+    // stx: SkPMSrcOver_SSE2 in wasm SIMD128, operation for operation (wasm_v128_andnot(a, b) is
+    // a & ~b, the reverse of _mm_andnot_si128's operand order).
+    static inline v128_t SkPMSrcOver_wasm128(v128_t src, v128_t dst) {
+        const v128_t scale = wasm_i32x4_sub(wasm_i32x4_splat(256), wasm_u32x4_shr(src, 24));
+        const v128_t scale_x2 = wasm_v128_or(wasm_i32x4_shl(scale, 16), scale);
+        const v128_t mask = wasm_i32x4_splat(0x00ff00ff);
+
+        v128_t rb = wasm_v128_and(mask, dst);
+        rb = wasm_i16x8_mul(rb, scale_x2);
+        rb = wasm_u16x8_shr(rb, 8);
+
+        v128_t ga = wasm_u16x8_shr(dst, 8);
+        ga = wasm_i16x8_mul(ga, scale_x2);
+        ga = wasm_v128_andnot(ga, mask);
+
+        return wasm_u8x16_add_sat(src, wasm_v128_or(rb, ga));
+    }
+#endif
+
+#if defined(STX_SKIA_AUTOVEC)
+    // stx: the autovectorized form (include/stx_skia/simd.hpp, Path): a plain loop over pixels
+    // that gives the baseline intrinsics' bytes for every input. x86-64's rows (SSE2 and AVX2,
+    // and their scalar tail SkPMSrcOver) add d*(256 - sa) >> 8 with saturation; wasm's SIMD128
+    // rows are SSE2's. arm64's NEON rows add d*(255 - sa)/255, rounded, with saturation.
+    // SK_ARM_HAS_NEON is hidden in this region; SK_CPU_ARM64 is not.
+    static inline void SkPMSrcOver_autovec(SkPMColor* dst, const SkPMColor* src, int len) {
+        for (int index = 0; index < len; ++index) {
+            uint8_t source[4];
+            uint8_t target[4];
+            uint8_t blended[4];
+            std::memcpy(source, src + index, sizeof(source));
+            std::memcpy(target, dst + index, sizeof(target));
+            const uint16_t remaining = static_cast<uint16_t>(255U - source[SK_A32_SHIFT / 8]);
+            for (int channel = 0; channel < 4; ++channel) {
+                const uint16_t product = static_cast<uint16_t>(target[channel] * remaining);
+            #if defined(SK_CPU_ARM64)
+                const uint16_t biased = static_cast<uint16_t>(product + 128U);
+                const uint16_t share = static_cast<uint16_t>((biased + (biased >> 8)) >> 8);
+            #else
+                const uint16_t share = static_cast<uint16_t>((product + target[channel]) >> 8);
+            #endif
+                const uint16_t sum = static_cast<uint16_t>(source[channel] + share);
+                blended[channel] = static_cast<uint8_t>(sum < 255U ? sum : 255U);
+            }
+            std::memcpy(dst + index, blended, sizeof(blended));
+        }
+    }
 #endif
 
 #if SK_CPU_LSX_LEVEL >= SK_CPU_LSX_LEVEL_LASX
@@ -229,6 +283,20 @@ inline void blit_row_s32a_opaque(SkPMColor* dst, const SkPMColor* src, int len, 
         dst += 4;
         len -= 4;
     }
+#endif
+
+#if defined(SK_CPU_WASM_SIMD128)
+    while (len >= 4) {
+        wasm_v128_store(dst, SkPMSrcOver_wasm128(wasm_v128_load(src), wasm_v128_load(dst)));
+        src += 4;
+        dst += 4;
+        len -= 4;
+    }
+#endif
+
+#if defined(STX_SKIA_AUTOVEC)
+    SkPMSrcOver_autovec(dst, src, len);
+    return;
 #endif
 
     while (len-- > 0) {

@@ -354,6 +354,11 @@ namespace SK_OPTS_NS {
     }
 
 #else
+    // stx: Sk4px's kernels, which x86-64 and wasm run as their baseline form and every target
+    // runs as its autovectorized form (SkBlitMask_opts_autovec.cpp). They give the NEON kernels'
+    // bytes for every input: approxMulDiv255(x, aa) is (x*(aa + 1)) >> 8, which is
+    // SkAlphaMul_neon8 with SkAlpha255To256_neon8, and the sums cannot carry.
+
     // Blends a premultiplied color over d with coverage aa:
     //  = (s + d(1-sa))aa + d(1-aa)
     //  = s*aa + d(1-sa*aa)

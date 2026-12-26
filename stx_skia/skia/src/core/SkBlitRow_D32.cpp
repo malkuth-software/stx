@@ -12,7 +12,10 @@
 #include "src/core/SkColorData.h"
 #include "src/core/SkColorPriv.h"
 #include "src/core/SkMemset.h"
+#include "stx_skia/simd.hpp"
 
+#include <atomic>
+#include <cstdint>
 #include <cstring>
 #include <iterator>
 
@@ -25,8 +28,8 @@ static void blit_row_s32_opaque(SkPMColor* dst,
     memcpy(dst, src, count * sizeof(SkPMColor));
 }
 
-// We have SSE2, NEON, and portable implementations of
-// blit_row_s32_blend() and blit_row_s32a_blend().
+// We have SSE2, NEON, wasm SIMD128 and portable implementations of
+// blit_row_s32_blend() and blit_row_s32a_blend(), and autovectorized forms below them.
 
 // TODO(mtklein): can we do better in NEON than 2 pixels at a time?
 
@@ -63,7 +66,8 @@ static void blit_row_s32_opaque(SkPMColor* dst,
     }
 
 
-    static void blit_row_s32_blend(SkPMColor* dst, const SkPMColor* src, int count, U8CPU alpha) {
+    static void blit_row_s32_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
+                                              U8CPU alpha) {
         SkASSERT(alpha <= 255);
 
         const __m128i* src4 = (const __m128i*)src;
@@ -128,7 +132,8 @@ static void blit_row_s32_opaque(SkPMColor* dst,
         return _mm_or_si128(dst_rb, dst_ag);
     }
 
-    static void blit_row_s32a_blend(SkPMColor* dst, const SkPMColor* src, int count, U8CPU alpha) {
+    static void blit_row_s32a_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
+                                               U8CPU alpha) {
         SkASSERT(alpha <= 255);
 
         const __m128i* src4 = (const __m128i*)src;
@@ -156,7 +161,8 @@ static void blit_row_s32_opaque(SkPMColor* dst,
 #elif defined(SK_ARM_HAS_NEON)
     #include <arm_neon.h>
 
-    static void blit_row_s32_blend(SkPMColor* dst, const SkPMColor* src, int count, U8CPU alpha) {
+    static void blit_row_s32_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
+                                              U8CPU alpha) {
         SkASSERT(alpha <= 255);
 
         uint16_t src_scale = SkAlpha255To256(alpha);
@@ -201,7 +207,8 @@ static void blit_row_s32_opaque(SkPMColor* dst,
         }
     }
 
-    static void blit_row_s32a_blend(SkPMColor* dst, const SkPMColor* src, int count, U8CPU alpha) {
+    static void blit_row_s32a_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
+                                               U8CPU alpha) {
         SkASSERT(alpha < 255);
 
         unsigned alpha256 = SkAlpha255To256(alpha);
@@ -309,7 +316,8 @@ static void blit_row_s32_opaque(SkPMColor* dst,
     }
 
 
-    static void blit_row_s32_blend(SkPMColor* dst, const SkPMColor* src, int count, U8CPU alpha) {
+    static void blit_row_s32_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
+                                              U8CPU alpha) {
         SkASSERT(alpha <= 255);
 
         const __m256i* src8 = (const __m256i*)src;
@@ -372,7 +380,8 @@ static void blit_row_s32_opaque(SkPMColor* dst,
         return __lasx_xvor_v(dst_rb, dst_ag);
     }
 
-    static void blit_row_s32a_blend(SkPMColor* dst, const SkPMColor* src, int count, U8CPU alpha) {
+    static void blit_row_s32a_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
+                                               U8CPU alpha) {
         SkASSERT(alpha <= 255);
 
         const __m256i* src8 = (const __m256i*)src;
@@ -429,7 +438,8 @@ static void blit_row_s32_opaque(SkPMColor* dst,
     }
 
 
-    static void blit_row_s32_blend(SkPMColor* dst, const SkPMColor* src, int count, U8CPU alpha) {
+    static void blit_row_s32_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
+                                              U8CPU alpha) {
         SkASSERT(alpha <= 255);
 
         const __m128i* src4 = (const __m128i*)src;
@@ -492,7 +502,8 @@ static void blit_row_s32_opaque(SkPMColor* dst,
         return __lsx_vor_v(dst_rb, dst_ag);
     }
 
-    static void blit_row_s32a_blend(SkPMColor* dst, const SkPMColor* src, int count, U8CPU alpha) {
+    static void blit_row_s32a_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
+                                               U8CPU alpha) {
         SkASSERT(alpha <= 255);
 
         const __m128i* src4 = (const __m128i*)src;
@@ -517,8 +528,107 @@ static void blit_row_s32_opaque(SkPMColor* dst,
         }
     }
 
+#elif defined(SK_CPU_WASM_SIMD128)
+    #include <wasm_simd128.h>
+
+    // stx: the SSE2 rows above in wasm SIMD128, operation for operation, so wasm writes x86-64's
+    // bytes (wasm_v128_andnot(a, b) is a & ~b, the reverse of _mm_andnot_si128's order).
+    static inline v128_t SkPMLerp_wasm128(v128_t src, v128_t dst, const unsigned src_scale) {
+        // Computes dst + (((src - dst)*src_scale)>>8)
+        const v128_t mask = wasm_i32x4_splat(0x00FF00FF);
+
+        v128_t src_rb = wasm_v128_and(mask, src);
+        v128_t src_ag = wasm_u16x8_shr(src, 8);
+        v128_t dst_rb = wasm_v128_and(mask, dst);
+        v128_t dst_ag = wasm_u16x8_shr(dst, 8);
+
+        v128_t diff_rb = wasm_i16x8_sub(src_rb, dst_rb);
+        v128_t diff_ag = wasm_i16x8_sub(src_ag, dst_ag);
+        const v128_t s = wasm_i16x8_splat(static_cast<int16_t>(src_scale));
+        diff_rb = wasm_i16x8_mul(diff_rb, s);
+        diff_ag = wasm_i16x8_mul(diff_ag, s);
+
+        diff_rb = wasm_u16x8_shr(diff_rb, 8);
+        diff_ag = wasm_v128_andnot(diff_ag, mask);
+        const v128_t diff = wasm_v128_or(diff_rb, diff_ag);
+
+        return wasm_i8x16_add(dst, diff);
+    }
+
+    static void blit_row_s32_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
+                                              U8CPU alpha) {
+        SkASSERT(alpha <= 255);
+
+        while (count >= 4) {
+            wasm_v128_store(dst, SkPMLerp_wasm128(wasm_v128_load(src), wasm_v128_load(dst),
+                                                  SkAlpha255To256(alpha)));
+            src += 4;
+            dst += 4;
+            count -= 4;
+        }
+
+        while (count-- > 0) {
+            *dst = SkPMLerp(*src, *dst, SkAlpha255To256(alpha));
+            src++;
+            dst++;
+        }
+    }
+
+    static inline v128_t SkBlendARGB32_wasm128(v128_t src, v128_t dst, const unsigned aa) {
+        const unsigned alpha = SkAlpha255To256(aa);
+        const v128_t src_scale = wasm_i16x8_splat(static_cast<int16_t>(alpha));
+        // SkAlphaMulInv256(SkGetPackedA32(src), src_scale)
+        v128_t dst_scale = wasm_u32x4_shr(src, 24);
+        // High words in dst_scale are 0, so it's safe to multiply with 16-bit src_scale.
+        dst_scale = wasm_i16x8_mul(dst_scale, src_scale);
+        dst_scale = wasm_i32x4_sub(wasm_i32x4_splat(0xFFFF), dst_scale);
+        dst_scale = wasm_i32x4_add(dst_scale, wasm_u32x4_shr(dst_scale, 8));
+        dst_scale = wasm_u32x4_shr(dst_scale, 8);
+        // Duplicate scales into 2x16-bit pattern per pixel (_MM_SHUFFLE(2, 2, 0, 0) on each half).
+        dst_scale = wasm_i16x8_shuffle(dst_scale, dst_scale, 0, 0, 2, 2, 4, 4, 6, 6);
+
+        const v128_t mask = wasm_i32x4_splat(0x00FF00FF);
+
+        v128_t src_rb = wasm_v128_and(mask, src);
+        v128_t src_ag = wasm_u16x8_shr(src, 8);
+        v128_t dst_rb = wasm_v128_and(mask, dst);
+        v128_t dst_ag = wasm_u16x8_shr(dst, 8);
+
+        src_rb = wasm_i16x8_mul(src_rb, src_scale);
+        src_ag = wasm_i16x8_mul(src_ag, src_scale);
+        dst_rb = wasm_i16x8_mul(dst_rb, dst_scale);
+        dst_ag = wasm_i16x8_mul(dst_ag, dst_scale);
+
+        dst_rb = wasm_i16x8_add(src_rb, dst_rb);
+        dst_ag = wasm_i16x8_add(src_ag, dst_ag);
+
+        dst_rb = wasm_u16x8_shr(dst_rb, 8);
+        dst_ag = wasm_v128_andnot(dst_ag, mask);
+        return wasm_v128_or(dst_rb, dst_ag);
+    }
+
+    static void blit_row_s32a_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
+                                               U8CPU alpha) {
+        SkASSERT(alpha <= 255);
+
+        while (count >= 4) {
+            wasm_v128_store(dst, SkBlendARGB32_wasm128(wasm_v128_load(src), wasm_v128_load(dst),
+                                                       alpha));
+            src += 4;
+            dst += 4;
+            count -= 4;
+        }
+
+        while (count-- > 0) {
+            *dst = SkBlendARGB32(*src, *dst, alpha);
+            src++;
+            dst++;
+        }
+    }
+
 #else
-    static void blit_row_s32_blend(SkPMColor* dst, const SkPMColor* src, int count, U8CPU alpha) {
+    static void blit_row_s32_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
+                                              U8CPU alpha) {
         SkASSERT(alpha <= 255);
         while (count-- > 0) {
             *dst = SkPMLerp(*src, *dst, SkAlpha255To256(alpha));
@@ -527,7 +637,8 @@ static void blit_row_s32_opaque(SkPMColor* dst,
         }
     }
 
-    static void blit_row_s32a_blend(SkPMColor* dst, const SkPMColor* src, int count, U8CPU alpha) {
+    static void blit_row_s32a_blend_intrinsics(SkPMColor* dst, const SkPMColor* src, int count,
+                                               U8CPU alpha) {
         SkASSERT(alpha <= 255);
         while (count-- > 0) {
             *dst = SkBlendARGB32(*src, *dst, alpha);
@@ -537,12 +648,92 @@ static void blit_row_s32_opaque(SkPMColor* dst,
     }
 #endif
 
+// stx: the autovectorized forms (include/stx_skia/simd.hpp, Path): plain loops over pixels that
+// give the intrinsics rows' bytes for every input on the same machine, and on wasm x86-64's.
+//
+// blit_row_s32_blend: every row above computes d + (((s - d)*scale mod 2^16) >> 8) in each byte,
+// which is SkPMLerp's d + floor((s - d)*scale/256) (and NEON's (s*scale + d*(256 - scale)) >> 8),
+// so one loop serves every target.
+static void blit_row_s32_blend_autovec(SkPMColor* dst, const SkPMColor* src, int count,
+                                       U8CPU alpha) {
+    SkASSERT(alpha <= 255);
+    const uint32_t scale = SkAlpha255To256(alpha);
+    for (int index = 0; index < count; ++index) {
+        uint8_t source[4];
+        uint8_t target[4];
+        uint8_t blended[4];
+        std::memcpy(source, src + index, sizeof(source));
+        std::memcpy(target, dst + index, sizeof(target));
+        for (int channel = 0; channel < 4; ++channel) {
+            const int difference = source[channel] - target[channel];
+            const uint16_t moved = static_cast<uint16_t>(static_cast<uint32_t>(difference) * scale);
+            blended[channel] = static_cast<uint8_t>(target[channel] + (moved >> 8));
+        }
+        std::memcpy(dst + index, blended, sizeof(blended));
+    }
+}
+
+// blit_row_s32a_blend: the vector rows compute (s*alpha256 + d*dst_scale) mod 2^16 >> 8 in each
+// byte, dst_scale being SkAlphaMulInv256(sa, alpha256). NEON does so for every pixel; SSE2 and
+// wasm do so for each group of four and finish the row with SkBlendARGB32, whose 32-bit sums
+// carry between channels where a source is not premultiplied.
+static void blit_row_s32a_blend_autovec(SkPMColor* dst, const SkPMColor* src, int count,
+                                        U8CPU alpha) {
+    SkASSERT(alpha <= 255);
+    const uint32_t src_scale = SkAlpha255To256(alpha);
+#if defined(SK_ARM_HAS_NEON)
+    const int lanes = count;
+#else
+    const int lanes = count - count % 4;
+#endif
+    for (int index = 0; index < lanes; ++index) {
+        uint8_t source[4];
+        uint8_t target[4];
+        uint8_t blended[4];
+        std::memcpy(source, src + index, sizeof(source));
+        std::memcpy(target, dst + index, sizeof(target));
+        const uint32_t dst_scale = SkAlphaMulInv256(source[SK_A32_SHIFT / 8], src_scale);
+        for (int channel = 0; channel < 4; ++channel) {
+            const uint16_t sum = static_cast<uint16_t>(source[channel] * src_scale +
+                                                       target[channel] * dst_scale);
+            blended[channel] = static_cast<uint8_t>(sum >> 8);
+        }
+        std::memcpy(dst + index, blended, sizeof(blended));
+    }
+    for (int index = lanes; index < count; ++index) {
+        dst[index] = SkBlendARGB32(src[index], dst[index], alpha);
+    }
+}
+
+namespace {
+
+// Whether this unit's rows run their autovectorized forms: chosen once, at the first
+// SkBlitRow::Factory32, from stx_skia::simd::select_variant. 0 until chosen, then 1 for the
+// intrinsics and 2 for the autovectorized forms; two first calls store the same value.
+std::atomic<uint8_t> gRowForm{0};
+
+bool autovectorized_rows() {
+    uint8_t form = gRowForm.load(std::memory_order_relaxed);
+    if (form == 0) {
+        stx_skia::simd::Offer offer{};
+        offer.autovectorized128 = true;
+        const stx_skia::simd::Variant variant = stx_skia::simd::select_variant(offer);
+        form = variant == stx_skia::simd::Variant::autovectorized128 ? 2 : 1;
+        gRowForm.store(form, std::memory_order_relaxed);
+    }
+    const bool autovectorized = form == 2;
+    return autovectorized;
+}
+
+}  // namespace
+
 SkBlitRow::Proc32 SkBlitRow::Factory32(unsigned flags) {
-    static const SkBlitRow::Proc32 kProcs[] = {
+    const bool autovectorized = autovectorized_rows();
+    const SkBlitRow::Proc32 kProcs[] = {
         blit_row_s32_opaque,
-        blit_row_s32_blend,
+        autovectorized ? blit_row_s32_blend_autovec : blit_row_s32_blend_intrinsics,
         nullptr,  // blit_row_s32a_opaque is in SkOpts
-        blit_row_s32a_blend
+        autovectorized ? blit_row_s32a_blend_autovec : blit_row_s32a_blend_intrinsics
     };
 
     SkASSERT(flags < std::size(kProcs));
