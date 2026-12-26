@@ -764,7 +764,6 @@ Vec<N, MapLane<Fn, Vec<N,T>, Rest...>> map(Fn&& fn, const Vec<N,T>& first, const
 SIN Vec<N,float>  ceil(const Vec<N,float>& x) { return map( ceilf, x); }
 SIN Vec<N,float> floor(const Vec<N,float>& x) { return map(floorf, x); }
 SIN Vec<N,float> trunc(const Vec<N,float>& x) { return map(truncf, x); }
-SIN Vec<N,float> round(const Vec<N,float>& x) { return map(roundf, x); }
 SIN Vec<N,float>  sqrt(const Vec<N,float>& x) { return map( sqrtf, x); }
 SIN Vec<N,float>   abs(const Vec<N,float>& x) { return map( fabsf, x); }
 // fmaf as a function object, for fma's map.
@@ -778,6 +777,92 @@ SIN Vec<N,float>   fma(const Vec<N,float>& x,
     const FmaLane fn{};
     return map(fn, x,y,z);
 }
+
+// round's portable form: each lane rounded to the nearest integer, ties away from zero, as
+// roundf rounds it, with the lane's sign (so -0.4 gives -0). A lane of magnitude 2^23 or more is
+// an integer already; it, infinities and NaN come back as x + 0, which quiets a signaling NaN as
+// roundf does on x86 and ARM.
+SIN Vec<N,float> round_autovec(const Vec<N,float>& x) {
+    const Vec<N,int32_t> bits = sk_bit_cast<Vec<N,int32_t>>(x);
+    const Vec<N,int32_t> sign = bits & 0x8000'0000;
+    const Vec<N,float> magnitude = sk_bit_cast<Vec<N,float>>(bits ^ sign);
+    const Vec<N,int32_t> fractional = magnitude < 0x1p23f;
+    // Truncate through int32 on the lanes below 2^23 only: converting the others is undefined.
+    const Vec<N,float> convertible = if_then_else(fractional, magnitude, Vec<N,float>(0.0f));
+    const Vec<N,float> whole = cast<float>(cast<int32_t>(convertible));
+    const Vec<N,float> remainder = convertible - whole;
+    const Vec<N,float> carry = if_then_else(remainder >= 0.5f, Vec<N,float>(1.0f),
+                                            Vec<N,float>(0.0f));
+    const Vec<N,int32_t> rounded = sk_bit_cast<Vec<N,int32_t>>(whole + carry) | sign;
+    const Vec<N,float> integral = x + 0.0f;
+    return if_then_else(fractional, sk_bit_cast<Vec<N,float>>(rounded), integral);
+}
+
+#if SKVX_USE_SIMD && defined(__wasm_simd128__)
+// round's wasm form for 4 lanes: round_autovec's steps, truncating with f32x4.trunc.
+SI Vec<4,float> round_wasm128(const Vec<4,float>& x) {
+    const v128_t v = sk_bit_cast<v128_t>(x);
+    const v128_t sign = wasm_v128_and(v, wasm_i32x4_splat(INT32_MIN));
+    const v128_t magnitude = wasm_f32x4_abs(v);
+    const v128_t fractional = wasm_f32x4_lt(magnitude, wasm_f32x4_splat(0x1p23f));
+    const v128_t whole = wasm_f32x4_trunc(magnitude);
+    const v128_t remainder = wasm_f32x4_sub(magnitude, whole);
+    const v128_t carry = wasm_v128_and(wasm_f32x4_ge(remainder, wasm_f32x4_splat(0.5f)),
+                                       wasm_f32x4_splat(1.0f));
+    const v128_t rounded = wasm_v128_or(wasm_f32x4_add(whole, carry), sign);
+    const v128_t integral = wasm_f32x4_add(v, wasm_f32x4_splat(0.0f));
+    return sk_bit_cast<Vec<4,float>>(wasm_v128_bitselect(rounded, integral, fractional));
+}
+#endif
+
+SIN Vec<N,float> round(const Vec<N,float>& x) {
+#if SKVX_WASM_INTRINSICS
+    if constexpr (N == 4) {
+        return round_wasm128(x);
+    } else if constexpr (N > 4) {
+        return join(round(x.lo), round(x.hi));
+    }
+#endif
+#if SKVX_USE_SIMD && !defined(__aarch64__)
+    return round_autovec(x);
+#else
+    // Clang vectorizes this on aarch64 itself, to frinta, which rounds as roundf does.
+    return map(roundf, x);
+#endif
+}
+
+// lrint's portable form: each lane rounded to the nearest integer, ties to even, with
+// _mm_cvtps_epi32's 0x8000'0000 for NaN and for lanes outside [-2^31, 2^31). Below 2^23, adding
+// and then subtracting 2^23 with the lane's sign rounds in the default (nearest-even) mode; a
+// lane of magnitude 2^23 or more is an integer already.
+SIN Vec<N,int> lrint_autovec(const Vec<N,float>& x) {
+    const Vec<N,int32_t> bits = sk_bit_cast<Vec<N,int32_t>>(x);
+    const Vec<N,int32_t> sign = bits & 0x8000'0000;
+    const Vec<N,float> magnitude = sk_bit_cast<Vec<N,float>>(bits ^ sign);
+    const Vec<N,float> shift = sk_bit_cast<Vec<N,float>>(sign | 0x4b00'0000);  // +-2^23
+    const Vec<N,float> shifted = x + shift;
+    const Vec<N,float> rounded = if_then_else(magnitude < 0x1p23f, shifted - shift, x);
+    const Vec<N,int32_t> in_range = (x >= -0x1p31f) & (x < 0x1p31f);
+    // Convert the lanes in range only: converting the others is undefined.
+    const Vec<N,float> convertible = if_then_else(in_range, rounded, Vec<N,float>(0.0f));
+    const Vec<N,int> converted = cast<int>(convertible);
+    return if_then_else(in_range, converted, Vec<N,int>(INT32_MIN));
+}
+
+#if SKVX_USE_SIMD && defined(__wasm_simd128__)
+// lrint's wasm form for 4 lanes: f32x4.nearest rounds ties to even, and the lanes out of range
+// take _mm_cvtps_epi32's value in place of i32x4.trunc_sat's saturation.
+SI Vec<4,int> lrint_wasm128(const Vec<4,float>& x) {
+    const v128_t v = sk_bit_cast<v128_t>(x);
+    const v128_t rounded = wasm_f32x4_nearest(v);
+    const v128_t at_least_min = wasm_f32x4_ge(v, wasm_f32x4_splat(-0x1p31f));
+    const v128_t below_max = wasm_f32x4_lt(v, wasm_f32x4_splat(0x1p31f));
+    const v128_t in_range = wasm_v128_and(at_least_min, below_max);
+    const v128_t converted = wasm_i32x4_trunc_sat_f32x4(rounded);
+    return sk_bit_cast<Vec<4,int>>(wasm_v128_bitselect(converted, wasm_i32x4_splat(INT32_MIN),
+                                                       in_range));
+}
+#endif
 
 SI Vec<1,int> lrint(const Vec<1,float>& x) {
     return (int)lrintf(x.val);
@@ -802,6 +887,20 @@ SIN Vec<N,int> lrint(const Vec<N,float>& x) {
     if constexpr (N == 4) {
         return sk_bit_cast<Vec<N,int>>(__lsx_vftint_w_s(sk_bit_cast<__m128>(x)));
     }
+#endif
+#if SKVX_USE_SIMD && SK_CPU_X64_LEVEL < SK_CPU_X64_LEVEL_SSE1 && \
+        SK_CPU_LSX_LEVEL < SK_CPU_LSX_LEVEL_LSX
+    // No SSE or LSX form on this target (wasm, ARM): 4 lanes or more take the vector forms.
+    // Fewer stay on lrintf, as on x86.
+    #if SKVX_WASM_INTRINSICS
+    if constexpr (N == 4) {
+        return lrint_wasm128(x);
+    }
+    #else
+    if constexpr (N >= 4) {
+        return lrint_autovec(x);
+    }
+    #endif
 #endif
     return join(lrint(x.lo),
                 lrint(x.hi));
