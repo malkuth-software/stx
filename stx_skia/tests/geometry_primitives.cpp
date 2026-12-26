@@ -21,6 +21,7 @@
 #include <limits>
 #include <optional>
 #include <source_location>
+#include <type_traits>
 #include <utility>
 #include <vector>
 
@@ -56,8 +57,15 @@ void trace_write(const Output& output, const uint8_t* raw, size_t size, const Wh
 
 template <typename T>
 void append(Output& output, const T& value, const Where where = Where::current()) {
+    // No NaN in a record (tests/differential_corpus.h): a NaN float or double is written as +0.
+    T written = value;
+    if constexpr (std::is_floating_point_v<T>) {
+        if (value != value) {
+            written = T{0};
+        }
+    }
     uint8_t raw[sizeof(T)] = {};
-    std::memcpy(raw, &value, sizeof(T));
+    std::memcpy(raw, &written, sizeof(T));
     trace_write(output, raw, sizeof(T), where);
     output.bytes.insert(output.bytes.end(), raw, raw + sizeof(T));
 }

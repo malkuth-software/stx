@@ -229,10 +229,17 @@ tangent, exponential, logarithm, power, cube root and the rest), never the C lib
 they are the same bits on every architecture, compiler and C library too (PROVENANCE.md,
 "Transcendental functions"). STXlib compiles in its own tree with its own flags, so the
 scalar profile's flags do not reach it and every profile computes the same values with it.
-Outputs that are not pixels can still differ between targets: allocation layouts
-(`max_align_t`, block sizes, the width of `size_t`) and the sign of a NaN an operation
-produces, which IEEE 754 leaves to the target (x86-64 produces a negative NaN, arm64 a
-positive one).
+Outputs that are not pixels can still differ between targets:
+- **Allocation layouts:** `max_align_t`, block sizes and the width of `size_t`.
+- **The sign of a NaN** an operation produces, which IEEE 754 leaves to the target: x86-64
+  produces a negative NaN, arm64 a positive one, and wasm takes the machine's. No record holds
+  a NaN: the corpus writers (`tests/differential_corpus.h`) write every NaN float or double as
+  +0. The pass runs in the writers, never in the library.
+- **The sign of a zero bound.** `SkRect::Bounds` takes `std::fminf` and `std::fmaxf`, which C
+  leaves free to return either zero for +0 and -0. x86-64 compiles them to `minps` and
+  `maxps`, which return the point's zero; arm64's `fminnm` and `fmaxnm` and wasm order -0 below
+  +0. A rectangle whose corners map to zeros of both signs (a perspective matrix whose
+  projection is zero) gets bounds that differ in the sign of zero.
 
 ## Speed: `tools/measure_isa.py`
 
