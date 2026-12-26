@@ -145,6 +145,13 @@ if(stx_skia_ml3_units)
     # cmake/prune.cmake compiled the avx2_fma units; dispatch may install them.
     target_compile_definitions(stx_skia PRIVATE STX_SKIA_ML3_UNITS)
 endif()
+# The autovectorized units cmake/prune.cmake compiled: each family's init() offers them.
+foreach(family IN LISTS stx_skia_autovec_families)
+    target_compile_definitions(stx_skia PRIVATE STX_SKIA_AUTOVEC_${family})
+endforeach()
+foreach(family IN LISTS stx_skia_autovec_ml3_families)
+    target_compile_definitions(stx_skia PRIVATE STX_SKIA_AUTOVEC_ML3_${family})
+endforeach()
 # The SIMD path a process runs when nothing requests one (include/stx_skia/simd.hpp, Path). The
 # same cache entry as STXlib's, so the stx root sets both; STX_SIMD_PATH overrides it at run time.
 set(STX_SIMD_DEFAULT_PATH "autovectorized" CACHE STRING
