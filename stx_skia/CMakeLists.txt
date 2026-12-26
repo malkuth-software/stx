@@ -735,6 +735,21 @@ if(STX_SKIA_TESTS)
             -DOUT=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/simd_tiers.cmake)
         set_tests_properties(stx_skia_simd_tier_contract PROPERTIES SKIP_REGULAR_EXPRESSION "SKIPPED:")
     endif()
+    # The SIMD paths (include/stx_skia/simd.hpp, Path): the workload on the autovectorized path
+    # against the intrinsics path at each level this build has, within
+    # tests/simd_path_bounds.txt.
+    if(STX_SKIA_ISA STREQUAL "baseline")
+        set(stx_skia_path_levels vector128)
+        if(stx_skia_ml3_units)
+            list(APPEND stx_skia_path_levels avx2_fma)
+        endif()
+        string(REPLACE ";" "," stx_skia_path_level_list "${stx_skia_path_levels}")
+        add_test(NAME stx_skia_simd_path_contract COMMAND ${CMAKE_COMMAND}
+            -DWORKLOAD=$<TARGET_FILE:stx_skia_isa_workload_tests>
+            -DBOUNDS=${CMAKE_CURRENT_SOURCE_DIR}/tests/simd_path_bounds.txt
+            -DLEVELS=${stx_skia_path_level_list}
+            -DOUT=${CMAKE_CURRENT_BINARY_DIR} -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/simd_paths.cmake)
+    endif()
     add_executable(stx_skia_swizzle_tests tests/swizzle.cpp)
     target_link_libraries(stx_skia_swizzle_tests PRIVATE stx_skia)
     add_test(NAME stx_skia_swizzle_contract COMMAND stx_skia_swizzle_tests)
@@ -836,7 +851,8 @@ if(STX_SKIA_TESTS)
         target_compile_options(stx_skia_ownership_view_tests PRIVATE -fno-rtti)
     endif()
     # Every corpus program (tests/corpora.txt) takes tests/corpus_tier.cpp's initializer, so
-    # STX_SIMD_LEVEL runs it at that SIMD tier (tools/compare_isa.py --tiers).
+    # STX_SIMD_LEVEL and STX_SIMD_PATH run it at that SIMD tier and path
+    # (tools/compare_isa.py --tiers).
     add_library(stx_skia_corpus_tier OBJECT tests/corpus_tier.cpp)
     target_link_libraries(stx_skia_corpus_tier PRIVATE stx_skia)
     if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
