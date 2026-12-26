@@ -1,5 +1,5 @@
 {
-  "compiler": "Homebrew clang version 22.1.8",
+  "compiler": "gf1 clang version 23.1.7",
   "files": {
     "aa-scan-clip-cuts.raw": "a2e094e0535b1b7aa2571054e5e443514938d4a239bbef4f224e561396caea01",
     "aa-scan-converters.raw": "9d5660ced7bc0db0e08345a58754fff83d301a35d4be9f85d21036e6126f1efe",
