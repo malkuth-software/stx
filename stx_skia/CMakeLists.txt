@@ -145,6 +145,19 @@ if(stx_skia_ml3_units)
     # cmake/prune.cmake compiled the avx2_fma units; dispatch may install them.
     target_compile_definitions(stx_skia PRIVATE STX_SKIA_ML3_UNITS)
 endif()
+# The SIMD path a process runs when nothing requests one (include/stx_skia/simd.hpp, Path). The
+# same cache entry as STXlib's, so the stx root sets both; STX_SIMD_PATH overrides it at run time.
+set(STX_SIMD_DEFAULT_PATH "autovectorized" CACHE STRING
+    "The default SIMD path: autovectorized or intrinsics (STX_SIMD_PATH overrides it at run time)")
+set_property(CACHE STX_SIMD_DEFAULT_PATH PROPERTY STRINGS autovectorized intrinsics)
+if(NOT STX_SIMD_DEFAULT_PATH MATCHES "^(autovectorized|intrinsics)$")
+    message(FATAL_ERROR "STX_SIMD_DEFAULT_PATH must be autovectorized or intrinsics, not "
+        "'${STX_SIMD_DEFAULT_PATH}'")
+endif()
+if(STX_SIMD_DEFAULT_PATH STREQUAL "intrinsics")
+    set_property(SOURCE ${stx_library_root}/src/simd.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+        STX_SKIA_SIMD_DEFAULT_INTRINSICS=1)
+endif()
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     target_compile_options(stx_skia PRIVATE -ffp-contract=off -fno-exceptions -fno-rtti
         -fvisibility=hidden -fvisibility-inlines-hidden -Wno-attributes)
