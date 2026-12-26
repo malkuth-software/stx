@@ -16,8 +16,10 @@ enum class Status : std::uint8_t {
 };
 enum class Recovery : std::uint8_t { strict, resynchronize };
 // automatic uses STXlib's shifted (odd-frequency) FFT for the inverse MDCT. Explicit modes retain the
-// original complex FFT kernels; unavailable CPU modes report unsupported.
-enum class Synthesis : std::uint8_t { automatic, scalar, neon, sse2, avx2 };
+// original complex FFT kernels; unavailable CPU modes report unsupported. wasm128 is the
+// wasm SIMD128 butterfly (wasm builds with SIMD128); autovectorized is portable code the
+// compiler vectorizes, available on every target. Both give the SSE2 butterfly's bits.
+enum class Synthesis : std::uint8_t { automatic, scalar, neon, sse2, avx2, wasm128, autovectorized };
 // The decoder's own storage in the default budget, before the transform's plans.
 inline constexpr std::size_t base_memory_bytes = 128 * 1024 * 1024;
 // The bytes Synthesis::automatic's STXlib FFT plans take for the largest

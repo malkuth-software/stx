@@ -10,10 +10,17 @@
 #if defined(__x86_64__) || defined(_M_X64)
 #include <immintrin.h>
 #endif
+#if defined(__wasm_simd128__)
+#include <wasm_simd128.h>
+#endif
 #include <stxlib/simd.hpp>
 namespace stx_vorbis {
 bool synthesis_available(const Synthesis implementation) noexcept {
     if (implementation == Synthesis::automatic || implementation == Synthesis::scalar) return true;
+    if (implementation == Synthesis::autovectorized) return true;
+#if defined(__wasm_simd128__)
+    if (implementation == Synthesis::wasm128) return true;
+#endif
 #if defined(__aarch64__) || defined(_M_ARM64)
     if (implementation == Synthesis::neon) return true;
 #endif
@@ -113,6 +120,47 @@ void scalar_butterfly(double* const real, double* const imaginary, const double*
     require_butterfly_disjoint(real, imaginary, cosine, sine, half, size);
     butterfly_pass(real, imaginary, cosine, sine, half, size);
 }
+// Overlap rule: require_butterfly_disjoint's. butterfly_pass is a plain counted loop over
+// restricted pointers, with the SSE2 pass's operations in its order (unfused; the build
+// forbids contraction), and the compiler vectorizes it: two lanes of SSE2 on x86-64, NEON on
+// arm64 and f64x2 on wasm. scalar_butterfly runs the same loop; this member names it as the
+// autovectorized path for Synthesis::automatic.
+void autovectorized_butterfly(double* const real, double* const imaginary, const double* const cosine,
+                              const double* const sine, const std::size_t half, const std::size_t size) noexcept {
+    require_butterfly_disjoint(real, imaginary, cosine, sine, half, size);
+    butterfly_pass(real, imaginary, cosine, sine, half, size);
+}
+#if defined(__wasm_simd128__)
+namespace {
+// The SSE2 pass in wasm SIMD128: the same operations, lane for lane.
+// Restricted parameters: no element is reached through two of them
+// (wasm128_butterfly checks it).
+void wasm128_pass(double* STX_VORBIS_RESTRICT const real, double* STX_VORBIS_RESTRICT const imaginary,
+                  const double* STX_VORBIS_RESTRICT const cosine, const double* STX_VORBIS_RESTRICT const sine,
+                  const std::size_t half, const std::size_t size) noexcept {
+    if (half < 2) { scalar_butterfly(real, imaginary, cosine, sine, half, size); return; }
+    for (std::size_t base = 0; base < size; base += 2 * half) {
+        for (std::size_t index = 0; index < half; index += 2) {
+            const std::size_t left = base + index;
+            const std::size_t right = left + half;
+            const v128_t c = wasm_v128_load(cosine + index); const v128_t s = wasm_v128_load(sine + index);
+            const v128_t rr = wasm_v128_load(real + right); const v128_t ri = wasm_v128_load(imaginary + right);
+            const v128_t pr = wasm_f64x2_sub(wasm_f64x2_mul(rr, c), wasm_f64x2_mul(ri, s));
+            const v128_t pi = wasm_f64x2_add(wasm_f64x2_mul(rr, s), wasm_f64x2_mul(ri, c));
+            const v128_t lr = wasm_v128_load(real + left); const v128_t li = wasm_v128_load(imaginary + left);
+            wasm_v128_store(real + left, wasm_f64x2_add(lr, pr)); wasm_v128_store(imaginary + left, wasm_f64x2_add(li, pi));
+            wasm_v128_store(real + right, wasm_f64x2_sub(lr, pr)); wasm_v128_store(imaginary + right, wasm_f64x2_sub(li, pi));
+        }
+    }
+}
+}
+// Overlap rule: require_butterfly_disjoint's.
+void wasm128_butterfly(double* const real, double* const imaginary, const double* const cosine,
+                       const double* const sine, const std::size_t half, const std::size_t size) noexcept {
+    require_butterfly_disjoint(real, imaginary, cosine, sine, half, size);
+    wasm128_pass(real, imaginary, cosine, sine, half, size);
+}
+#endif
 #if defined(__aarch64__) || defined(_M_ARM64)
 namespace {
 // Restricted parameters: no element is reached through two of them
@@ -241,17 +289,62 @@ void avx2_butterfly(double* const real, double* const imaginary, const double* c
 }
 #endif
 #endif
+namespace {
+// The butterfly of Synthesis::automatic (automatic decoding itself runs STXlib's shifted FFT;
+// the butterfly serves the explicit modes' comparisons): the form stxlib::simd::select_variant
+// picks, at STXlib's selected level and path, from the forms this build offers.
+Butterfly automatic_butterfly() noexcept {
+    stxlib::simd::Offer offer{};
+#if defined(__aarch64__) || defined(_M_ARM64) || defined(__x86_64__) || defined(_M_X64) || defined(__wasm_simd128__)
+    offer.intrinsics128 = true;
+#endif
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+    offer.intrinsics_avx2_fma = true;
+#endif
+    offer.autovectorized128 = true;
+    const stxlib::simd::Variant variant = stxlib::simd::select_variant(offer);
+    Butterfly chosen = scalar_butterfly;
+    switch (variant) {
+    case stxlib::simd::Variant::scalar:
+        chosen = scalar_butterfly;
+        break;
+    case stxlib::simd::Variant::intrinsics128:
+#if defined(__aarch64__) || defined(_M_ARM64)
+        chosen = neon_butterfly;
+#elif defined(__x86_64__) || defined(_M_X64)
+        chosen = sse2_butterfly;
+#elif defined(__wasm_simd128__)
+        chosen = wasm128_butterfly;
+#endif
+        break;
+    case stxlib::simd::Variant::intrinsics_avx2_fma:
+#if (defined(__x86_64__) || defined(_M_X64)) && (defined(__clang__) || defined(__GNUC__))
+        chosen = avx2_butterfly;
+#endif
+        break;
+    case stxlib::simd::Variant::autovectorized128:
+    case stxlib::simd::Variant::autovectorized_avx2_fma:
+        chosen = autovectorized_butterfly;
+        break;
+    }
+    return chosen;
+}
+}
 Butterfly select_butterfly(const Synthesis requested) {
     require(synthesis_available(requested), Status::unsupported);
+    if (requested == Synthesis::automatic) return automatic_butterfly();
+    if (requested == Synthesis::autovectorized) return autovectorized_butterfly;
 #if defined(__aarch64__) || defined(_M_ARM64)
-    if (requested == Synthesis::automatic || requested == Synthesis::neon) return neon_butterfly;
+    if (requested == Synthesis::neon) return neon_butterfly;
 #endif
 #if defined(__x86_64__) || defined(_M_X64)
 #if defined(__clang__) || defined(__GNUC__)
-    if ((requested == Synthesis::automatic && synthesis_available(Synthesis::avx2)) || requested == Synthesis::avx2)
-        return avx2_butterfly;
+    if (requested == Synthesis::avx2) return avx2_butterfly;
 #endif
-    if (requested == Synthesis::automatic || requested == Synthesis::sse2) return sse2_butterfly;
+    if (requested == Synthesis::sse2) return sse2_butterfly;
+#endif
+#if defined(__wasm_simd128__)
+    if (requested == Synthesis::wasm128) return wasm128_butterfly;
 #endif
     return scalar_butterfly;
 }
