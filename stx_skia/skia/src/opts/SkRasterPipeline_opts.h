@@ -99,16 +99,6 @@ struct StageContext {
     }
 };
 
-// stx: two more forms (include/stx_skia/simd.hpp, Path; docs/ISA_PROFILES.md, "SIMD paths"):
-// * SKRP_CPU_AUTOVEC, the autovectorized form, in SkOpts_SetTarget.h's autovec regions
-//   (STX_SKIA_AUTOVEC): portable clang vectors of STX_SKIA_AUTOVEC_LANES lanes in highp (4, or 8
-//   in autovec_ml3) and twice that in lowp, written in SkRasterPipeline_autovec.inc and
-//   SkRasterPipeline_autovec_lowp.inc with no intrinsic;
-// * SKRP_CPU_WASM128, wasm's SIMD128 intrinsics, 4 lanes highp and 8 lowp, in
-//   SkRasterPipeline_wasm128.inc and SkRasterPipeline_wasm128_lowp.inc. wasm's baseline unit
-//   takes it when both files exist, and otherwise the scalar stages.
-// Both give the bits of SSE2's block (x86-64's vector128) on x86-64 and wasm, and of NEON's on
-// arm64, or stay within tests/simd_path_bounds.txt.
 #if defined(SKRP_CPU_SCALAR) || defined(SKRP_CPU_NEON) || defined(SKRP_CPU_AVX2) || \
         defined(SKRP_CPU_ML4) || defined(SKRP_CPU_AVX) || defined(SKRP_CPU_SSE41) || \
         defined(SKRP_CPU_SSE2) || defined(SKRP_CPU_WASM128) || defined(SKRP_CPU_AUTOVEC)
@@ -116,11 +106,11 @@ struct StageContext {
 #elif !defined(__clang__) && !defined(__GNUC__)
     #define SKRP_CPU_SCALAR
 #elif defined(STX_SKIA_AUTOVEC)
+    // stx_skia's autovectorized units (SkOpts_SetTarget.h): portable vectors, no intrinsics.
     #define SKRP_CPU_AUTOVEC
 #elif defined(SK_ARM_HAS_NEON)
     #define SKRP_CPU_NEON
-#elif defined(SK_CPU_WASM_SIMD128) && __has_include("src/opts/SkRasterPipeline_wasm128.inc") && \
-        __has_include("src/opts/SkRasterPipeline_wasm128_lowp.inc")
+#elif defined(SK_CPU_WASM_SIMD128)
     #define SKRP_CPU_WASM128
 #elif SK_CPU_X64_LEVEL >= SK_CPU_X64_LEVEL_ML4
     #define SKRP_CPU_ML4
@@ -140,18 +130,14 @@ struct StageContext {
     #define SKRP_CPU_SCALAR
 #endif
 
-// The forms whose bodies live in section files: their lowp hooks (below, "Section hooks").
+// The sections whose highp block and lowp hooks live in their own files (included below).
 #if defined(SKRP_CPU_WASM128) || defined(SKRP_CPU_AUTOVEC)
     #define SKRP_SECTION_HOOKS
 #endif
 
-#if defined(SKRP_CPU_SCALAR)
-    #include <math.h>
-#elif defined(SKRP_CPU_AUTOVEC)
-    // No intrinsic header: the autovectorized form uses clang's vector extensions only.
+#if defined(SKRP_CPU_SCALAR) || defined(SKRP_CPU_AUTOVEC)
     #include <math.h>
 #elif defined(SKRP_CPU_WASM128)
-    #include <math.h>
     #include <wasm_simd128.h>
 #elif defined(SKRP_CPU_NEON)
     #include <arm_neon.h>
@@ -177,7 +163,8 @@ struct StageContext {
 //   architecturally defined: Intel and AMD return different bits for the same input, so pixels
 //   would depend on the CPU that drew them. Division is correctly
 //   rounded everywhere, and equals the scalar reference's 1.0f / v. NEON's estimates
-//   (vrecpe, vrsqrte) are defined by the architecture and stay.
+//   (vrecpe, vrsqrte) are defined by the architecture and stay. wasm SIMD128 divides as x86
+//   does (its estimates exist only in relaxed SIMD, whose results depend on the engine).
 
 namespace SK_OPTS_NS {
 #if defined(SKRP_CPU_SCALAR)
@@ -1600,14 +1587,11 @@ namespace SK_OPTS_NS {
     }
 
 #elif defined(SKRP_CPU_AUTOVEC)
-    // The SSE2 block's list in portable vectors (F, I32, U64, U32, U16, U8; min, max, mad, nmad,
-    // abs_, floor_, ceil_, rcp_approx, rcp_precise, rsqrt_approx, sqrt_, iround, round, pack,
-    // if_then_else, any, all, gather, gather_unaligned, scatter_masked, load2/store2,
-    // load4/store4, and optionally div_fn), plus section_from_half and section_to_half on arm64.
     #include "src/opts/SkRasterPipeline_autovec.inc"
+
 #elif defined(SKRP_CPU_WASM128)
-    // The SSE2 block's list in <wasm_simd128.h> intrinsics.
     #include "src/opts/SkRasterPipeline_wasm128.inc"
+
 #endif
 
 // Helpers to do scalar -> vector promotion on GCC (clang does this automatically)
@@ -1668,7 +1652,13 @@ static constexpr F F0 = F_(0.0f),
 #else
     SI F   cast  (U32 v) { return      __builtin_convertvector(bit_cast_lanes<I32>(v),   F); }
     SI F   cast64(U64 v) { return      __builtin_convertvector(     v,   F); }
+#if defined(SKRP_CPU_WASM128)
+    // cvttps2dq's 0x80000000 for NaN and out-of-range lanes, as on x86, where wasm's
+    // conversion saturates.
+    SI U32 trunc_(F   v) { return bit_cast_lanes<U32>(cvtt_epi32(v)); }
+#else
     SI U32 trunc_(F   v) { return bit_cast_lanes<U32>(__builtin_convertvector(     v, I32)); }
+#endif
     SI U32 expand(U16 v) { return      __builtin_convertvector(     v, U32); }
     SI U32 expand(U8  v) { return      __builtin_convertvector(     v, U32); }
 #endif
@@ -1727,7 +1717,7 @@ SI F from_half(U16 h) {
     return vcvt_f32_f16(bit_cast_lanes<float16x4_t>(h));
 
 #elif defined(SKRP_CPU_AUTOVEC) && defined(SK_CPU_ARM64)
-    // NEON's hardware conversion, in portable code (SkRasterPipeline_autovec.inc).
+    // NEON's hardware conversion, from the autovectorized section.
     return section_from_half(h);
 
 #elif defined(SKRP_CPU_ML4)
@@ -1756,6 +1746,7 @@ SI U16 to_half(F f) {
     return bit_cast_lanes<U16>(vcvt_f16_f32(f));
 
 #elif defined(SKRP_CPU_AUTOVEC) && defined(SK_CPU_ARM64)
+    // NEON's hardware conversion, from the autovectorized section.
     return section_to_half(f);
 
 #elif defined(SKRP_CPU_ML4)
@@ -1827,8 +1818,8 @@ static void restore_memory_contexts(
         (defined(SKRP_CPU_AVX2) && defined(STX_SKIA_ML3_VECTOR128_ROUNDING)) || \
         defined(SKRP_CPU_WASM128) || (defined(SKRP_CPU_AUTOVEC) && !defined(SK_CPU_ARM64))
     // In scalar and SSE2 mode, we always use precise math so we can have more predictable results.
+    // The wasm section and the x86 autovectorized sections give the SSE2 bits, so they do too.
     // Chrome will use the SSE2 implementation when --disable-skia-runtime-opts is set. (b/40042946)
-    // stx: wasm and the x86-64 autovectorized forms round as SSE2 does.
     SI F rcp_fast(F v) { return rcp_precise(v); }
     SI F rsqrt(F v)    { return rcp_precise(sqrt_(v)); }
 #else
@@ -1859,9 +1850,10 @@ static constexpr size_t N = sizeof(F) / sizeof(float);
     // System V ABI passes all eight in registers.
     #define ABI __attribute__((sysv_abi))
     #define SKRP_NARROW_STAGES 0
-#elif defined(__x86_64__) || defined(SK_CPU_ARM64) || defined(SK_CPU_LOONGARCH) || defined(__wasm__)
-    // These platforms are ideal for wider stages, and their default ABI is ideal.
-    // stx: wasm passes v128 arguments by value, as locals, so it takes the wide stages too.
+#elif defined(__x86_64__) || defined(SK_CPU_ARM64) || defined(SK_CPU_LOONGARCH) || \
+        defined(__wasm__)
+    // These platforms are ideal for wider stages, and their default ABI is ideal. wasm passes
+    // every argument, v128 included, by value.
     #define ABI
     #define SKRP_NARROW_STAGES 0
 #else
@@ -4659,7 +4651,7 @@ namespace lowp {
 #if defined(SKRP_CPU_SCALAR) || defined(SK_ENABLE_OPTIMIZE_SIZE) || \
         defined(SK_DISABLE_LOWP_RASTER_PIPELINE)
     // We don't bother generating the lowp stages if we are:
-    //   - ... in scalar mode (MSVC, old clang, etc...)
+    //   - ... in scalar mode (MSVC, old clang, wasm without SIMD128, etc...)
     //   - ... trying to save code size
     //   - ... explicitly disabling it. This is currently used by Flutter and Google3.
     //
@@ -4702,6 +4694,41 @@ using F   = V<float   >;
 
 static constexpr size_t N = sizeof(U16) / sizeof(uint16_t);
 
+#if defined(SKRP_SECTION_HOOKS)
+// The section hooks. The selected section's lowp file (SkRasterPipeline_wasm128_lowp.inc or
+// SkRasterPipeline_autovec_lowp.inc, included at the end of this namespace) defines every one,
+// and the gate of the function named after it calls it; a hook may call the gate's
+// generic_<name>, the form the x86-64 SSE2 stages run where they have no intrinsics. The gates
+// are the lowp functions with an SSE2, SSE4.1, AVX, AVX2, ML4 or NEON branch: div255,
+// div255_accurate, max_intr and min_intr (F, I32 and U16), rcp_precise, sqrt_, floor_,
+// scaled_mult, gather and gather_unaligned, from_8888, load_8888_, store_8888_, load_88_,
+// store_88_ and gradient_lookup. The ML4 broadcasts of min, max, min_intr and max_intr take
+// the generic form, which calls the hooked functions.
+SI U16 section_div255(U16 v);
+SI U16 section_div255_accurate(U16 v);
+SI F   section_max_intr(F x, F y);
+SI F   section_min_intr(F x, F y);
+SI I32 section_max_intr(I32 x, I32 y);
+SI I32 section_min_intr(I32 x, I32 y);
+SI U16 section_max_intr(U16 x, U16 y);
+SI U16 section_min_intr(U16 x, U16 y);
+SI F   section_rcp_precise(F x);
+SI F   section_sqrt(F x);
+SI F   section_floor(F x);
+SI I16 section_scaled_mult(I16 a, I16 b);
+template <typename V, typename T>
+SI V section_gather(const T* ptr, U32 ix);
+template <typename V, typename T>
+SI V section_gather_unaligned(const T* ptr, U32 ix);
+SI void section_from_8888(U32 rgba, U16* r, U16* g, U16* b, U16* a);
+SI void section_load_8888_(const uint32_t* ptr, U16* r, U16* g, U16* b, U16* a);
+SI void section_store_8888_(uint32_t* ptr, U16 r, U16 g, U16 b, U16 a);
+SI void section_load_88_(const uint16_t* ptr, U16* r, U16* g);
+SI void section_store_88_(uint16_t* ptr, U16 r, U16 g);
+SI void section_gradient_lookup(const SkRasterPipelineContexts::GradientCtx* c, U32 idx, F t,
+                                U16* r, U16* g, U16* b, U16* a);
+#endif
+
 // Promotion helpers (for GCC)
 #if defined(__clang__)
 SI constexpr U16 U16_(uint16_t x) { return x; }
@@ -4717,53 +4744,6 @@ SI constexpr F   F_  (float    x) { return x - F  (); }
 
 static constexpr U16 U16_0   = U16_(0),
                      U16_255 = U16_(255);
-
-// Section hooks (stx). Under SKRP_CPU_WASM128 and SKRP_CPU_AUTOVEC, every lowp function below
-// whose gate has an SSE2, SSE4.1, AVX, AVX2, ML4 or NEON branch calls its hook, defined in
-// SkRasterPipeline_<form>_lowp.inc (included at the end of this namespace). Each hook has its
-// gated function's signature and gives the bits of that function's SSE2 form (on x86-64 and
-// wasm) or NEON form (arm64 autovec); where the SSE2 form is the generic one, the hook may call
-// generic_<name>, the gate's portable body, defined just above the gated function.
-// The gates (every #if or #elif in namespace lowp that tests SKRP_CPU_*, SK_CPU_ARM64,
-// SK_ARM_HAS_NEON or SK_CPU_X64_LEVEL):
-//   div255, div255_accurate                  NEON
-//   min_intr, max_intr (F, I32, U16)         ML4, AVX2, SSE2/SSE4.1/AVX
-//   rcp_precise, sqrt_                       ML4, AVX2, SSE2/SSE4.1/AVX, NEON
-//   floor_                                   NEON (arm64), ML4, AVX2, SSE4.1/AVX
-//   scaled_mult                              ML4, AVX2, SSE4.1/AVX, NEON
-//   gather, gather_unaligned                 ML4, AVX2, NEON
-//   from_8888                                ML4 (and AVX2's lane swap in the generic body)
-//   load_8888_, store_8888_, load_88_, store_88_   NEON
-//   gradient_lookup                          AVX2
-// Not hooked: the ML4 broadcasts of min, max, min_intr and max_intr against a float or int (their
-// other branch is the broadcast itself), from_8888_cast_U16 (reached only from from_8888's
-// generic body), and the LoongArch-only gates. generic_gather, generic_gather_unaligned and
-// generic_sqrt are the 8-lane forms.
-#if defined(SKRP_SECTION_HOOKS)
-SI U16 section_div255(U16 v);
-SI U16 section_div255_accurate(U16 v);
-SI F section_max_intr(F x, F y);
-SI F section_min_intr(F x, F y);
-SI I32 section_max_intr(I32 x, I32 y);
-SI I32 section_min_intr(I32 x, I32 y);
-SI U16 section_max_intr(U16 x, U16 y);
-SI U16 section_min_intr(U16 x, U16 y);
-SI F section_rcp_precise(F x);
-SI F section_sqrt(F x);
-SI F section_floor(F x);
-SI I16 section_scaled_mult(I16 a, I16 b);
-template <typename V, typename T>
-SI V section_gather(const T* ptr, U32 ix);
-template <typename V, typename T>
-SI V section_gather_unaligned(const T* ptr, U32 ix);
-SI void section_from_8888(U32 rgba, U16* r, U16* g, U16* b, U16* a);
-SI void section_load_8888(const uint32_t* ptr, U16* r, U16* g, U16* b, U16* a);
-SI void section_store_8888(uint32_t* ptr, U16 r, U16 g, U16 b, U16 a);
-SI void section_load_88(const uint16_t* ptr, U16* r, U16* g);
-SI void section_store_88(uint16_t* ptr, U16 r, U16 g);
-SI void section_gradient_lookup(const SkRasterPipelineContexts::GradientCtx* c, U32 idx, F t,
-                                U16* r, U16* g, U16* b, U16* a);
-#endif
 
 // Once again, some platforms benefit from a restricted Stage calling convention,
 // but others can pass tons and tons of registers and we're happy to exploit that.
@@ -5131,12 +5111,20 @@ SI F nmad(float f, F     m, F     a) { return nmad(F_(f),    m ,    a ); }
 SI F nmad(float f, F     m, float a) { return nmad(F_(f),    m , F_(a)); }
 SI F nmad(float f, float m, F     a) { return nmad(F_(f), F_(m),    a ); }
 
+#if defined(SKRP_CPU_WASM128)
+// The highp section's trunc_ per half: cvttps2dq's value for NaN and out-of-range lanes.
+SI U32 trunc_(F x) {
+    SK_OPTS_NS::F lo;
+    SK_OPTS_NS::F hi;
+    split(x, &lo, &hi);
+    return join<U32>(SK_OPTS_NS::trunc_(lo), SK_OPTS_NS::trunc_(hi));
+}
+#else
 SI U32 trunc_(F x) { return bit_cast_lanes<U32>(cast<I32>(x)); }
+#endif
 
 // 1/x: IEEE division on x86 (the notes at the top), an estimate and Newton-Raphson steps elsewhere.
-SI F generic_rcp_precise(F x) {
-    return 1.0f / x;
-}
+SI F generic_rcp_precise(F x) { return 1.0f / x; }
 SI F rcp_precise(F x) {
 #if defined(SKRP_CPU_ML4)
     return _mm512_div_ps(_mm512_set1_ps(1.0f), x);  // not rcp14 (the notes at the top)
@@ -5178,11 +5166,13 @@ SI float32x4_t sqrt_neon(float32x4_t v) {
     return v*est;
 }
 #endif
+// sqrtf per lane, at either lowp width.
 SI F generic_sqrt(F x) {
-    return F{
-        sqrtf(x[0]), sqrtf(x[1]), sqrtf(x[2]), sqrtf(x[3]),
-        sqrtf(x[4]), sqrtf(x[5]), sqrtf(x[6]), sqrtf(x[7]),
-    };
+    F roots = x;
+    for (size_t i = 0; i < N; ++i) {
+        roots[i] = sqrtf(x[i]);
+    }
+    return roots;
 }
 SI F sqrt_(F x) {
 #if defined(SKRP_CPU_ML4)
@@ -5611,12 +5601,19 @@ SI void store(T* ptr, V v) {
     memcpy(ptr, &v, sizeof(v));
 }
 
+// One element per lane, at either lowp width.
 template <typename V, typename T>
 SI V generic_gather(const T* ptr, U32 ix) {
-    return V{ ptr[ix[ 0]], ptr[ix[ 1]], ptr[ix[ 2]], ptr[ix[ 3]],
-              ptr[ix[ 4]], ptr[ix[ 5]], ptr[ix[ 6]], ptr[ix[ 7]], };
+    if constexpr (N == 16) {
+        return V{ ptr[ix[ 0]], ptr[ix[ 1]], ptr[ix[ 2]], ptr[ix[ 3]],
+                  ptr[ix[ 4]], ptr[ix[ 5]], ptr[ix[ 6]], ptr[ix[ 7]],
+                  ptr[ix[ 8]], ptr[ix[ 9]], ptr[ix[10]], ptr[ix[11]],
+                  ptr[ix[12]], ptr[ix[13]], ptr[ix[14]], ptr[ix[15]], };
+    } else {
+        return V{ ptr[ix[ 0]], ptr[ix[ 1]], ptr[ix[ 2]], ptr[ix[ 3]],
+                  ptr[ix[ 4]], ptr[ix[ 5]], ptr[ix[ 6]], ptr[ix[ 7]], };
+    }
 }
-
 template <typename V, typename T>
 SI V generic_gather_unaligned(const T* ptr, U32 ix) {
     return generic_gather<V, T>(ptr, ix);
@@ -5760,30 +5757,15 @@ SI V generic_gather_unaligned(const T* ptr, U32 ix) {
 #endif
 
 SI void generic_from_8888(U32 rgba, U16* r, U16* g, U16* b, U16* a) {
-    #if defined(SKRP_CPU_AVX2)
-        // Swap the middle 128-bit lanes to make _mm256_packus_epi32() in cast_U16() work out nicely.
-        __m256i _01;
-        __m256i _23;
-        split(rgba, &_01, &_23);
-        __m256i _02 = _mm256_permute2x128_si256(_01,_23, 0x20),
-                _13 = _mm256_permute2x128_si256(_01,_23, 0x31);
-        rgba = join<U32>(_02, _13);
-    #elif defined(SKRP_CPU_LASX)
-        __m256i _01, _23;
-        split(rgba, &_01, &_23);
-        __m256i _02 = __lasx_xvpermi_q(_01, _23, 0x02),
-                _13 = __lasx_xvpermi_q(_01, _23, 0x13);
-        rgba = join<U32>(_02, _13);
-    #endif
-
     *r = from_8888_cast_U16(rgba & 65535) & 255;
     *g = from_8888_cast_U16(rgba & 65535) >>  8;
     *b = from_8888_cast_U16(rgba >>   16) & 255;
     *a = from_8888_cast_U16(rgba >>   16) >>  8;
 }
-
 SI void from_8888(U32 rgba, U16* r, U16* g, U16* b, U16* a) {
-#if defined(SKRP_CPU_ML4)
+#if defined(SKRP_SECTION_HOOKS)
+    section_from_8888(rgba, r, g, b, a);
+#elif defined(SKRP_CPU_ML4)
     // Turns [0xAABBGGRR, 0xAABBGGRR, 0xAABBGGRR, ... 13 more times] to
     //       [0xGGRR, 0xGGRR, 0xGGRR, ...]
     U16 rg = bit_cast_lanes<U16>(_mm512_cvtepi32_epi16(bit_cast_lanes<__m512i>(rgba)));
@@ -5805,14 +5787,28 @@ SI void from_8888(U32 rgba, U16* r, U16* g, U16* b, U16* a) {
     *g = __lsx_vsrli_h(rg, 8);
     *b = __lsx_vand_v(ba, mask_00ff);
     *a = __lsx_vsrli_h(ba, 8);
-#elif defined(SKRP_SECTION_HOOKS)
-    section_from_8888(rgba, r, g, b, a);
 #else
+    #if defined(SKRP_CPU_AVX2)
+        // Swap the middle 128-bit lanes to make _mm256_packus_epi32() in cast_U16() work out nicely.
+        __m256i _01;
+        __m256i _23;
+        split(rgba, &_01, &_23);
+        __m256i _02 = _mm256_permute2x128_si256(_01,_23, 0x20),
+                _13 = _mm256_permute2x128_si256(_01,_23, 0x31);
+        rgba = join<U32>(_02, _13);
+    #elif defined(SKRP_CPU_LASX)
+        __m256i _01, _23;
+        split(rgba, &_01, &_23);
+        __m256i _02 = __lasx_xvpermi_q(_01, _23, 0x02),
+                _13 = __lasx_xvpermi_q(_01, _23, 0x13);
+        rgba = join<U32>(_02, _13);
+    #endif
+
     generic_from_8888(rgba, r, g, b, a);
 #endif
 }
 
-SI void generic_load_8888(const uint32_t* ptr, U16* r, U16* g, U16* b, U16* a) {
+SI void generic_load_8888_(const uint32_t* ptr, U16* r, U16* g, U16* b, U16* a) {
     from_8888(load<U32>(ptr), r,g,b,a);
 }
 SI void load_8888_(const uint32_t* ptr, U16* r, U16* g, U16* b, U16* a) {
@@ -5823,12 +5819,12 @@ SI void load_8888_(const uint32_t* ptr, U16* r, U16* g, U16* b, U16* a) {
     *b = cast<U16>(rgba.val[2]);
     *a = cast<U16>(rgba.val[3]);
 #elif defined(SKRP_SECTION_HOOKS)
-    section_load_8888(ptr, r, g, b, a);
+    section_load_8888_(ptr, r, g, b, a);
 #else
-    generic_load_8888(ptr, r, g, b, a);
+    generic_load_8888_(ptr, r, g, b, a);
 #endif
 }
-SI void generic_store_8888(uint32_t* ptr, U16 r, U16 g, U16 b, U16 a) {
+SI void generic_store_8888_(uint32_t* ptr, U16 r, U16 g, U16 b, U16 a) {
     r = min(r, 255);
     g = min(g, 255);
     b = min(b, 255);
@@ -5838,7 +5834,9 @@ SI void generic_store_8888(uint32_t* ptr, U16 r, U16 g, U16 b, U16 a) {
              | cast<U32>(b | (a<<8)) << 16);
 }
 SI void store_8888_(uint32_t* ptr, U16 r, U16 g, U16 b, U16 a) {
-#if defined(SKRP_CPU_LSX)
+#if defined(SKRP_SECTION_HOOKS)
+    section_store_8888_(ptr, r, g, b, a);
+#elif defined(SKRP_CPU_LSX)
     __m128i mask = __lsx_vreplgr2vr_h(255);
     r = __lsx_vmin_hu(r, mask);
     g = __lsx_vmin_hu(g, mask);
@@ -5874,10 +5872,8 @@ SI void store_8888_(uint32_t* ptr, U16 r, U16 g, U16 b, U16 a) {
         cast<U8>(a),
     }};
     vst4_u8(reinterpret_cast<uint8_t*>((ptr)), rgba);
-#elif defined(SKRP_SECTION_HOOKS)
-    section_store_8888(ptr, r, g, b, a);
 #else
-    generic_store_8888(ptr, r, g, b, a);
+    generic_store_8888_(ptr, r, g, b, a);
 #endif
 }
 
@@ -6036,7 +6032,7 @@ SI void from_88(U16 rg, U16* r, U16* g) {
     *g = (rg >> 8);
 }
 
-SI void generic_load_88(const uint16_t* ptr, U16* r, U16* g) {
+SI void generic_load_88_(const uint16_t* ptr, U16* r, U16* g) {
     from_88(load<U16>(ptr), r,g);
 }
 SI void load_88_(const uint16_t* ptr, U16* r, U16* g) {
@@ -6045,13 +6041,13 @@ SI void load_88_(const uint16_t* ptr, U16* r, U16* g) {
     *r = cast<U16>(rg.val[0]);
     *g = cast<U16>(rg.val[1]);
 #elif defined(SKRP_SECTION_HOOKS)
-    section_load_88(ptr, r, g);
+    section_load_88_(ptr, r, g);
 #else
-    generic_load_88(ptr, r, g);
+    generic_load_88_(ptr, r, g);
 #endif
 }
 
-SI void generic_store_88(uint16_t* ptr, U16 r, U16 g) {
+SI void generic_store_88_(uint16_t* ptr, U16 r, U16 g) {
     r = min(r, 255);
     g = min(g, 255);
 
@@ -6068,9 +6064,9 @@ SI void store_88_(uint16_t* ptr, U16 r, U16 g) {
     }};
     vst2_u8(reinterpret_cast<uint8_t*>((ptr)), rg);
 #elif defined(SKRP_SECTION_HOOKS)
-    section_store_88(ptr, r, g);
+    section_store_88_(ptr, r, g);
 #else
-    generic_store_88(ptr, r, g);
+    generic_store_88_(ptr, r, g);
 #endif
 }
 
@@ -6396,19 +6392,8 @@ SI void round_F_to_U16(F R, F G, F B, F A, U16* r, U16* g, U16* b, U16* a) {
     *a = round_color_to_U16(A);  // we assume alpha is already in [0,1].
 }
 
-// Each lane's stop factors and biases, gathered by stop index.
-SI void gather_gradient_stops(const SkRasterPipelineContexts::GradientCtx* c, U32 idx,
-                              F* fr, F* fg, F* fb, F* fa, F* br, F* bg, F* bb, F* ba) {
-    *fr = gather<F>((*c).factors[0], idx);
-    *fg = gather<F>((*c).factors[1], idx);
-    *fb = gather<F>((*c).factors[2], idx);
-    *fa = gather<F>((*c).factors[3], idx);
-    *br = gather<F>((*c).biases[0], idx);
-    *bg = gather<F>((*c).biases[1], idx);
-    *bb = gather<F>((*c).biases[2], idx);
-    *ba = gather<F>((*c).biases[3], idx);
-}
-
+// The generic gather of gradient_lookup below, for the section hooks. gradient_lookup keeps its
+// own copy, so the x86 and NEON stages compile as they did.
 SI void generic_gradient_lookup(const SkRasterPipelineContexts::GradientCtx* c,
                                 U32 idx,
                                 F t,
@@ -6416,15 +6401,14 @@ SI void generic_gradient_lookup(const SkRasterPipelineContexts::GradientCtx* c,
                                 U16* g,
                                 U16* b,
                                 U16* a) {
-    F fr;
-    F fg;
-    F fb;
-    F fa;
-    F br;
-    F bg;
-    F bb;
-    F ba;
-    gather_gradient_stops(c, idx, &fr, &fg, &fb, &fa, &br, &bg, &bb, &ba);
+    F fr = gather<F>((*c).factors[0], idx);
+    F fg = gather<F>((*c).factors[1], idx);
+    F fb = gather<F>((*c).factors[2], idx);
+    F fa = gather<F>((*c).factors[3], idx);
+    F br = gather<F>((*c).biases[0], idx);
+    F bg = gather<F>((*c).biases[1], idx);
+    F bb = gather<F>((*c).biases[2], idx);
+    F ba = gather<F>((*c).biases[3], idx);
     round_F_to_U16(mad(t, fr, br),
                    mad(t, fg, bg),
                    mad(t, fb, bb),
@@ -6441,9 +6425,7 @@ SI void gradient_lookup(const SkRasterPipelineContexts::GradientCtx* c,
                         U16* a) {
 #if defined(SKRP_SECTION_HOOKS)
     section_gradient_lookup(c, idx, t, r, g, b, a);
-#elif defined(SKRP_CPU_AVX2) || defined(SKRP_CPU_LASX) || defined(SKRP_CPU_LSX)
-    // A permute of the first stops' factors and biases where they fit one register, else the
-    // generic gathers.
+#else
     F fr;
     F fg;
     F fb;
@@ -6521,15 +6503,20 @@ SI void gradient_lookup(const SkRasterPipelineContexts::GradientCtx* c,
     } else
 #endif
     {
-        gather_gradient_stops(c, idx, &fr, &fg, &fb, &fa, &br, &bg, &bb, &ba);
+        fr = gather<F>((*c).factors[0], idx);
+        fg = gather<F>((*c).factors[1], idx);
+        fb = gather<F>((*c).factors[2], idx);
+        fa = gather<F>((*c).factors[3], idx);
+        br = gather<F>((*c).biases[0], idx);
+        bg = gather<F>((*c).biases[1], idx);
+        bb = gather<F>((*c).biases[2], idx);
+        ba = gather<F>((*c).biases[3], idx);
     }
     round_F_to_U16(mad(t, fr, br),
                    mad(t, fg, bg),
                    mad(t, fb, bb),
                    mad(t, fa, ba),
                    r,g,b,a);
-#else
-    generic_gradient_lookup(c, idx, t, r, g, b, a);
 #endif
 }
 
@@ -7099,7 +7086,7 @@ static constexpr std::array<LowpStageEntry, kNumRasterPipelineLowpOps> kLowpStag
 }};
 static_assert(stages_in_op_order(kLowpStages));
 
-// The section hooks' definitions (above, "Section hooks").
+// The section hooks (the prototypes after the lowp types).
 #if defined(SKRP_CPU_AUTOVEC)
     #include "src/opts/SkRasterPipeline_autovec_lowp.inc"
 #elif defined(SKRP_CPU_WASM128)
