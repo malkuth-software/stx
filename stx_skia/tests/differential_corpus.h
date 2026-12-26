@@ -46,6 +46,16 @@ inline void append(Output& output, double value) {
     output.bytes.insert(output.bytes.end(), raw, raw + sizeof(double));
 }
 
+// A size_t count is written as 8 bytes on every target, so a record does not depend on the
+// width of size_t (4 bytes on wasm32). On the 64-bit targets the bytes are the ones the
+// template writes. The layouts that do depend on it are listed in tests/layout_corpora.txt.
+inline void append(Output& output, std::size_t value) {
+    const uint64_t written = static_cast<uint64_t>(value);
+    uint8_t raw[sizeof(uint64_t)] = {};
+    std::memcpy(raw, &written, sizeof(uint64_t));
+    output.bytes.insert(output.bytes.end(), raw, raw + sizeof(uint64_t));
+}
+
 inline void append_bool(Output& output, bool value) {
     const uint8_t byte = value ? 1 : 0;
     output.bytes.push_back(byte);

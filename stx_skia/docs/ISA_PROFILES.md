@@ -174,8 +174,9 @@ selected level:
   double before computing pixel coordinates.
   `tools/compare_isa.py --tiers` runs every corpus program at each
   tier on each path and requires the same bytes from all of them.
-  `tools/check_corpora.py <tree> --host linux-x86_64` holds a wasm build's corpora to x86-64's
-  record. Running GUI.Forms' raster tests with `STX_SIMD_PATH=intrinsics` and
+  `tools/check_corpora.py <tree> --host wasm32` holds a wasm build's corpora to
+  `recorded/wasm32/`, and `tools/check_records.py` holds every host's record to every other's
+  outside the layout files (below). Running GUI.Forms' raster tests with `STX_SIMD_PATH=intrinsics` and
   `=autovectorized` covers both paths there, as `STX_SIMD_LEVEL` covers the tiers.
 
 ## The workload
@@ -230,7 +231,11 @@ they are the same bits on every architecture, compiler and C library too (PROVEN
 "Transcendental functions"). STXlib compiles in its own tree with its own flags, so the
 scalar profile's flags do not reach it and every profile computes the same values with it.
 Outputs that are not pixels can still differ between targets:
-- **Allocation layouts:** `max_align_t`, block sizes and the width of `size_t`.
+- **Memory layouts:** pointer size, `alignof(std::max_align_t)` and each C library's malloc
+  size classes. `tests/layout_corpora.txt` names the seven corpus files that record them, and
+  why; each host keeps its own record of those (`recorded/<host>/`, and `recorded/wasm32/` for
+  WebAssembly). Every other corpus file has the same digest in every host's record, which
+  `tools/check_records.py` checks. A `size_t` count is written as 8 bytes on every target.
 - **The sign of a NaN** an operation produces, which IEEE 754 leaves to the target: x86-64
   produces a negative NaN, arm64 a positive one, and wasm takes the machine's. No record holds
   a NaN: the corpus writers (`tests/differential_corpus.h`) write every NaN float or double as

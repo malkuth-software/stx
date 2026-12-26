@@ -57,17 +57,26 @@ void trace_write(const Output& output, const uint8_t* raw, size_t size, const Wh
 
 template <typename T>
 void append(Output& output, const T& value, const Where where = Where::current()) {
-    // No NaN in a record (tests/differential_corpus.h): a NaN float or double is written as +0.
-    T written = value;
-    if constexpr (std::is_floating_point_v<T>) {
-        if (value != value) {
-            written = T{0};
+    // As tests/differential_corpus.h writes: no NaN in a record (a NaN float or double is
+    // written as +0), and a size_t count as 8 bytes on every target.
+    if constexpr (std::is_same_v<T, std::size_t>) {
+        const uint64_t wide = static_cast<uint64_t>(value);
+        uint8_t raw[sizeof(uint64_t)] = {};
+        std::memcpy(raw, &wide, sizeof(uint64_t));
+        trace_write(output, raw, sizeof(uint64_t), where);
+        output.bytes.insert(output.bytes.end(), raw, raw + sizeof(uint64_t));
+    } else {
+        T written = value;
+        if constexpr (std::is_floating_point_v<T>) {
+            if (value != value) {
+                written = T{0};
+            }
         }
+        uint8_t raw[sizeof(T)] = {};
+        std::memcpy(raw, &written, sizeof(T));
+        trace_write(output, raw, sizeof(T), where);
+        output.bytes.insert(output.bytes.end(), raw, raw + sizeof(T));
     }
-    uint8_t raw[sizeof(T)] = {};
-    std::memcpy(raw, &written, sizeof(T));
-    trace_write(output, raw, sizeof(T), where);
-    output.bytes.insert(output.bytes.end(), raw, raw + sizeof(T));
 }
 
 void append_bool(Output& output, bool value, const Where where = Where::current()) {

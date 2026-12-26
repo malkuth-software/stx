@@ -1,0 +1,11 @@
+# Corpus files whose bytes depend on the target's memory layout, one per line: the file, then
+# why. Each host keeps its own record of these (recorded/<host>/corpora.json, and
+# recorded/wasm32/ for WebAssembly); every other corpus file must have the same digest in every
+# host's record (tools/check_records.py).
+arena-core.raw the bytes left in each SkArenaAlloc block, after footers of pointer size
+arena-core-layout.raw the same, and offsets in caller storage, for arrays that also count their constructed elements
+block-list-core.raw SkBlockAllocator's block headers and available bytes, which follow pointer size and alignof(std::max_align_t) (16 on Linux, 8 on Apple arm64, MSVC and wasm)
+buffer-core.raw SkDataTable's directory, whose entries hold a pointer and a uintptr_t
+tarray-core-capacity.raw TArray's exact capacities, which the allocator's usable size rounds (each C library's malloc size classes)
+mask-cache.raw SkResourceCache's total bytes used, which counts each cached record's own size, pointers included
+vertices.raw SkVertices::approximateSize, sizeof(SkVertices) with its pointers, plus its arrays

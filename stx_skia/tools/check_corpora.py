@@ -12,10 +12,11 @@ tree instead. A deliberate change to a corpus is recorded again in the same comm
 message says which files changed and why.
 
 --host <key> compares the tree against another host's record, recorded/<key>/corpora.json,
-instead of this host's: a build whose own record would be a second copy of another host's
-corpora is held to that host's. A wasm build's corpora are checked with --host linux-x86_64:
-SSE2 and wasm SIMD128 are both IEEE, unfused and round half to even, so the bytes must be the
-same. It cannot be combined with --record.
+instead of this host's, for a build that does not run on the machine checking it: a wasm
+build's corpora are checked with --host wasm32. It cannot be combined with --record.
+
+tools/check_records.py then requires every host's record to equal every other host's, except
+the files tests/layout_corpora.txt lists, which follow the target's memory layout.
 """
 
 import hashlib
