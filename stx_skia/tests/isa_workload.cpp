@@ -21,6 +21,16 @@
 //   stx_skia_isa_workload_tests <default.raw> <highp.raw> <legacy.raw>
 //       also writes a third recording with the raster pipeline not forced, so the legacy N32
 //       row and mask blitters draw the cases they take.
+//   stx_skia_isa_workload_tests [--dispatch] --blitters
+//       times, at 1280x800, the cases GUI.Forms' painter now draws with stx_skia's shared
+//       composite (blit_kernels.hpp, generator_kernels.hpp): opaque and translucent rectangle
+//       fills (store, blend_colour), antialiased rounded rectangles (snapped to whole pixels as
+//       the painter snaps them, and not) and paths (their coverage
+//       generated, then blend_coverage). Each is drawn twice over the same geometry: by Skia's
+//       own blitter choice (the raster pipeline not forced: the legacy N32 blitters a canvas
+//       takes) and by the kernels, a frame of each in turn. One CSV row per case: each route's
+//       median frame time in nanoseconds, the median of the pairs' ratios (kernels over
+//       legacy) and the pairs timed.
 //   stx_skia_isa_workload_tests --dispatch <recordings...> | --dispatch --benchmark
 //       the same, after SkGraphics::Init() has installed the kernels of the selected SIMD tier
 //       and path (include/stx_skia/simd.hpp; STX_SIMD_LEVEL and STX_SIMD_PATH choose them).
@@ -45,17 +55,21 @@
 #include "include/core/SkSurface.h"
 #include "include/effects/SkGradient.h"
 #include "gradient_result.hpp"
+#include "stx_skia/blit_kernels.hpp"
+#include "stx_skia/generator_kernels.hpp"
 #include "stx_skia/simd.hpp"
 #include "src/core/SkOpts.h"
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <span>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -455,6 +469,373 @@ int benchmark(const Inputs& inputs) {
     return 0;
 }
 
+// ---- --blitters: Skia's own blitters against the shared composite ---------------------------
+
+namespace blit = stx_skia::blit;
+namespace kernels = stx_skia::kernels;
+
+// One rectangle of fill_grid's grid (45 of them: the background, twelve panels, eight buttons
+// and twenty-four icons) in its colour.
+struct GridFill {
+    SkRect rect{};
+    SkColor colour{};
+};
+constexpr std::size_t grid_fill_count = 45U;
+
+void grid_fills(const Frame& frame, const std::uint8_t alpha, std::array<GridFill, grid_fill_count>& fills) {
+    std::size_t next = 0U;
+    fills[next++] = GridFill{SkRect::MakeWH(frame.width, frame.height), panel_colour(0, alpha)};
+    for (int i = 0; i < 12; ++i) {
+        const float x = frame.width * static_cast<float>(i % 4) / 4.0F + 2.0F;
+        const float y = frame.height * static_cast<float>(i / 4) / 4.0F + 2.0F;
+        fills[next++] = GridFill{SkRect::MakeXYWH(x, y, frame.width / 4.0F - 4.0F, frame.height / 4.0F - 4.0F),
+                                 panel_colour(i + 1, alpha)};
+    }
+    for (int i = 0; i < 8; ++i) {
+        fills[next++] = GridFill{SkRect::MakeXYWH(frame.width - 41.0F, static_cast<float>(i) * frame.height / 8.0F,
+                                                  37.0F, frame.height / 8.0F - 3.0F),
+                                 panel_colour(i + 20, alpha)};
+    }
+    for (int i = 0; i < 24; ++i) {
+        fills[next++] = GridFill{SkRect::MakeXYWH(4.0F + static_cast<float>(i) * 19.0F, frame.height - 20.0F, 16, 16),
+                                 panel_colour(i + 40, alpha)};
+    }
+}
+
+// draw_rounded_rects' shapes; `snapped`, their bounds rounded to whole
+// pixels, as GUI.Forms' painter snaps a rounded rectangle's bounds.
+struct RoundedFill {
+    SkRRect shape{};
+    SkColor colour{};
+};
+constexpr std::size_t rounded_fill_count = 24U;
+
+void rounded_fills(const Frame& frame, const bool snapped, std::array<RoundedFill, rounded_fill_count>& fills) {
+    for (int i = 0; i < 24; ++i) {
+        const float x = frame.width * static_cast<float>(i % 6) / 6.0F + 3.25F;
+        const float y = frame.height * static_cast<float>(i / 6) / 4.0F + 2.5F;
+        SkRect bounds = SkRect::MakeXYWH(x, y, frame.width / 6.0F - 7.5F, frame.height / 4.0F - 6.0F);
+        if (snapped) bounds = SkRect::Make(bounds.round());
+        SkRRect rounded;
+        rounded.setRectXY(bounds, 4.0F + static_cast<float>(i % 3), 4.0F + static_cast<float>(i % 3));
+        fills[static_cast<std::size_t>(i)] = RoundedFill{rounded, panel_colour(i, i % 2 == 0 ? 0xFF : 0xB0)};
+    }
+}
+
+// draw_paths' paths.
+struct PathFill {
+    SkPath path{};
+    SkColor colour{};
+};
+constexpr std::size_t path_fill_count = 12U;
+
+void path_fills(const Frame& frame, std::array<PathFill, path_fill_count>& fills) {
+    for (int i = 0; i < 12; ++i) {
+        const float x = frame.width * static_cast<float>(i % 4) / 4.0F;
+        const float y = frame.height * static_cast<float>(i / 4) / 3.0F;
+        const float w = frame.width / 4.0F;
+        const float h = frame.height / 3.0F;
+        SkPathBuilder path;
+        path.moveTo(x + w * 0.1F, y + h * 0.8F);
+        path.cubicTo(x + w * 0.2F, y - h * 0.1F, x + w * 0.9F, y + h * 0.1F, x + w * 0.85F, y + h * 0.7F);
+        path.quadTo(x + w * 0.5F, y + h * 1.05F, x + w * 0.1F, y + h * 0.8F);
+        path.close();
+        path.addOval(SkRect::MakeXYWH(x + w * 0.3F, y + h * 0.3F, w * 0.35F, h * 0.35F));
+        fills[static_cast<std::size_t>(i)] = PathFill{path.detach(), panel_colour(i + 3, i % 2 == 0 ? 0xFF : 0x99)};
+    }
+}
+
+// What one timed frame draws on: the canvas for Skia's route, the same pixels as a blit target,
+// the generators' scratch, and every case's geometry, built once.
+struct BlitterFrame {
+    SkCanvas* canvas{};
+    blit::BlitTarget target{};
+    kernels::CoverageScratch scratch{};
+    std::array<GridFill, grid_fill_count> opaque{};
+    std::array<GridFill, grid_fill_count> translucent{};
+    std::array<RoundedFill, rounded_fill_count> rounded{};
+    std::array<RoundedFill, rounded_fill_count> unsnapped{};
+    std::array<PathFill, path_fill_count> paths{};
+};
+
+blit::StraightColour straight_of(const SkColor colour) {
+    const blit::StraightColour straight{static_cast<std::uint8_t>(SkColorGetR(colour)),
+                                        static_cast<std::uint8_t>(SkColorGetG(colour)),
+                                        static_cast<std::uint8_t>(SkColorGetB(colour)),
+                                        static_cast<std::uint8_t>(SkColorGetA(colour))};
+    return straight;
+}
+
+blit::BlitClip whole_clip(const blit::BlitTarget& target) {
+    const blit::PixelRect pixels{0, 0, static_cast<std::int64_t>(target.width), static_cast<std::int64_t>(target.height)};
+    return blit::clip_of_pixels(pixels);
+}
+
+// The pixels a non-antialiased fill of `rect` covers: those whose centres it holds.
+blit::PixelRect centre_pixels(const SkRect& rect) {
+    const SkIRect rounded = rect.round();
+    const blit::PixelRect pixels{rounded.left(), rounded.top(), rounded.right(), rounded.bottom()};
+    return pixels;
+}
+
+void kernel_clear(BlitterFrame& frame, const SkColor colour) {
+    const blit::StoreRow row{blit::PixelRect{0, 0, static_cast<std::int64_t>(frame.target.width),
+                                             static_cast<std::int64_t>(frame.target.height)},
+                             blit::premultiplied_word(straight_of(colour))};
+    static_cast<void>(blit::store(frame.target, whole_clip(frame.target), std::span<const blit::StoreRow>(&row, 1U)));
+}
+
+void legacy_grid(BlitterFrame& frame, const std::array<GridFill, grid_fill_count>& fills) {
+    SkPaint paint;
+    for (const GridFill& fill : fills) {
+        paint.setColor(fill.colour);
+        (*frame.canvas).drawRect(fill.rect, paint);
+    }
+}
+
+void kernel_grid(BlitterFrame& frame, const std::array<GridFill, grid_fill_count>& fills) {
+    const blit::BlitClip clip = whole_clip(frame.target);
+    for (const GridFill& fill : fills) {
+        if (SkColorGetA(fill.colour) == 0xFFU) {
+            const blit::StoreRow row{centre_pixels(fill.rect), blit::premultiplied_word(straight_of(fill.colour))};
+            static_cast<void>(blit::store(frame.target, clip, std::span<const blit::StoreRow>(&row, 1U)));
+            continue;
+        }
+        const blit::ColourRow row{centre_pixels(fill.rect), straight_of(fill.colour)};
+        static_cast<void>(blit::blend_colour(frame.target, clip, std::span<const blit::ColourRow>(&row, 1U)));
+    }
+}
+
+// The scratch's coverage blended in `colour`.
+void blend_scratch(BlitterFrame& frame, const SkColor colour) {
+    blit::CoverageRow row{};
+    row.coverage = kernels::coverage_source(frame.scratch.view());
+    row.colour = straight_of(colour);
+    static_cast<void>(blit::blend_coverage(frame.target, whole_clip(frame.target),
+                                           std::span<const blit::CoverageRow>(&row, 1U)));
+}
+
+// A shape's pixels within the target, grown by one for its antialiased edge.
+SkIRect shape_area(const BlitterFrame& frame, const SkRect& bounds) {
+    SkIRect area = bounds.roundOut();
+    area.outset(1, 1);
+    if (!area.intersect(SkIRect::MakeWH(static_cast<std::int32_t>(frame.target.width),
+                                        static_cast<std::int32_t>(frame.target.height)))) {
+        return SkIRect::MakeEmpty();
+    }
+    return area;
+}
+
+void legacy_opaque_fills(BlitterFrame& frame) {
+    legacy_grid(frame, frame.opaque);
+}
+
+void kernel_opaque_fills(BlitterFrame& frame) {
+    kernel_grid(frame, frame.opaque);
+}
+
+void legacy_translucent_fills(BlitterFrame& frame) {
+    (*frame.canvas).clear(0xFF2B3036U);
+    legacy_grid(frame, frame.translucent);
+}
+
+void kernel_translucent_fills(BlitterFrame& frame) {
+    kernel_clear(frame, 0xFF2B3036U);
+    kernel_grid(frame, frame.translucent);
+}
+
+void legacy_rounded(BlitterFrame& frame, const std::array<RoundedFill, rounded_fill_count>& fills) {
+    (*frame.canvas).clear(0xFFF0F0F0U);
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    for (const RoundedFill& fill : fills) {
+        paint.setColor(fill.colour);
+        (*frame.canvas).drawRRect(fill.shape, paint);
+    }
+}
+
+void kernel_rounded(BlitterFrame& frame, const std::array<RoundedFill, rounded_fill_count>& fills) {
+    kernel_clear(frame, 0xFFF0F0F0U);
+    for (const RoundedFill& fill : fills) {
+        const SkIRect area = shape_area(frame, fill.shape.rect());
+        if (area.isEmpty()) continue;
+        frame.scratch.reserve(static_cast<std::size_t>(area.width()) * static_cast<std::size_t>(area.height()), 0U);
+        const kernels::GeneratorStatus status = kernels::rrect_coverage(
+            kernels::identity_map(), fill.shape, kernels::Edges::antialiased, area, frame.scratch);
+        if (status == kernels::GeneratorStatus::written) blend_scratch(frame, fill.colour);
+    }
+}
+
+// The rounded rectangles' two kernel stages apart: their coverage made and
+// not blended, and coverage made once (the last shape's) blended at every
+// shape's place.
+void kernel_rounded_coverage_only(BlitterFrame& frame) {
+    kernel_clear(frame, 0xFFF0F0F0U);
+    for (const RoundedFill& fill : frame.rounded) {
+        const SkIRect area = shape_area(frame, fill.shape.rect());
+        if (area.isEmpty()) continue;
+        frame.scratch.reserve(static_cast<std::size_t>(area.width()) * static_cast<std::size_t>(area.height()), 0U);
+        static_cast<void>(kernels::rrect_coverage(kernels::identity_map(), fill.shape, kernels::Edges::antialiased,
+                                                  area, frame.scratch));
+    }
+}
+
+void kernel_rounded_blend_only(BlitterFrame& frame) {
+    kernel_clear(frame, 0xFFF0F0F0U);
+    for (const RoundedFill& fill : frame.rounded) {
+        const SkIRect area = shape_area(frame, fill.shape.rect());
+        if (area.isEmpty()) continue;
+        blit::CoverageRow row{};
+        row.coverage = kernels::coverage_source(frame.scratch.view());
+        row.coverage.left = area.left();
+        row.coverage.top = area.top();
+        row.colour = straight_of(fill.colour);
+        static_cast<void>(blit::blend_coverage(frame.target, whole_clip(frame.target),
+                                               std::span<const blit::CoverageRow>(&row, 1U)));
+    }
+}
+
+void legacy_rounded_rects(BlitterFrame& frame) {
+    legacy_rounded(frame, frame.rounded);
+}
+
+void kernel_rounded_rects(BlitterFrame& frame) {
+    kernel_rounded(frame, frame.rounded);
+}
+
+void legacy_unsnapped_rounded_rects(BlitterFrame& frame) {
+    legacy_rounded(frame, frame.unsnapped);
+}
+
+void kernel_unsnapped_rounded_rects(BlitterFrame& frame) {
+    kernel_rounded(frame, frame.unsnapped);
+}
+
+void legacy_paths(BlitterFrame& frame) {
+    (*frame.canvas).clear(0xFFF0F0F0U);
+    SkPaint paint;
+    paint.setAntiAlias(true);
+    for (const PathFill& fill : frame.paths) {
+        paint.setColor(fill.colour);
+        (*frame.canvas).drawPath(fill.path, paint);
+    }
+}
+
+void kernel_paths(BlitterFrame& frame) {
+    kernel_clear(frame, 0xFFF0F0F0U);
+    for (const PathFill& fill : frame.paths) {
+        const SkIRect area = shape_area(frame, fill.path.getBounds());
+        if (area.isEmpty()) continue;
+        frame.scratch.reserve(static_cast<std::size_t>(area.width()) * static_cast<std::size_t>(area.height()),
+                              static_cast<std::size_t>(fill.path.countPoints()));
+        const kernels::MappedPath device = kernels::device_path(kernels::identity_map(), fill.path, frame.scratch);
+        if (device.status != kernels::GeneratorStatus::written) continue;
+        const kernels::GeneratorStatus status =
+            kernels::path_coverage(device.path, kernels::Edges::antialiased, area, frame.scratch);
+        if (status == kernels::GeneratorStatus::written) blend_scratch(frame, fill.colour);
+    }
+}
+
+using BlitterDraw = void (*)(BlitterFrame&);
+
+struct BlitterCase {
+    const char* name;
+    BlitterDraw legacy;
+    BlitterDraw kernel;
+};
+
+constexpr std::array<BlitterCase, 7> blitter_cases = {{
+    {"opaque_fills", legacy_opaque_fills, kernel_opaque_fills},
+    {"translucent_fills", legacy_translucent_fills, kernel_translucent_fills},
+    {"rounded_rects", legacy_rounded_rects, kernel_rounded_rects},
+    {"unsnapped_rounded_rects", legacy_unsnapped_rounded_rects, kernel_unsnapped_rounded_rects},
+    {"rounded_rects_coverage_only", legacy_rounded_rects, kernel_rounded_coverage_only},
+    {"rounded_rects_blend_only", legacy_rounded_rects, kernel_rounded_blend_only},
+    {"paths", legacy_paths, kernel_paths},
+}};
+
+// One frame of `draw`, in nanoseconds.
+double frame_ns(BlitterFrame& frame, const BlitterDraw draw) {
+    const std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
+    draw(frame);
+    const std::chrono::steady_clock::time_point end = std::chrono::steady_clock::now();
+    const double nanoseconds = std::chrono::duration<double, std::nano>(end - start).count();
+    return nanoseconds;
+}
+
+double median_of(std::vector<double>& values) {
+    const std::size_t middle = values.size() / 2U;
+    std::nth_element(values.begin(), values.begin() + static_cast<std::ptrdiff_t>(middle), values.end());
+    return values[middle];
+}
+
+// A case's two routes timed in alternation, a legacy frame then a kernel
+// frame, after warm-up, for at least 31 pairs and 0.4 s: the medians of
+// each route's frames and of each pair's ratio (kernels over legacy), so a
+// load that drifts during the run weighs on both routes alike.
+struct BlitterTiming {
+    double legacy_ns{};
+    double kernel_ns{};
+    double ratio{};
+    std::size_t pairs{};
+};
+
+BlitterTiming time_case(BlitterFrame& frame, const BlitterCase& entry) {
+    constexpr int warm_up_frames = 2;
+    constexpr std::size_t minimum_pairs = 31;
+    constexpr double minimum_ns = 0.4e9;
+    for (int i = 0; i < warm_up_frames; ++i) {
+        entry.legacy(frame);
+        entry.kernel(frame);
+    }
+    std::vector<double> legacy;
+    std::vector<double> kernel;
+    std::vector<double> ratios;
+    double total = 0;
+    while (ratios.size() < minimum_pairs || total < minimum_ns) {
+        const double legacy_ns = frame_ns(frame, entry.legacy);
+        const double kernel_ns = frame_ns(frame, entry.kernel);
+        legacy.push_back(legacy_ns);
+        kernel.push_back(kernel_ns);
+        ratios.push_back(kernel_ns / legacy_ns);
+        total += legacy_ns + kernel_ns;
+    }
+    BlitterTiming timing{};
+    timing.pairs = ratios.size();
+    timing.legacy_ns = median_of(legacy);
+    timing.kernel_ns = median_of(kernel);
+    timing.ratio = median_of(ratios);
+    return timing;
+}
+
+int blitters() {
+    constexpr int width = 1280;
+    constexpr int height = 800;
+    const Frame size{static_cast<float>(width), static_cast<float>(height)};
+    Target target;
+    if (!prepare(target, width, height)) return 3;
+    BlitterFrame frame{};
+    frame.canvas = (*target.surface).getCanvas();
+    frame.target = blit::BlitTarget{target.pixels.data(), target.stride, static_cast<std::uint32_t>(width),
+                                    static_cast<std::uint32_t>(height), false};
+    grid_fills(size, 0xFF, frame.opaque);
+    grid_fills(size, 0x80, frame.translucent);
+    rounded_fills(size, true, frame.rounded);
+    rounded_fills(size, false, frame.unsnapped);
+    path_fills(size, frame.paths);
+    // Skia's own choice: the legacy N32 blitters wherever they take the draw.
+    gSkForceRasterPipelineBlitter = false;
+    gForceHighPrecisionRasterPipeline = false;
+    std::printf("case,legacy_median_ns,kernels_median_ns,median_pair_ratio,pairs\n");
+    for (const BlitterCase& entry : blitter_cases) {
+        const BlitterTiming timing = time_case(frame, entry);
+        std::printf("%s,%.0f,%.0f,%.3f,%zu\n", entry.name, timing.legacy_ns, timing.kernel_ns, timing.ratio,
+                    timing.pairs);
+    }
+    if ((*frame.canvas).getSaveCount() != 1 || !padding_intact(target)) return 4;
+    return 0;
+}
+
 // One recorded case: its name, size, where its rows start in the file's bytes, and its pixel
 // count, validated against the bytes that follow (compare reads exactly pixel_count * 4 bytes).
 struct RecordedCase {
@@ -667,11 +1048,12 @@ int main(int argc, char** argv) {
     }
     const int remaining = argc - first_argument;
     if (remaining == 1 && std::strcmp(argv[first_argument], "--benchmark") == 0) return benchmark(inputs);
+    if (remaining == 1 && std::strcmp(argv[first_argument], "--blitters") == 0) return blitters();
     if (remaining == 2) return record(argv[first_argument], argv[first_argument + 1], nullptr, inputs);
     if (remaining == 3) {
         return record(argv[first_argument], argv[first_argument + 1], argv[first_argument + 2], inputs);
     }
     std::fprintf(stderr, "usage: stx_skia_isa_workload_tests [--dispatch] <default.raw> <highp.raw> [<legacy.raw>] | "
-        "[--dispatch] --benchmark | --compare <bounds> <label> <a.raw> <b.raw> | --check-reader\n");
+        "[--dispatch] --benchmark | [--dispatch] --blitters | --compare <bounds> <label> <a.raw> <b.raw> | --check-reader\n");
     return 2;
 }
