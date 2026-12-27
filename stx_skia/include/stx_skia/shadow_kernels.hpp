@@ -73,12 +73,15 @@ public:
 private:
     friend class ShadowAccess;
     // The shape's coverage before the blur, the blurred mask, the blur's
-    // transposed rows, the clip's coverage, one row of coverage.
+    // transposed rows, the clip's coverage, one row of coverage, rows of
+    // coverage gathered for one blend.
     std::vector<std::uint8_t> source_;
     std::vector<std::uint8_t> blurred_;
     std::vector<std::uint8_t> transposed_;
     std::vector<std::uint8_t> clip_;
     std::vector<std::uint8_t> row_;
+    // Rows gathered for one blend (the walk's, as many as fit).
+    std::vector<std::uint8_t> rows_;
     std::vector<std::uint32_t> sums_;
     kernels::CoverageScratch coverage_;
     std::size_t pixel_capacity_{};

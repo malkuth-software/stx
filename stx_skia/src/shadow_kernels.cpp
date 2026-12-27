@@ -51,6 +51,9 @@ public:
     }
     [[nodiscard]] static std::uint8_t* clip(ShadowScratch& scratch) noexcept { return scratch.clip_.data(); }
     [[nodiscard]] static std::uint8_t* row(ShadowScratch& scratch) noexcept { return scratch.row_.data(); }
+    [[nodiscard]] static std::span<std::uint8_t> rows(ShadowScratch& scratch) noexcept {
+        return std::span<std::uint8_t>(scratch.rows_.data(), scratch.rows_.size());
+    }
     [[nodiscard]] static std::uint32_t* sums(ShadowScratch& scratch) noexcept { return scratch.sums_.data(); }
     [[nodiscard]] static kernels::CoverageScratch& coverage(ShadowScratch& scratch) noexcept {
         return scratch.coverage_;
@@ -77,6 +80,7 @@ void ShadowScratch::reserve(const std::size_t pixels, const std::int32_t side) {
     transposed_.resize(room);
     clip_.resize(room);
     row_.resize(static_cast<std::size_t>(std::max(longest, 1)));
+    rows_.resize(std::max(room, static_cast<std::size_t>(std::max(longest, 1))));
     sums_.resize(maximum_box_sums);
     coverage_.reserve(room, 128U);
     pixel_capacity_ = room;
@@ -724,6 +728,42 @@ void sink_row(const RowSink& sink, const std::uint8_t* const line, const std::in
 }
 
 // Walks `coverage` over the pixels of `limit`, a row at a time into `sink`.
+// Rows of one width for a sink: into a mask, each copied at once; into a
+// target, gathered in `held` (consecutive rows) and blended together when
+// it is full, a row breaks the run, or the walk ends.
+struct RowBatch final {
+    const RowSink& sink;
+    std::span<std::uint8_t> held;
+    std::int32_t left{};
+    std::int32_t width{};
+    std::int32_t top{};
+    std::int32_t count{};
+
+    void add(const std::uint8_t* const row, const std::int32_t y) noexcept {
+        const std::size_t bytes = static_cast<std::size_t>(width);
+        if (sink.target == nullptr || held.size() < bytes) {
+            sink_row(sink, row, left, y, width);
+            return;
+        }
+        if (count != 0 && (y != top + count || static_cast<std::size_t>(count + 1) * bytes > held.size())) flush();
+        if (count == 0) top = y;
+        std::memcpy(held.data() + static_cast<std::size_t>(count) * bytes, row, bytes);
+        ++count;
+    }
+
+    void flush() noexcept {
+        if (count == 0) return;
+        const std::size_t bytes = static_cast<std::size_t>(width);
+        blit::CoverageRow rows{};
+        rows.coverage = blit::CoverageSource{std::span<const std::uint8_t>(held.data(), static_cast<std::size_t>(count) * bytes),
+                                             static_cast<std::uint32_t>(width), static_cast<std::uint32_t>(count), bytes,
+                                             left, top};
+        rows.colour = sink.colour;
+        static_cast<void>(blit::blend_coverage(*sink.target, *sink.clip, std::span<const blit::CoverageRow>(&rows, 1U)));
+        count = 0;
+    }
+};
+
 ShadowStatus walk(const RowSink& sink, const SkIRect& limit, const Coverage& coverage,
                   ShadowScratch& scratch) noexcept {
     SkIRect area = coverage_bounds(coverage);
@@ -738,6 +778,10 @@ ShadowStatus walk(const RowSink& sink, const SkIRect& limit, const Coverage& cov
     const std::int32_t end = repeat ? coverage.patch.outer.bottom() +
         (coverage.patch.centre_y + 1 - coverage.patch.mask.bounds.height()) : area.bottom();
     std::uint8_t* const line = ShadowAccess::row(scratch);
+    // Into a target, the rows are gathered and blended together, as many
+    // as the scratch holds a call: a blend per row paid its fixed costs
+    // (the clip's interior, the colour's operands) once per row.
+    RowBatch batch{sink, ShadowAccess::rows(scratch), area.left(), width};
     for (std::int32_t y = area.top(); y < area.bottom(); ++y) {
         if (coverage.nine) {
             if (y <= first || y >= end) {
@@ -749,7 +793,7 @@ ShadowStatus walk(const RowSink& sink, const SkIRect& limit, const Coverage& cov
                 static_cast<std::size_t>(y - plane.bounds.top()) * static_cast<std::size_t>(plane.bounds.width()) +
                 static_cast<std::size_t>(area.left() - plane.bounds.left());
             if (coverage.clip == nullptr) {
-                sink_row(sink, source, area.left(), y, width);
+                batch.add(source, y);
                 continue;
             }
             std::memcpy(line, source, static_cast<std::size_t>(width));
@@ -762,8 +806,9 @@ ShadowStatus walk(const RowSink& sink, const SkIRect& limit, const Coverage& cov
                 static_cast<std::size_t>(area.left() - coverage.clip_bounds.left());
             for (std::int32_t x = 0; x < width; ++x) line[x] = mul_div_255_round(line[x], clip_row[x]);
         }
-        sink_row(sink, line, area.left(), y, width);
+        batch.add(line, y);
     }
+    batch.flush();
     return ShadowStatus::drawn;
 }
 

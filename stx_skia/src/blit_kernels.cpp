@@ -675,16 +675,16 @@ void over_row(const std::uint8_t* source, std::uint8_t* target, std::size_t pixe
 // small rows declares it uninitialized (blend_coverage, blend_colour), so
 // its 1.6 KB is not cleared per call.
 struct CoverageBlockScratch final {
-    alignas(64) std::array<std::uint8_t, block_bytes> pattern{};
-    alignas(64) std::array<std::uint8_t, block_pixels> weighted{};
-    alignas(64) std::array<std::uint8_t, block_bytes> alphas{};
+    alignas(64) std::array<std::uint8_t, block_bytes> pattern;
+    alignas(64) std::array<std::uint8_t, block_pixels> weighted;
+    alignas(64) std::array<std::uint8_t, block_bytes> alphas;
     // The alpha lanes of a block wholly covered (every weight the colour's
     // alpha), and constant_bytes' operands for it (the pattern times those
     // lanes, plus 128; 255 less them), made once per coverage row
     // (fill_full_alphas, after fill_pattern).
-    alignas(64) std::array<std::uint8_t, block_bytes> full_alphas{};
-    alignas(64) std::array<std::uint16_t, block_bytes> full_added{};
-    alignas(64) std::array<std::uint8_t, block_bytes> full_remaining{};
+    alignas(64) std::array<std::uint8_t, block_bytes> full_alphas;
+    alignas(64) std::array<std::uint16_t, block_bytes> full_added;
+    alignas(64) std::array<std::uint8_t, block_bytes> full_remaining;
 };
 
 // One weight's alpha lanes: the weight in the colour lanes, and in the alpha
@@ -2801,7 +2801,30 @@ void CoverageStream::runs(const std::int64_t y, std::int64_t left, const std::ui
         const std::uint32_t coverage = coverages[at];
         const std::int64_t from = std::max(left, state.extent.left);
         const std::int64_t to = std::min(left + count, state.extent.right);
-        if (coverage == 255U) {
+        if (coverage == 255U && from < to && !state.masked) {
+            // A whole run within the row's interior as covered pixels, the
+            // span already found; the rest of it weighted by the clip.
+            const std::int64_t inner_from = std::max(from, span.from);
+            const std::int64_t inner_to = std::min(to, span.to);
+            if (inner_from >= inner_to) {
+                whole_edge_span(state.target, state.clip, state.blend, y, from, to);
+            } else {
+                whole_edge_span(state.target, state.clip, state.blend, y, from, inner_from);
+                std::uint8_t* const run_start = target_pixel(state.target, inner_from, y);
+                const std::size_t run_pixels = static_cast<std::size_t>(inner_to - inner_from);
+#if !defined(SKVX_DISABLE_SIMD)
+                if (state.blend.colour_alpha != 255U) {
+                    constant_run(run_start, run_pixels, state.lanes);
+                } else {
+                    covered_pixels(run_start, run_pixels, 255U, state.scratch);
+                }
+#else
+                covered_pixels(run_start, run_pixels, static_cast<std::uint8_t>(state.blend.colour_alpha),
+                               state.scratch);
+#endif
+                whole_edge_span(state.target, state.clip, state.blend, y, inner_to, to);
+            }
+        } else if (coverage == 255U) {
             if (from < to) run(y, from, to);
         } else if (coverage != 0U && from < to) {
             const std::uint32_t inside =

@@ -337,9 +337,8 @@ public:
     }
 
     void blitAntiH2(const std::int32_t x, const std::int32_t y, const U8CPU first, const U8CPU second) override {
-        stream_.constant(y, x, static_cast<std::int64_t>(x) + 1, static_cast<std::uint8_t>(first));
-        stream_.constant(y, static_cast<std::int64_t>(x) + 1, static_cast<std::int64_t>(x) + 2,
-                         static_cast<std::uint8_t>(second));
+        const std::array<std::uint8_t, 2> pair{static_cast<std::uint8_t>(first), static_cast<std::uint8_t>(second)};
+        stream_.pixels(y, x, pair.data(), pair.size());
     }
 
     void blitAntiV2(const std::int32_t x, const std::int32_t y, const U8CPU first, const U8CPU second) override {
