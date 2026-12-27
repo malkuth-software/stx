@@ -173,6 +173,7 @@
 # fbacb51 is STXlib main (stxlib#44): 48c3dd9 with the charter, stxlib_boundary saying whether it holds the trace runtime, and our MSVC runtime's variant of the exception-pointer cases; layout 21.
 # 59b456b is STXlib main (stxlib#45): fbacb51 with the macOS declarations scanned from compiler-rt's sanitizer runtimes (sys/cdefs.h's macros, the Darwin macros asan, ubsan and tsan use, the oslog macros); layout 21.
 # fc86816 is STXlib main (stxlib#46): 59b456b with struct eproc defined in the macOS declarations (nested record tags are records of their own), and the built-in safe-point passes joining a pipeline only when enabled, with the LTO-backend link option; layout 21.
+# a794f4b is STXlib main (stxlib#52): fc86816 with the macOS declarations' macro bodies and function-like macros (stxlib#48, #50), the wasm SIMD work (stxlib#49), the macOS stub exports the sanitizer runtimes link against (stxlib#51) and the heavy tests serialized by one resource lock (stxlib#52); state layout 22.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "fc86816688737941649b8f95283160c84404e74f"
+commit = "a794f4be700b2a21c4c2702de7bfc71fbe020d94"
