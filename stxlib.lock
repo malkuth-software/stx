@@ -183,6 +183,7 @@
 # dc45f6f is STXlib's 2026-12-26 fold (stxlib#54): a794f4b with 43538d93 (the wasm32 regions and stacks) and stxlib#53 (libc++ under the msvc target takes -std=c++26); state layout 22.
 # 41990fe8 (claude/web-static-cp2) is STXlib checkpoint 2 (95643dfc: dc45f6f with stxlib#55, StdAllocator removed and the early-exit text) with the static web build's STXlib piece: STXLIB_EMSCRIPTEN_THREADS (OFF: no -pthread, no pool, Thread::start refuses, memory settings left to the program) and stxlib::fixed_region_usage; state layout 22.
 # 60e093fb (claude/web-threads-off-tests) is 6b841a94 (claude/checkpoint-2, after 41990fe8) with cmake/StxlibWebMemory.cmake, stxlib_web_fixed_memory: a one-thread web program's memory fixed at link time, used by STXlib's one-thread tests and GUI.Forms' static web host; state layout 22.
+# d56f91d2 (claude/web-our-malloc) is 60e093fb with claude/web-off-test-fixes (fixed-memory test contracts, a free list that cannot lose a range, wasm32 huge mappings at their own alignment) and the web programs' malloc, runtime heap and operator new from stx_minmallocpp (-sMALLOC=none, web_memory_usage); state layout 22.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "60e093fb9e8ad626aa808b36f28379ec1020e587"
+commit = "d56f91d2ec84c9e7cf4e7d829cb82663151e3cd4"
