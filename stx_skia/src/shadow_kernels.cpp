@@ -764,12 +764,155 @@ struct RowBatch final {
     }
 };
 
+// Rows [top, top + count) of a mask region blended into the sink's target
+// as they lie: `first` its top-left byte, rows `row_bytes` apart, `width`
+// wide, at device column `left`.
+void blend_region(const RowSink& sink, const std::uint8_t* const first, const std::size_t row_bytes,
+                  const std::int32_t left, const std::int32_t top, const std::int32_t width,
+                  const std::int32_t count) noexcept {
+    if (width <= 0 || count <= 0) return;
+    const std::size_t bytes = static_cast<std::size_t>(count - 1) * row_bytes + static_cast<std::size_t>(width);
+    blit::CoverageRow rows{};
+    rows.coverage = blit::CoverageSource{std::span<const std::uint8_t>(first, bytes), static_cast<std::uint32_t>(width),
+                                         static_cast<std::uint32_t>(count), row_bytes, left, top};
+    rows.colour = sink.colour;
+    static_cast<void>(blit::blend_coverage(*sink.target, *sink.clip, std::span<const blit::CoverageRow>(&rows, 1U)));
+}
+
+// The nine-patch's columns over an area: its left and right strips (mask
+// columns `left_column` and `right_column` on), and its stretched middle
+// [start, end).
+struct NineColumns final {
+    std::int32_t left{};
+    std::int32_t start{};
+    std::int32_t end{};
+    std::int32_t right{};
+    std::int32_t left_column{};
+    std::int32_t right_column{};
+    std::int32_t centre_x{};
+    std::size_t stride{};
+};
+
+// Rows [from, to) of a band above or below the centre rows, mask row
+// `first_row` the first one's: the strips as mask regions, the middle one
+// value a row (its mask row's centre byte), gathered in `held`.
+void nine_band(const RowSink& sink, const NineColumns& columns, const std::uint8_t* const mask,
+               const std::int32_t first_row, const std::int32_t from, const std::int32_t to,
+               const std::span<std::uint8_t> held, std::uint8_t* const line) noexcept {
+    if (from >= to) return;
+    const std::uint8_t* const rows = mask + static_cast<std::size_t>(first_row) * columns.stride;
+    const std::int32_t count = to - from;
+    blend_region(sink, rows + columns.left_column, columns.stride, columns.left, from, columns.start - columns.left,
+                 count);
+    blend_region(sink, rows + columns.right_column, columns.stride, columns.end, from, columns.right - columns.end,
+                 count);
+    const std::int32_t middle_width = columns.end - columns.start;
+    if (middle_width <= 0) return;
+    const std::size_t bytes = static_cast<std::size_t>(middle_width);
+    const std::size_t centre = static_cast<std::size_t>(columns.centre_x);
+    if (held.size() < bytes) {
+        // No room to gather: a row at a time from the scratch row.
+        for (std::int32_t row = 0; row < count; ++row) {
+            std::memset(line, rows[static_cast<std::size_t>(row) * columns.stride + centre], bytes);
+            blend_region(sink, line, bytes, columns.start, from + row, middle_width, 1);
+        }
+        return;
+    }
+    const std::int32_t per_call = static_cast<std::int32_t>(held.size() / bytes);
+    for (std::int32_t y = from; y < to; y += per_call) {
+        const std::int32_t gathered = std::min(per_call, to - y);
+        for (std::int32_t row = 0; row < gathered; ++row) {
+            const std::uint8_t value = rows[static_cast<std::size_t>(y + row - from) * columns.stride + centre];
+            std::memset(held.data() + static_cast<std::size_t>(row) * bytes, value, bytes);
+        }
+        blend_region(sink, held.data(), bytes, columns.start, y, middle_width, gathered);
+    }
+}
+
+// The centre rows [from, to) of one strip, `width` wide at column `at`:
+// the centre mask row's bytes `source`, the one row gathered as many times
+// as `held` holds and blended.
+void nine_strip(const RowSink& sink, const std::uint8_t* const source, const std::int32_t at, const std::int32_t width,
+                const std::int32_t from, const std::int32_t to, const std::span<std::uint8_t> held) noexcept {
+    if (width <= 0 || from >= to) return;
+    const std::size_t bytes = static_cast<std::size_t>(width);
+    if (held.size() < bytes) {
+        for (std::int32_t y = from; y < to; ++y) blend_region(sink, source, bytes, at, y, width, 1);
+        return;
+    }
+    const std::int32_t fill = std::min(static_cast<std::int32_t>(held.size() / bytes), to - from);
+    for (std::int32_t row = 0; row < fill; ++row) {
+        std::memcpy(held.data() + static_cast<std::size_t>(row) * bytes, source, bytes);
+    }
+    for (std::int32_t y = from; y < to; y += fill) blend_region(sink, held.data(), bytes, at, y, width, std::min(fill, to - y));
+}
+
+// The nine-patch over `area` blended piece by piece straight from its mask
+// (no clip, into a target): the bands above and below the centre rows take
+// their corner strips as mask regions and their stretched middles one
+// value a row; the centre rows take the centre row's strips (gathered, the
+// one row repeated) and their middle as a colour when it is filled. Each
+// pixel is nine_row's, blended as walk blends it.
+void nine_direct(const RowSink& sink, const NinePatch& patch, const SkIRect& area, ShadowScratch& scratch) noexcept {
+    const std::int32_t mask_width = patch.mask.bounds.width();
+    const std::int32_t mask_height = patch.mask.bounds.height();
+    const SkIRect& outer = patch.outer;
+    const std::int32_t inner_left = outer.left() + patch.centre_x;
+    const std::int32_t inner_top = outer.top() + patch.centre_y;
+    const std::int32_t inner_right = outer.right() + (patch.centre_x + 1 - mask_width);
+    const std::int32_t inner_bottom = outer.bottom() + (patch.centre_y + 1 - mask_height);
+    NineColumns columns{};
+    columns.left = area.left();
+    columns.right = area.right();
+    columns.start = std::clamp(inner_left, columns.left, columns.right);
+    columns.end = std::clamp(inner_right, columns.start, columns.right);
+    columns.left_column = columns.left - outer.left();
+    columns.right_column = mask_width - (outer.right() - columns.end);
+    columns.centre_x = patch.centre_x;
+    columns.stride = static_cast<std::size_t>(mask_width);
+    // nine_row's order: a row above inner_top is the top band's, else one
+    // at or below inner_bottom the bottom band's, else a centre row.
+    const std::int32_t top_end = std::clamp(inner_top, area.top(), area.bottom());
+    const std::int32_t bottom_start = std::clamp(inner_bottom, top_end, area.bottom());
+    const std::span<std::uint8_t> held = ShadowAccess::rows(scratch);
+    std::uint8_t* const line = ShadowAccess::row(scratch);
+    nine_band(sink, columns, patch.mask.pixels, area.top() - outer.top(), area.top(), top_end, held, line);
+    nine_band(sink, columns, patch.mask.pixels, mask_height - (outer.bottom() - bottom_start), bottom_start,
+              area.bottom(), held, line);
+    if (top_end >= bottom_start) return;
+    const std::uint8_t* const centre = patch.mask.pixels + static_cast<std::size_t>(patch.centre_y) * columns.stride;
+    nine_strip(sink, centre + columns.left_column, columns.left, columns.start - columns.left, top_end, bottom_start,
+               held);
+    nine_strip(sink, centre + columns.right_column, columns.end, columns.right - columns.end, top_end, bottom_start,
+               held);
+    if (columns.end > columns.start && patch.fill_centre) {
+        // A middle of coverage 255: blend_colour, blend_coverage's bytes at
+        // a coverage of 255.
+        const blit::ColourRow row{blit::PixelRect{columns.start, top_end, columns.end, bottom_start}, sink.colour};
+        static_cast<void>(blit::blend_colour(*sink.target, *sink.clip, std::span<const blit::ColourRow>(&row, 1U)));
+    }
+}
+
 ShadowStatus walk(const RowSink& sink, const SkIRect& limit, const Coverage& coverage,
                   ShadowScratch& scratch) noexcept {
     SkIRect area = coverage_bounds(coverage);
     if (!area.intersect(limit)) return ShadowStatus::nothing;
     if (coverage.clip != nullptr && !area.intersect(coverage.clip_bounds)) return ShadowStatus::nothing;
     const std::int32_t width = area.width();
+    if (sink.target != nullptr && coverage.clip == nullptr) {
+        if (coverage.nine) {
+            nine_direct(sink, coverage.patch, area, scratch);
+            return ShadowStatus::drawn;
+        }
+        // A plain mask: its rows over the area blended as they lie.
+        const Mask& plane = coverage.plane;
+        const std::size_t stride = static_cast<std::size_t>(plane.bounds.width());
+        const std::uint8_t* const first =
+            plane.pixels + static_cast<std::size_t>(area.top() - plane.bounds.top()) * stride +
+            static_cast<std::size_t>(area.left() - plane.bounds.left());
+        blend_region(sink, first, stride, area.left(), area.top(), width, area.height());
+        return ShadowStatus::drawn;
+    }
     // A centre row of a nine-patch repeats vertically. Keep the first
     // one only when no inset clip modifies it. The sink reads it whole.
     const bool repeat = coverage.nine && coverage.clip == nullptr;

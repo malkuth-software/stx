@@ -752,6 +752,24 @@ ConstantLanes constant_lanes(const CoverageBlockScratch& scratch) noexcept {
     return lanes;
 }
 
+// constant_run's operands for a weight other than the colour's alpha (a
+// run of one partial coverage): fill_full_alphas' lanes for `weight`, as
+// values. The pattern's first four pixels are read (fill_pattern).
+ConstantLanes weight_lanes(const CoverageBlockScratch& scratch, const std::uint32_t weight, const bool opaque) noexcept {
+    ByteLanes pattern{};
+    std::memcpy(&pattern, scratch.pattern.data(), sizeof(pattern));
+    std::uint32_t top = weight;
+    if (opaque) top = weight == 0U ? 0U : 255U;
+    const std::uint8_t colour = static_cast<std::uint8_t>(weight);
+    const std::uint8_t alpha = static_cast<std::uint8_t>(top);
+    const ByteLanes weights{colour, colour, colour, alpha, colour, colour, colour, alpha,
+                            colour, colour, colour, alpha, colour, colour, colour, alpha};
+    ConstantLanes lanes{};
+    lanes.added = __builtin_convertvector(pattern, WordLanes) * __builtin_convertvector(weights, WordLanes) + 128U;
+    lanes.remaining = ByteLanes{} + static_cast<std::uint8_t>(255U) - weights;
+    return lanes;
+}
+
 // Four target pixels' bytes blended at the lanes' fixed alpha.
 ByteLanes constant_step(const ByteLanes bytes, const ConstantLanes& lanes) noexcept {
     // Both factors widened from bytes, so a widening multiply-add (NEON's
@@ -2829,6 +2847,19 @@ void CoverageStream::runs(const std::int64_t y, std::int64_t left, const std::ui
         } else if (coverage != 0U && from < to) {
             const std::uint32_t inside =
                 coverage_alpha(coverage, state.blend.colour_alpha, static_cast<std::uint64_t>(unit));
+#if !defined(SKVX_DISABLE_SIMD)
+            // A run of four or more within the row's interior: one weight,
+            // four pixels a vector step (constant_run at that weight).
+            if (to - from >= 4 && from >= span.from && to <= span.to) {
+                if (inside != 0U) {
+                    constant_run(target_pixel(state.target, from, y), static_cast<std::size_t>(to - from),
+                                 weight_lanes(state.scratch, inside, state.blend.opaque));
+                }
+                at += static_cast<std::size_t>(count);
+                left += count;
+                continue;
+            }
+#endif
             std::uint8_t* pixel = target_pixel(state.target, from, y);
             for (std::int64_t x = from; x < to; ++x, pixel += 4) {
                 std::uint32_t alpha = inside;
