@@ -519,6 +519,8 @@ public:
     void rows(std::int64_t top, std::int64_t bottom, std::int64_t left, std::int64_t right) noexcept;
     // Row y, columns [left, right), every pixel `coverage`.
     void constant(std::int64_t y, std::int64_t left, std::int64_t right, std::uint8_t coverage) noexcept;
+    // Column x, rows [top, bottom), every pixel `coverage`.
+    void column(std::int64_t x, std::int64_t top, std::int64_t bottom, std::uint8_t coverage) noexcept;
     // Row y, `count` pixels from column left, their coverages.
     void pixels(std::int64_t y, std::int64_t left, const std::uint8_t* coverage, std::size_t count) noexcept;
     // Row y from column left as runs (a scan converter's run-length row):

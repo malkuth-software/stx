@@ -777,18 +777,23 @@ void constant_run(std::uint8_t* target, const std::size_t pixels, const Constant
         std::memcpy(target, &quotient, sizeof(quotient));
         target += sizeof(bytes);
     }
-    // The last one to three pixels a word at a time (each copy a fixed four
-    // bytes, which the compiler keeps inline: a copy of a varying length
-    // is a call).
+    // The last one to three pixels through the same step, each length its
+    // own fixed-size copy: a copy of a varying length (which the compiler
+    // makes of a loop of fixed ones too) is a call to memmove per row.
     const std::size_t rest = pixels - groups * 4U;
     if (rest == 0U) return;
-    std::array<std::uint8_t, sizeof(ByteLanes)> held{};
-    for (std::size_t pixel = 0U; pixel < rest; ++pixel) std::memcpy(held.data() + pixel * 4U, target + pixel * 4U, 4U);
     ByteLanes bytes{};
-    std::memcpy(&bytes, held.data(), sizeof(bytes));
+    switch (rest) {
+    case 1U: std::memcpy(&bytes, target, 4U); break;
+    case 2U: std::memcpy(&bytes, target, 8U); break;
+    default: std::memcpy(&bytes, target, 12U); break;
+    }
     const ByteLanes quotient = constant_step(bytes, lanes);
-    std::memcpy(held.data(), &quotient, sizeof(quotient));
-    for (std::size_t pixel = 0U; pixel < rest; ++pixel) std::memcpy(target + pixel * 4U, held.data() + pixel * 4U, 4U);
+    switch (rest) {
+    case 1U: std::memcpy(target, &quotient, 4U); break;
+    case 2U: std::memcpy(target, &quotient, 8U); break;
+    default: std::memcpy(target, &quotient, 12U); break;
+    }
 }
 
 void constant_pixels(std::uint8_t* target, const std::size_t pixels, const CoverageBlockScratch& scratch) noexcept {
@@ -2722,6 +2727,33 @@ void CoverageStream::runs(const std::int64_t y, std::int64_t left, const std::ui
         }
         at += static_cast<std::size_t>(count);
         left += count;
+    }
+}
+
+void CoverageStream::column(const std::int64_t x, std::int64_t top, std::int64_t bottom,
+                            const std::uint8_t coverage) noexcept {
+    State& state = *state_;
+    if (coverage == 0U || !state.active || x < state.extent.left || x >= state.extent.right) return;
+    if (coverage == 255U) {
+        for (std::int64_t y = top; y < bottom; ++y) run(y, x, x + 1);
+        return;
+    }
+    top = std::max(top, state.extent.top);
+    bottom = std::min(bottom, state.extent.bottom);
+    // The weight made once; the clip's coverage read only outside its
+    // interior.
+    const std::uint32_t inside = coverage_alpha(coverage, state.blend.colour_alpha, static_cast<std::uint64_t>(unit));
+    std::uint8_t* pixel = top < bottom ? target_pixel(state.target, x, top) : nullptr;
+    for (std::int64_t y = top; y < bottom; ++y, pixel += state.target.row_bytes) {
+        std::uint32_t alpha = inside;
+        const ColumnSpan span = state.masked ? ColumnSpan{} : interior_span(state.interior, y);
+        if (x < span.from || x >= span.to) {
+            const std::uint64_t clipped = static_cast<std::uint64_t>(prepared_clip_coverage(state.clip, x, y));
+            if (clipped == 0U) continue;
+            alpha = coverage_alpha(coverage, state.blend.colour_alpha, clipped);
+        }
+        if (alpha == 0U) continue;
+        blend_coverage_pixel(pixel, state.blend, alpha);
     }
 }
 

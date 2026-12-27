@@ -319,8 +319,7 @@ public:
     }
 
     void blitV(const std::int32_t x, const std::int32_t y, const std::int32_t height, const SkAlpha alpha) override {
-        if (alpha == 0U) return;
-        for (std::int32_t row = 0; row < height; ++row) stream_.constant(y + row, x, x + 1, alpha);
+        if (height > 0) stream_.column(x, y, static_cast<std::int64_t>(y) + height, alpha);
     }
 
     void blitRect(const std::int32_t x, const std::int32_t y, const std::int32_t width,
