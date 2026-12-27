@@ -549,7 +549,7 @@ void over_bytes(const std::uint8_t* __restrict added, const std::uint8_t* __rest
 }
 
 // target[i] = round((colour[i] * alpha[i] + target[i] * (255 - alpha[i])) / 255).
-void coverage_bytes(const std::uint8_t* __restrict colour, const std::uint8_t* __restrict alpha,
+[[maybe_unused]] void coverage_bytes(const std::uint8_t* __restrict colour, const std::uint8_t* __restrict alpha,
                     std::uint8_t* __restrict target, const std::size_t bytes) noexcept {
     for (std::size_t index = 0U; index < bytes; ++index) {
         const std::uint16_t weight = alpha[index];
@@ -669,6 +669,11 @@ void over_row(const std::uint8_t* source, std::uint8_t* target, std::size_t pixe
     }
 }
 
+// A blitter's operands, written before they are read: fill_pattern and
+// fill_full_alphas begin every row that reads them, and the weighted and
+// alpha bytes are written for each group they serve. A blit made of many
+// small rows declares it without an initializer (blend_coverage,
+// blend_colour), so its 1.6 KB is not cleared per call.
 struct CoverageBlockScratch final {
     alignas(64) std::array<std::uint8_t, block_bytes> pattern{};
     alignas(64) std::array<std::uint8_t, block_pixels> weighted{};
@@ -796,6 +801,72 @@ void constant_run(std::uint8_t* target, const std::size_t pixels, const Constant
     }
 }
 
+// Four pixels' coverages weighted and blended over their target bytes:
+// coverage_weighted's arithmetic in vectors. A pixel's weight is
+// lane_quotient_by_255(coverage x colour alpha) in its colour lanes, and in
+// its alpha lane the same, or on an opaque target 255 where it is not 0
+// (alpha_lanes); each byte then lane_quotient_by_255(pattern x weight +
+// target x (255 - weight)), as coverage_bytes.
+using QuadBytes = std::uint8_t __attribute__((vector_size(4)));
+
+ByteLanes weighted_step(const ByteLanes bytes, const WordLanes pattern, const QuadBytes coverage,
+                        const std::uint8_t colour_alpha, const bool opaque) noexcept {
+    QuadBytes weight = coverage;
+    if (colour_alpha != 255U) {
+        for (std::size_t lane = 0U; lane < 4U; ++lane) {
+            weight[lane] = static_cast<std::uint8_t>(
+                lane_quotient_by_255(static_cast<std::uint16_t>(static_cast<std::uint16_t>(coverage[lane]) * colour_alpha)));
+        }
+    }
+    QuadBytes top = weight;
+    if (opaque) {
+        for (std::size_t lane = 0U; lane < 4U; ++lane) top[lane] = weight[lane] == 0U ? 0U : 255U;
+    }
+    const ByteLanes lanes = __builtin_shufflevector(weight, top, 0, 0, 0, 4, 1, 1, 1, 5, 2, 2, 2, 6, 3, 3, 3, 7);
+    const WordLanes wide = __builtin_convertvector(lanes, WordLanes);
+    const WordLanes value = pattern * wide + __builtin_convertvector(bytes, WordLanes) * (WordLanes{} + 255U - wide);
+    // rounded_quotient_by_255 lane by lane: the biased value and its sum
+    // with its high byte stay within 16 bits (at most 65407).
+    const WordLanes biased = value + 128U;
+    const ByteLanes quotient = __builtin_convertvector((biased + (biased >> 8U)) >> 8U, ByteLanes);
+    return quotient;
+}
+
+// coverage_weighted four pixels a step, the last one to three through the
+// same step by fixed-size copies.
+void weighted_run(const std::uint8_t* coverage, std::uint8_t* target, const std::size_t count,
+                  const std::uint8_t colour_alpha, const bool opaque, const CoverageBlockScratch& scratch) noexcept {
+    ByteLanes pattern_bytes{};
+    std::memcpy(&pattern_bytes, scratch.pattern.data(), sizeof(pattern_bytes));
+    const WordLanes pattern = __builtin_convertvector(pattern_bytes, WordLanes);
+    const std::size_t groups = count / 4U;
+    for (std::size_t group = 0U; group < groups; ++group) {
+        QuadBytes quad{};
+        std::memcpy(&quad, coverage, sizeof(quad));
+        ByteLanes bytes{};
+        std::memcpy(&bytes, target, sizeof(bytes));
+        const ByteLanes blended = weighted_step(bytes, pattern, quad, colour_alpha, opaque);
+        std::memcpy(target, &blended, sizeof(blended));
+        coverage += 4U;
+        target += 16U;
+    }
+    const std::size_t rest = count - groups * 4U;
+    if (rest == 0U) return;
+    QuadBytes quad{};
+    ByteLanes bytes{};
+    switch (rest) {
+    case 1U: std::memcpy(&quad, coverage, 1U); std::memcpy(&bytes, target, 4U); break;
+    case 2U: std::memcpy(&quad, coverage, 2U); std::memcpy(&bytes, target, 8U); break;
+    default: std::memcpy(&quad, coverage, 3U); std::memcpy(&bytes, target, 12U); break;
+    }
+    const ByteLanes blended = weighted_step(bytes, pattern, quad, colour_alpha, opaque);
+    switch (rest) {
+    case 1U: std::memcpy(target, &blended, 4U); break;
+    case 2U: std::memcpy(target, &blended, 8U); break;
+    default: std::memcpy(target, &blended, 12U); break;
+    }
+}
+
 void constant_pixels(std::uint8_t* target, const std::size_t pixels, const CoverageBlockScratch& scratch) noexcept {
     constant_run(target, pixels, constant_lanes(scratch));
 }
@@ -829,6 +900,9 @@ constexpr std::size_t group_pixels = 16U;
 // The per-byte path for `count` pixels: weights, their lanes, the blend.
 void coverage_weighted(const std::uint8_t* coverage, std::uint8_t* target, const std::size_t count,
                        const std::uint8_t colour_alpha, const bool opaque, CoverageBlockScratch& scratch) noexcept {
+#if !defined(SKVX_DISABLE_SIMD)
+    weighted_run(coverage, target, count, colour_alpha, opaque, scratch);
+#else
     const std::uint8_t* weights = coverage;
     if (colour_alpha != 255U) {
         weight_bytes(coverage, scratch.weighted.data(), count, colour_alpha);
@@ -838,6 +912,7 @@ void coverage_weighted(const std::uint8_t* coverage, std::uint8_t* target, const
         store_word(scratch.alphas.data() + index * 4U, alpha_lanes(weights[index], opaque));
     }
     coverage_bytes(scratch.pattern.data(), scratch.alphas.data(), target, count * 4U);
+#endif
 }
 
 // `pixels` pixels from `target` wholly covered: the pattern stored when the
@@ -2579,7 +2654,13 @@ struct CoverageStream::State final {
     bool masked{};
     bool active{};
     CoverageBlockScratch scratch{};
+#if !defined(SKVX_DISABLE_SIMD)
+    // covered_pixels' operands for a colour that is not opaque, held for
+    // every run (begin).
+    ConstantLanes lanes{};
+#endif
 };
+
 
 CoverageStream::CoverageStream() : state_(std::make_unique<State>()) {}
 
@@ -2606,6 +2687,9 @@ bool CoverageStream::begin(const BlitTarget& target, const BlitClip& clip, const
     fill_full_alphas(state.scratch, static_cast<std::uint8_t>(state.blend.colour_alpha), target.opaque);
     state.interior = clip_interior(clip, limit, state.extent);
     state.masked = clip.mask.has_value();
+#if !defined(SKVX_DISABLE_SIMD)
+    state.lanes = constant_lanes(state.scratch);
+#endif
     state.active = true;
     return true;
 }
@@ -2626,8 +2710,17 @@ void CoverageStream::run(const std::int64_t y, std::int64_t left, std::int64_t r
     whole_edge_span(state.target, state.clip, state.blend, y, left, from);
     const std::uint8_t colour_alpha = static_cast<std::uint8_t>(state.blend.colour_alpha);
     if (!state.masked) {
+#if !defined(SKVX_DISABLE_SIMD)
+        if (colour_alpha != 255U) {
+            constant_run(target_pixel(state.target, from, y), static_cast<std::size_t>(to - from), state.lanes);
+        } else {
+            covered_pixels(target_pixel(state.target, from, y), static_cast<std::size_t>(to - from), colour_alpha,
+                           state.scratch);
+        }
+#else
         covered_pixels(target_pixel(state.target, from, y), static_cast<std::size_t>(to - from), colour_alpha,
                        state.scratch);
+#endif
     } else {
         std::int64_t cursor = from;
         while (cursor < to) {
@@ -2784,7 +2877,7 @@ BlitStatus blend_coverage(const BlitTarget& target, const BlitClip& clip,
     for (const CoverageRow& row : rows) {
         if (!valid_coverage_source(row.coverage)) return BlitStatus::invalid_geometry;
     }
-    CoverageBlockScratch scratch{};
+    CoverageBlockScratch scratch;
     for (const CoverageRow& row : rows) draw_coverage_row(target, clip, row, scratch);
     return BlitStatus::success;
 }
@@ -2794,7 +2887,7 @@ BlitStatus blend_colour(const BlitTarget& target, const BlitClip& clip, const st
     for (const ColourRow& row : rows) {
         if (!valid_pixel_rect(row.rect)) return BlitStatus::invalid_geometry;
     }
-    CoverageBlockScratch scratch{};
+    CoverageBlockScratch scratch;
     for (const ColourRow& row : rows) {
         if (row.rect.left >= row.rect.right || row.rect.top >= row.rect.bottom) continue;
         draw_colour_row(target, clip, row, scratch);
