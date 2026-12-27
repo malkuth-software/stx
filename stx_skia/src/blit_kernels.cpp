@@ -777,12 +777,18 @@ void constant_run(std::uint8_t* target, const std::size_t pixels, const Constant
         std::memcpy(target, &quotient, sizeof(quotient));
         target += sizeof(bytes);
     }
-    const std::size_t rest = (pixels - groups * 4U) * 4U;
+    // The last one to three pixels a word at a time (each copy a fixed four
+    // bytes, which the compiler keeps inline: a copy of a varying length
+    // is a call).
+    const std::size_t rest = pixels - groups * 4U;
     if (rest == 0U) return;
+    std::array<std::uint8_t, sizeof(ByteLanes)> held{};
+    for (std::size_t pixel = 0U; pixel < rest; ++pixel) std::memcpy(held.data() + pixel * 4U, target + pixel * 4U, 4U);
     ByteLanes bytes{};
-    std::memcpy(&bytes, target, rest);
+    std::memcpy(&bytes, held.data(), sizeof(bytes));
     const ByteLanes quotient = constant_step(bytes, lanes);
-    std::memcpy(target, &quotient, rest);
+    std::memcpy(held.data(), &quotient, sizeof(quotient));
+    for (std::size_t pixel = 0U; pixel < rest; ++pixel) std::memcpy(target + pixel * 4U, held.data() + pixel * 4U, 4U);
 }
 
 void constant_pixels(std::uint8_t* target, const std::size_t pixels, const CoverageBlockScratch& scratch) noexcept {

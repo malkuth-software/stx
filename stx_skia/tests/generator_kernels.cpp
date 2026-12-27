@@ -349,6 +349,9 @@ struct LineJob final {
     kernels::GeneratorStatus run(Scratch& scratch) const {
         return kernels::line_coverage(map, from, to, width, cap, area, scratch);
     }
+    kernels::GeneratorStatus stream(Scratch& scratch, blit::CoverageStream& into) const {
+        return kernels::line_coverage(map, from, to, width, cap, area, scratch, &into);
+    }
 };
 
 struct PathJob final {
@@ -869,6 +872,7 @@ bool check_line(corpus::Sequence& sequence) {
             return false;
         }
         if (!threads_agree("line_coverage", index, job, single)) return false;
+        if (!hairline && !stream_is_the_plane("line_coverage stream", index, sequence, job, single)) return false;
     }
     return true;
 }

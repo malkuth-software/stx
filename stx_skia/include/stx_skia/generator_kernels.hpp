@@ -191,9 +191,10 @@ GeneratorStatus stroke_rrect_coverage(const DeviceMap& map, const SkRRect& rrect
 // stroked drawLine: Skia's stroker (skpathutils::FillPathWithPaint at the
 // map's resolution scale), mapped, its convexity found from its device
 // points. A butt line of no length covers nothing; a map that sends a point
-// past float's range is refused.
+// past float's range is refused. A stream is taken for a width above 0 only:
+// the hairline may reach a pixel twice, so it always takes the plane.
 GeneratorStatus line_coverage(const DeviceMap& map, SkPoint from, SkPoint to, float width, SkPaint::Cap cap,
-                              const SkIRect& area, CoverageScratch& scratch);
+                              const SkIRect& area, CoverageScratch& scratch, blit::CoverageStream* stream = nullptr);
 
 // How far from the origin a device coordinate the scan converters take may
 // lie: the polygon blitters' and the clip mask's limit. Past it the

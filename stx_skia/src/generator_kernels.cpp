@@ -520,23 +520,12 @@ StraightKind straight_kind(const WholeRows& outer, const WholeRows* const inner,
 
 // Rows [top, bottom) of `area` cleared and scan converted, the converter
 // clipped to them.
-// With a stream the band goes into it and `rows` is not touched.
 void convert_band(const SkPathRaw& raw, const Edges edges, const SkIRect& area, std::uint8_t* const rows,
-                  const std::int64_t top, const std::int64_t bottom, CoverageScratch& scratch,
-                  blit::CoverageStream* const stream) {
+                  const std::int64_t top, const std::int64_t bottom, CoverageScratch& scratch) {
     const SkIRect band = SkIRect::MakeLTRB(area.fLeft, static_cast<std::int32_t>(top), area.fRight,
                                            static_cast<std::int32_t>(bottom));
     SkRasterClip clip;
     clip.setRect(band);
-    if (stream != nullptr) {
-        StreamCapture capture(*stream);
-        if (edges == Edges::antialiased) {
-            SkScan::AntiFillPath(raw, clip, &capture);
-        } else {
-            SkScan::FillPath(raw, clip, &capture);
-        }
-        return;
-    }
     const std::size_t row_bytes = static_cast<std::size_t>(area_width(area));
     std::memset(rows + static_cast<std::size_t>(top - area.fTop) * row_bytes, 0,
                 static_cast<std::size_t>(bottom - top) * row_bytes);
@@ -550,57 +539,6 @@ void convert_band(const SkPathRaw& raw, const Edges edges, const SkIRect& area, 
 
 // `raw` (`outer` less `inner`, inner inside outer or none) over `area`:
 // straight rows as runs, each band of corner rows scan converted.
-// Straight rows [top, bottom) of one kind into the stream as runs: across
-// `outer`, less `inner` where the rows cross it, clamped to the area.
-void stream_straight_rows(blit::CoverageStream& stream, const SkIRect& area, const WholeRows& outer,
-                          const WholeRows* const inner, const std::int64_t top, const std::int64_t bottom) noexcept {
-    if (!inside_rows(outer, top)) return;
-    const std::int64_t left = std::max(outer.left, static_cast<std::int64_t>(area.fLeft));
-    const std::int64_t right = std::min(outer.right, static_cast<std::int64_t>(area.fRight));
-    if (left >= right) return;
-    if (inner == nullptr || !inside_rows(*inner, top)) {
-        stream.rows(top, bottom, left, right);
-        return;
-    }
-    const std::int64_t gap_left = std::min(right, std::max(left, (*inner).left));
-    const std::int64_t gap_right = std::max(gap_left, std::min(right, (*inner).right));
-    if (left < gap_left) stream.rows(top, bottom, left, gap_left);
-    if (gap_right < right) stream.rows(top, bottom, gap_right, right);
-}
-
-// fill_whole_rows into a stream: the straight rows as runs, a kind's rows
-// together; each band of corner rows scan converted into it.
-GeneratorStatus stream_whole_rows(const SkPathRaw& raw, const Edges edges, const WholeRows& outer,
-                                  const WholeRows* const inner, const SkIRect& area, CoverageScratch& scratch,
-                                  blit::CoverageStream& stream) {
-    clear_view(scratch);
-    const std::int64_t end = area.fBottom;
-    std::int64_t band_top = end;
-    std::int64_t straight_top = end;
-    StraightKind straight{};
-    for (std::int64_t y = area.fTop; y < end; ++y) {
-        const bool is_straight = straight_row(outer, inner, y);
-        const StraightKind kind = is_straight ? straight_kind(outer, inner, y) : StraightKind::outside;
-        if (straight_top < y && (!is_straight || kind != straight)) {
-            stream_straight_rows(stream, area, outer, inner, straight_top, y);
-            straight_top = end;
-        }
-        if (!is_straight) {
-            band_top = std::min(band_top, y);
-            continue;
-        }
-        if (band_top < y) convert_band(raw, edges, area, nullptr, band_top, y, scratch, &stream);
-        band_top = end;
-        if (straight_top == end) {
-            straight_top = y;
-            straight = kind;
-        }
-    }
-    if (straight_top < end) stream_straight_rows(stream, area, outer, inner, straight_top, end);
-    if (band_top < end) convert_band(raw, edges, area, nullptr, band_top, end, scratch, &stream);
-    return GeneratorStatus::written;
-}
-
 GeneratorStatus fill_whole_rows(const SkPathRaw& raw, const Edges edges, const WholeRows& outer,
                                 const WholeRows* const inner, const SkIRect& area, CoverageScratch& scratch,
                                 blit::CoverageStream* const stream = nullptr) {
@@ -609,7 +547,11 @@ GeneratorStatus fill_whole_rows(const SkPathRaw& raw, const Edges edges, const W
         clear_view(scratch);
         return GeneratorStatus::nothing;
     }
-    if (stream != nullptr) return stream_whole_rows(raw, edges, outer, inner, area, scratch, *stream);
+    // A stream takes the converter's own runs, the straight rows among
+    // them: one conversion of the whole shape costs less than the rows
+    // written apart and the corner bands converted each on its own (every
+    // band builds and walks the shape's edges again).
+    if (stream != nullptr) return fill_raw(raw, edges, area, scratch, stream);
     std::uint8_t* const rows = begin_coverage_rows(scratch, area);
     const std::size_t row_bytes = static_cast<std::size_t>(area_width(area));
     const std::int64_t first = area.fTop;
@@ -623,7 +565,7 @@ GeneratorStatus fill_whole_rows(const SkPathRaw& raw, const Edges edges, const W
             band_top = std::min(band_top, y);
             continue;
         }
-        if (band_top < y) convert_band(raw, edges, area, rows, band_top, y, scratch, nullptr);
+        if (band_top < y) convert_band(raw, edges, area, rows, band_top, y, scratch);
         band_top = end;
         std::uint8_t* const row = rows + static_cast<std::size_t>(y - first) * row_bytes;
         const std::size_t kind = static_cast<std::size_t>(straight_kind(outer, inner, y));
@@ -635,7 +577,7 @@ GeneratorStatus fill_whole_rows(const SkPathRaw& raw, const Edges edges, const W
         write_straight_row(row, area, outer, inner, y);
         made[kind] = row;
     }
-    if (band_top < end) convert_band(raw, edges, area, rows, band_top, end, scratch, nullptr);
+    if (band_top < end) convert_band(raw, edges, area, rows, band_top, end, scratch);
     GeneratorAccess::order_spans(scratch);
     return GeneratorStatus::written;
 }
@@ -1210,8 +1152,12 @@ GeneratorStatus stroke_rrect_coverage(const DeviceMap& map, const SkRRect& rrect
 }
 
 GeneratorStatus line_coverage(const DeviceMap& map, const SkPoint from, const SkPoint to, const float width,
-                              const SkPaint::Cap cap, const SkIRect& area, CoverageScratch& scratch) {
-    const GeneratorStatus checked = check_shape_area(area, scratch);
+                              const SkPaint::Cap cap, const SkIRect& area, CoverageScratch& scratch,
+                              blit::CoverageStream* const stream) {
+    // The hairline keeps the plane (a stream given is not taken): it may
+    // reach a pixel twice.
+    blit::CoverageStream* const into = width == 0.0F ? nullptr : stream;
+    const GeneratorStatus checked = check_shape_area(area, scratch, into);
     if (checked != GeneratorStatus::written) return checked;
     if (!finite_map(map) || !from.isFinite() || !to.isFinite() || !std::isfinite(width) || width < 0.0F) {
         return GeneratorStatus::invalid;
@@ -1259,7 +1205,7 @@ GeneratorStatus line_coverage(const DeviceMap& map, const SkPoint from, const Sk
     for (const SkPoint& point : (*raw).points()) {
         if (!point.isFinite()) return GeneratorStatus::invalid;
     }
-    const GeneratorStatus status = fill_raw(*raw, Edges::antialiased, area, scratch);
+    const GeneratorStatus status = fill_raw(*raw, Edges::antialiased, area, scratch, into);
     return status;
 }
 
