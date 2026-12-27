@@ -241,7 +241,8 @@ void synthesis_selection(const std::span<const std::uint8_t> input) {
     check(demux.next_packet(packet) == stx_vorbis::Status::packet, "comment packet");
     check(demux.next_packet(packet) == stx_vorbis::Status::packet, "setup packet");
     const stx_vorbis::Synthesis choices[]{stx_vorbis::Synthesis::automatic, stx_vorbis::Synthesis::scalar,
-        stx_vorbis::Synthesis::neon, stx_vorbis::Synthesis::sse2, stx_vorbis::Synthesis::avx2};
+        stx_vorbis::Synthesis::neon, stx_vorbis::Synthesis::sse2, stx_vorbis::Synthesis::avx2,
+            stx_vorbis::Synthesis::wasm128, stx_vorbis::Synthesis::autovectorized};
     for (const stx_vorbis::Synthesis choice : choices) {
         stx_vorbis::detail::Setup setup(std::pmr::new_delete_resource());
         setup.identification = identification;

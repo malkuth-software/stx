@@ -409,3 +409,18 @@ upright-edge branch of `SkScan_AAAPath.cpp`. No imported Skia file changes.
 (kernel lab, 2026-12-04) are original: a run of prepared glyph coverage pieces blended with one
 colour, the pieces combined per row as GUI.Forms' `composite_pieces` lays them into its plane,
 in `stx_skia_blit`.
+
+## Transcendental functions
+
+stx_skia computes its transcendental functions with STXlib's `stxlib::math`
+(`include/stxlib/math.hpp`, `stxlib::algorithms`), whose results are the same bits on every
+architecture, compiler and C library, never with the C library's. The imported files that
+call them changed only in the call: `include/core/SkScalar.h` (`SkScalarSin`, `Cos`, `Tan`,
+`ASin`, `ACos`, `ATan2`, `Exp`, `Log`, `Log2` and `Pow`), `include/core/SkRSXform.h`,
+`src/core/SkMatrix.cpp`, `SkCubics.cpp`, `SkCubicMap.cpp`, `SkGaussFilter.cpp`,
+`SkBlurMask.cpp`, `SkPixmap.cpp`, `SkColorSpaceXformSteps.cpp`,
+`src/image/SkRescaleAndReadPixels.cpp` and `src/shaders/gradients/SkGradientBaseShader.cpp`.
+Each call keeps its precision: a float call is STXlib's float function and a double call its
+double one. `sqrt`, `fmod`, `fabs`, `floor` and `ceil`, exact in IEEE arithmetic, stay
+`<cmath>`'s. skcms computes with its own approximations and calls none of them.
+`tools/check_stx_skia_style.py` (at the stx root) refuses a call to the C library's.

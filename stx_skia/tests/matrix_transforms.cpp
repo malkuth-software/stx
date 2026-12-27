@@ -19,6 +19,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 #include <optional>
 #include <utility>
 #include <vector>
@@ -71,6 +72,12 @@ void append_matrix(Output& output, const SkMatrix& matrix) {
 void append_point(Output& output, const SkPoint& point) {
     append(output, point.fX);
     append(output, point.fY);
+}
+
+void append_point3(Output& output, const SkPoint3& point) {
+    append(output, point.fX);
+    append(output, point.fY);
+    append(output, point.fZ);
 }
 
 void append_rect(Output& output, const SkRect& rect) {
@@ -249,12 +256,12 @@ void map(Output& output, const SkMatrix& m, Sequence& sequence) {
     std::array<SkPoint3, 3> fromPoints{};
     m.mapPointsToHomogeneous(fromPoints, SkSpan<const SkPoint>(points.data(), 3));
     for (int i = 0; i < 3; ++i) {
-        append(output, mappedHomogeneous[i]);
-        append(output, inPlaceHomogeneous[i]);
-        append(output, fromPoints[i]);
+        append_point3(output, mappedHomogeneous[i]);
+        append_point3(output, inPlaceHomogeneous[i]);
+        append_point3(output, fromPoints[i]);
     }
-    append(output, m.mapHomogeneousPoint(homogeneous[1]));
-    append(output, m.mapPointToHomogeneous(points[4]));
+    append_point3(output, m.mapHomogeneousPoint(homogeneous[1]));
+    append_point3(output, m.mapPointToHomogeneous(points[4]));
 
     const std::array<SkRect, 5> rects{
         SkRect::MakeLTRB(points[0].fX, points[0].fY, points[1].fX, points[1].fY),
@@ -438,7 +445,11 @@ void serialize(Output& output, const SkMatrix& m) {
     uint8_t memory[9 * sizeof(SkScalar)] = {};
     append(output, static_cast<uint64_t>(SkMatrixPriv::WriteToMemory(m, nullptr)));
     append(output, static_cast<uint64_t>(SkMatrixPriv::WriteToMemory(m, memory)));
-    output.bytes.insert(output.bytes.end(), memory, memory + sizeof(memory));
+    for (size_t i = 0; i < 9; ++i) {
+        SkScalar written = 0;
+        std::memcpy(&written, memory + i * sizeof(SkScalar), sizeof(SkScalar));
+        append(output, written);
+    }
     SkMatrix reread = SkMatrix::Scale(4, 4);
     append(output, static_cast<uint64_t>(SkMatrixPriv::ReadFromMemory(&reread, memory,
                                                                      sizeof(memory))));

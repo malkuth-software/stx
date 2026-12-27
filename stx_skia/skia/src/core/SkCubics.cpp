@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stxlib/math.hpp>
 
 static bool nearly_equal(double x, double y) {
     if (sk_double_nearly_zero(x)) {
@@ -88,19 +89,19 @@ int SkCubics::RootsReal(double A, double B, double C, double D, double solution[
     int count = 0;
     if (R2MinusQ3 < 0) {   // we have 3 real roots
         // the divide/root can, due to finite precisions, be slightly outside of -1...1
-        const double theta = acos(SkTPin(R / std::sqrt(Q3), -1., 1.));
+        const double theta = stxlib::math::acos(SkTPin(R / std::sqrt(Q3), -1., 1.));
         const double neg2RootQ = -2 * std::sqrt(Q);
 
-        r = neg2RootQ * cos(theta / 3) - adiv3;
+        r = neg2RootQ * stxlib::math::cos(theta / 3) - adiv3;
         solution[count] = r;
         ++count;
 
-        r = neg2RootQ * cos((theta + 2 * SK_DoublePI) / 3) - adiv3;
+        r = neg2RootQ * stxlib::math::cos((theta + 2 * SK_DoublePI) / 3) - adiv3;
         if (!nearly_equal(solution[0], r)) {
             solution[count] = r;
             ++count;
         }
-        r = neg2RootQ * cos((theta - 2 * SK_DoublePI) / 3) - adiv3;
+        r = neg2RootQ * stxlib::math::cos((theta - 2 * SK_DoublePI) / 3) - adiv3;
         if (!nearly_equal(solution[0], r) &&
             (count == 1 || !nearly_equal(solution[1], r))) {
             solution[count] = r;
@@ -109,7 +110,7 @@ int SkCubics::RootsReal(double A, double B, double C, double D, double solution[
     } else {  // we have 1 real root
         const double sqrtR2MinusQ3 = std::sqrt(R2MinusQ3);
         double root = fabs(R) + sqrtR2MinusQ3;
-        root = std::cbrt(root); // cube root
+        root = stxlib::math::cbrt(root); // cube root
         if (R > 0) {
             root = -root;
         }

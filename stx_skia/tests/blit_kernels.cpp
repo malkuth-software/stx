@@ -994,6 +994,69 @@ bool check_copy_and_pixels(Scene& scene, corpus::Sequence& sequence) {
     return true;
 }
 
+// Random clips are narrower than a block. Exercise the full 64-pixel
+// interior with no solid hint, including a last lane that changes the
+// classification. Keep this sequence independent of the random corpus.
+bool check_over_blocks(Scene& scene) {
+    corpus::Sequence sequence{};
+    constexpr std::array<std::uint32_t, 4> widths{63U, 64U, 65U, 71U};
+    constexpr std::array<std::uint8_t, 2> opacities{255U, 173U};
+    const blit::PixelRect bounds{0, 0, surface_width, 4};
+    const blit::BlitClip clip = blit::clip_of_pixels(bounds);
+    reference::Clip expected{};
+    expected.rect = reference::FixedRect{0, 0, surface_width * 256, 4 * 256};
+    for (const std::uint32_t width : widths) {
+        std::vector<std::uint8_t>& bytes = scene.sources[0];
+        const blit::PixelSource source = random_source(bytes, sequence, width, 4U, false);
+        const std::size_t stride = source.row_bytes;
+        // Clear, solid, clear except one white pixel, then random.
+        std::fill_n(bytes.data(), stride, std::uint8_t{0});
+        std::fill_n(bytes.data() + stride, stride, std::uint8_t{255});
+        std::fill_n(bytes.data() + stride * 2U, stride, std::uint8_t{0});
+        const std::size_t last = std::min(width, 64U) - 1U;
+        std::fill_n(bytes.data() + stride * 2U + last * 4U, 4U, std::uint8_t{255});
+        for (const std::uint8_t opacity : opacities) {
+            const std::array<blit::PixelsRow, 1> rows{blit::PixelsRow{source, 1, 0, opacity}};
+            for (const bool opaque : {false, true}) {
+                fill_background(scene, sequence);
+                const blit::BlitTarget target = candidate_target(scene, opaque);
+                reference::pixels(scene.reference, opaque, expected, rows[0]);
+                const blit::BlitStatus status = blit::blend_pixels(target, clip, rows);
+                if (status != blit::BlitStatus::success) return false;
+                if (!same(scene, "over block", width, ClipKind::pixels, opaque)) return false;
+            }
+        }
+    }
+    return true;
+}
+
+// The same horizontal sample can serve several rows, the next pair
+// can share one row, or both rows can change. Exercise all three with
+// a clipped, wide source and a nontrivial upper texel.
+bool check_scaled_reuse(Scene& scene) {
+    corpus::Sequence sequence{};
+    constexpr std::array<std::uint32_t, 5> heights{13U, 37U, 41U, 73U, 157U};
+    const blit::PixelRect bounds{1, 1, surface_width - 1, surface_height - 1};
+    const blit::BlitClip clip = blit::clip_of_pixels(bounds);
+    reference::Clip expected{};
+    expected.rect = reference::FixedRect{bounds.left * 256, bounds.top * 256,
+                                          bounds.right * 256, bounds.bottom * 256};
+    for (const std::uint32_t height : heights) {
+        const blit::PixelSource source = random_source(scene.sources[0], sequence, 359U, 37U, false);
+        const blit::ScaledPixelsRow row{source, -117, -3, 271U, height, 191U};
+        const std::array<blit::ScaledPixelsRow, 1> rows{row};
+        for (const bool opaque : {false, true}) {
+            fill_background(scene, sequence);
+            const blit::BlitTarget target = candidate_target(scene, opaque);
+            reference::scaled(scene.reference, opaque, expected, row);
+            const blit::BlitStatus status = blit::blend_pixels_scaled(target, clip, rows);
+            if (status != blit::BlitStatus::success) return false;
+            if (!same(scene, "scaled reuse", height, ClipKind::pixels, opaque)) return false;
+        }
+    }
+    return true;
+}
+
 bool check_scaled(Scene& scene, corpus::Sequence& sequence) {
     for (std::size_t index = 0U; index < cases_per_blitter; ++index) {
         fill_background(scene, sequence);
@@ -1067,6 +1130,36 @@ bool check_coverage(Scene& scene, corpus::Sequence& sequence) {
             return false;
         }
         if (!same(scene, "blend_coverage", index, (*clip).kind, opaque)) return false;
+        // With the coverage's runs of 255 named as whole runs (some of them,
+        // and one out of order), the same bytes.
+        fill_background(scene, sequence);
+        reference::coverage(scene.reference, opaque, (*clip).reference, rows[0]);
+        std::vector<blit::CoverageSpan> runs;
+        const blit::CoverageSource& source = rows[0].coverage;
+        for (std::uint32_t y = 0U; y < source.height; ++y) {
+            std::uint32_t x = 0U;
+            while (x < source.width) {
+                if (source.pixels[y * source.row_bytes + x] != 255U) {
+                    ++x;
+                    continue;
+                }
+                const std::uint32_t start = x;
+                while (x < source.width && source.pixels[y * source.row_bytes + x] == 255U) ++x;
+                if (sequence.pick(4U) != 0U) {
+                    runs.push_back(blit::CoverageSpan{source.top + static_cast<std::int64_t>(y),
+                                                      source.left + static_cast<std::int64_t>(start),
+                                                      source.left + static_cast<std::int64_t>(x)});
+                }
+            }
+        }
+        if (runs.size() > 2U) std::swap(runs[runs.size() - 1U], runs[runs.size() - 2U]);
+        blit::CoverageRow spanned = rows[0];
+        spanned.full = std::span<const blit::CoverageSpan>(runs.data(), runs.size());
+        if (blit::blend_coverage(target, (*clip).clip, std::span<const blit::CoverageRow>(&spanned, 1U)) !=
+            blit::BlitStatus::success) {
+            return false;
+        }
+        if (!same(scene, "blend_coverage with whole runs", index, (*clip).kind, opaque)) return false;
         // At its own size the scaled form samples each byte whole, and the
         // identity affine form likewise: both are blend_coverage.
         fill_background(scene, sequence);
@@ -1093,6 +1186,49 @@ bool check_coverage(Scene& scene, corpus::Sequence& sequence) {
             return false;
         }
         if (!same(scene, "blend_coverage_affine", index, (*clip).kind, opaque)) return false;
+    }
+    return true;
+}
+
+// blend_colour is blend_coverage at a coverage of 255 over its rectangle:
+// the reference blends that coverage, the candidate the colour alone.
+bool check_colour(Scene& scene, corpus::Sequence& sequence) {
+    for (std::size_t index = 0U; index < cases_per_blitter; ++index) {
+        fill_background(scene, sequence);
+        const std::optional<CaseClip> clip = random_clip(scene, sequence, index);
+        if (!clip.has_value()) return false;
+        const bool opaque = sequence.pick(4U) == 0U;
+        const std::size_t count = 1U + sequence.pick(3U);
+        std::array<blit::ColourRow, 3> rows{};
+        for (std::size_t row = 0U; row < count; ++row) {
+            const std::uint32_t width = 1U + static_cast<std::uint32_t>(sequence.pick(150U));
+            const std::uint32_t height = 1U + static_cast<std::uint32_t>(sequence.pick(50U));
+            const std::int64_t left = static_cast<std::int64_t>(sequence.pick(60U)) - 8;
+            const std::int64_t top = static_cast<std::int64_t>(sequence.pick(44U)) - 8;
+            rows[row].rect = blit::PixelRect{left, top, left + static_cast<std::int64_t>(width),
+                                             top + static_cast<std::int64_t>(height)};
+            rows[row].colour = random_colour(sequence);
+            // An opaque colour a quarter of the time: the interior is stored.
+            if (sequence.pick(4U) == 0U) rows[row].colour.alpha = 255U;
+            std::vector<std::uint8_t>& storage = scene.sources[row];
+            storage.assign(static_cast<std::size_t>(width) * height, 255U);
+            blit::CoverageRow covered{};
+            covered.coverage.pixels = std::span<const std::uint8_t>(storage.data(), storage.size());
+            covered.coverage.width = width;
+            covered.coverage.height = height;
+            covered.coverage.row_bytes = width;
+            covered.coverage.left = left;
+            covered.coverage.top = top;
+            covered.colour = rows[row].colour;
+            reference::coverage(scene.reference, opaque, (*clip).reference, covered);
+        }
+        const blit::BlitTarget target = candidate_target(scene, opaque);
+        if (blit::blend_colour(target, (*clip).clip, std::span<const blit::ColourRow>(rows.data(), count)) !=
+            blit::BlitStatus::success) {
+            std::printf("blend_colour refused case %zu\n", index);
+            return false;
+        }
+        if (!same(scene, "blend_colour", index, (*clip).kind, opaque)) return false;
     }
     return true;
 }
@@ -1205,8 +1341,9 @@ int main() {
     Scene scene;
     corpus::Sequence sequence;
     const bool passed = check_clip_coverage(scene, sequence) && check_store(scene, sequence) &&
-                        check_copy_and_pixels(scene, sequence) && check_scaled(scene, sequence) &&
-                        check_coverage(scene, sequence) && check_polygon(sequence) && check_refusals(scene, sequence);
+                        check_copy_and_pixels(scene, sequence) && check_over_blocks(scene) &&
+                        check_scaled(scene, sequence) && check_scaled_reuse(scene) &&
+                        check_coverage(scene, sequence) && check_colour(scene, sequence) && check_polygon(sequence) && check_refusals(scene, sequence);
     if (!passed) return 1;
     std::puts("blit kernels: every case matches the compositor's per-pixel arithmetic");
     return 0;

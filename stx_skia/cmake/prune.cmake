@@ -16,6 +16,52 @@ if(STX_SKIA_ISA STREQUAL "baseline" AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64
         skia/src/core/SkSwizzler_opts_ml3.cpp)
     set(stx_skia_ml3_units ON)
 endif()
+# The autovectorized forms (include/stx_skia/simd.hpp, Path; docs/ISA_PROFILES.md, "SIMD paths"):
+# in the baseline profile, each family's <stem>_autovec.cpp and, on x86-64, <stem>_autovec_ml3.cpp,
+# wherever the unit exists, so a family's autovectorized form turns on by existing.
+# stx_skia_autovec_families and stx_skia_autovec_ml3_families name the families compiled;
+# CMakeLists.txt defines STX_SKIA_AUTOVEC_<FAMILY> and STX_SKIA_AUTOVEC_ML3_<FAMILY> from them, and
+# each family's init() offers what is defined.
+set(stx_skia_autovec_families "")
+set(stx_skia_autovec_ml3_families "")
+if(STX_SKIA_ISA STREQUAL "baseline")
+    set(stx_skia_autovec_stems
+        BLITROW skia/src/core/SkBlitRow_opts
+        SWIZZLER skia/src/core/SkSwizzler_opts
+        BLITMASK skia/src/core/SkBlitMask_opts
+        MEMSET skia/src/core/SkMemset_opts)
+    # Probe the actual compilation target. Emscripten does not identify
+    # SIMD128 through CMAKE_SYSTEM_PROCESSOR, and scalar Wasm stays scalar.
+    if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+        include(CheckCXXSourceCompiles)
+        check_cxx_source_compiles("
+            #if !defined(__wasm_simd128__) && !defined(__x86_64__) && !defined(__aarch64__) && !defined(_M_X64) && !defined(_M_ARM64)
+            #error Unsupported raster target
+            #endif
+            #if !__has_builtin(__builtin_elementwise_sqrt) || !__has_builtin(__builtin_elementwise_roundeven)
+            #error Missing vector arithmetic
+            #endif
+            int main() { return 0; }" STX_SKIA_CAN_VECTORIZE_RP)
+        if(STX_SKIA_CAN_VECTORIZE_RP)
+            list(APPEND stx_skia_autovec_stems RP skia/src/opts/SkOpts)
+        endif()
+    endif()
+    list(LENGTH stx_skia_autovec_stems stx_skia_autovec_stem_entries)
+    math(EXPR stx_skia_autovec_last "${stx_skia_autovec_stem_entries} - 2")
+    foreach(family_index RANGE 0 ${stx_skia_autovec_last} 2)
+        math(EXPR stem_index "${family_index} + 1")
+        list(GET stx_skia_autovec_stems ${family_index} family)
+        list(GET stx_skia_autovec_stems ${stem_index} stem)
+        if(EXISTS "${stx_library_root}/${stem}_autovec.cpp")
+            list(APPEND stx_sources ${stem}_autovec.cpp)
+            list(APPEND stx_skia_autovec_families ${family})
+        endif()
+        if(stx_skia_ml3_units AND EXISTS "${stx_library_root}/${stem}_autovec_ml3.cpp")
+            list(APPEND stx_sources ${stem}_autovec_ml3.cpp)
+            list(APPEND stx_skia_autovec_ml3_families ${family})
+        endif()
+    endforeach()
+endif()
 
 # General image effects belong to GUI.Forms. Factory implementations and the
 # mask-to-image adapters are removed; core implementations are excluded below.
