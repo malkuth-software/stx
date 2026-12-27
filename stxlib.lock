@@ -181,6 +181,7 @@
 # stx_minmallocpp regions on wasm32, zeroed only where written, a 1 MiB default Thread stack
 # on wasm32, and the IC records over the wasm32 layout.
 # dc45f6f is STXlib's 2026-12-26 fold (stxlib#54): a794f4b with 43538d93 (the wasm32 regions and stacks) and stxlib#53 (libc++ under the msvc target takes -std=c++26); state layout 22.
+# 41990fe8 (claude/web-static-cp2) is STXlib checkpoint 2 (95643dfc: dc45f6f with stxlib#55, StdAllocator removed and the early-exit text) with the static web build's STXlib piece: STXLIB_EMSCRIPTEN_THREADS (OFF: no -pthread, no pool, Thread::start refuses, memory settings left to the program) and stxlib::fixed_region_usage; state layout 22.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "dc45f6f88399d7cf78005924a7a89f0210fd3f73"
+commit = "41990fe8686379e147006290142479fcd68b2327"
