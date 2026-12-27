@@ -27,10 +27,13 @@
 #include "src/core/SkUtils.h"
 #include "src/core/SkVx.h"
 #include "src/shaders/SkShaderBase.h"
+#include "stx_skia/simd.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <optional>
 
 static inline int upscale_31_to_32(int value) {
@@ -128,8 +131,11 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
 
 // TODO: rewrite at least the SSE code here.  It's miserable.
 //
-// The LCD row kernels below (SSE2, NEON, LASX, LSX and the portable fallback) are imported
-// upstream optimized code, retained unchanged as the baseline for later measured work.
+// For translucent LCD rows the SSE2 scalar edges and four-pixel
+// interior use different alpha rules. NEON and wasm use the same split.
+// The last four vector pixels of a NEON row share the portable span.
+static void blend_lcd16_span_autovec(SkPMColor* dst, const uint16_t* mask, int count,
+                                     SkPMColor color, uint32_t scale);
 
 #if SK_CPU_X64_LEVEL >= SK_CPU_X64_LEVEL_SSE2
     #include <emmintrin.h>
@@ -347,7 +353,8 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
         return _mm_packus_epi16(resultLo, resultHi);
     }
 
-    void blit_row_lcd16(SkPMColor dst[], const uint16_t mask[], SkColor src, int width, SkPMColor) {
+    void blit_row_lcd16_intrinsics(SkPMColor dst[], const uint16_t mask[], SkColor src, int width,
+                                   SkPMColor) {
         if (width <= 0) {
             return;
         }
@@ -360,15 +367,6 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
         srcA = SkAlpha255To256(srcA);
 
         if (width >= 4) {
-            SkASSERT(SkIsAlign4((uintptr_t) dst));
-            while (!SkIsAlign16((uintptr_t) dst)) {
-                *dst = blend_lcd16(srcA, srcR, srcG, srcB, *dst, *mask);
-                mask++;
-                dst++;
-                width--;
-            }
-
-            __m128i *d = reinterpret_cast<__m128i*>(dst);
             // Set alpha to 0xFF and replicate source four times in SSE register.
             __m128i src_sse = _mm_set1_epi32(SkPackARGB32(0xFF, srcR, srcG, srcB));
             // Interleave with zeros to get two sets of four 16-bit values.
@@ -377,11 +375,12 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
             // src_sse=(0xFF, 0, sR, 0, sG, 0, sB, 0, 0xFF, 0, sR, 0, sG, 0, sB, 0)
             __m128i srcA_sse = _mm_set1_epi16(srcA);
             while (width >= 4) {
-                // Load four destination pixels into dst_sse.
-                __m128i dst_sse = _mm_load_si128(d);
-                // Load four 16-bit masks into lower half of mask_sse.
-                // mask does *not* actually need to be 16 byte alligned to use this command
-                __m128i mask_sse = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(mask));
+                // The logical four-pixel group can start at any word
+                // address. Copy exactly four pixels and four masks.
+                __m128i dst_sse{};
+                __m128i mask_sse{};
+                std::memcpy(&dst_sse, dst, sizeof(dst_sse));
+                std::memcpy(&mask_sse, mask, 4 * sizeof(*mask));
 
                 // Check whether masks are equal to 0 and get the highest bit
                 // of each byte of result, if masks are all zero, we will get
@@ -399,15 +398,13 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
 
                     // Process 4 32bit dst pixels
                     __m128i result = blend_lcd16_sse2(src_sse, dst_sse, mask_sse, srcA_sse);
-                    _mm_store_si128(d, result);
+                    std::memcpy(dst, &result, sizeof(result));
                 }
 
-                d++;
+                dst += 4;
                 mask += 4;
                 width -= 4;
             }
-
-            dst = reinterpret_cast<SkPMColor*>(d);
         }
 
         while (width > 0) {
@@ -418,8 +415,8 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
         }
     }
 
-    void blit_row_lcd16_opaque(SkPMColor dst[], const uint16_t mask[],
-                               SkColor src, int width, SkPMColor opaqueDst) {
+    void blit_row_lcd16_opaque_intrinsics(SkPMColor dst[], const uint16_t mask[],
+                                          SkColor src, int width, SkPMColor opaqueDst) {
         if (width <= 0) {
             return;
         }
@@ -506,9 +503,9 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
         return vmovn_u16(vreinterpretq_u16_s16(dst_wide));
     }
 
-    void blit_row_lcd16_opaque(SkPMColor dst[], const uint16_t src[],
-                               SkColor color, int width,
-                               SkPMColor opaqueDst) {
+    void blit_row_lcd16_opaque_intrinsics(SkPMColor dst[], const uint16_t src[],
+                                          SkColor color, int width,
+                                          SkPMColor opaqueDst) {
         int colR = SkColorGetR(color);
         int colG = SkColorGetG(color);
         int colB = SkColorGetB(color);
@@ -557,17 +554,14 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
         }
     }
 
-    void blit_row_lcd16(SkPMColor dst[], const uint16_t src[],
-                        SkColor color, int width, SkPMColor) {
+    void blit_row_lcd16_intrinsics(SkPMColor dst[], const uint16_t src[],
+                                   SkColor color, int width, SkPMColor) {
         int colA = SkColorGetA(color);
         int colR = SkColorGetR(color);
         int colG = SkColorGetG(color);
         int colB = SkColorGetB(color);
 
-        // srcA in [0-255] to compare vs dstA
-        uint16x8_t vcolACmp = vdupq_n_u16(colA);
         colA = SkAlpha255To256(colA);
-
         uint16x8_t vcolA = vdupq_n_u16(colA); // srcA in [0-256] to combine with coverage
         uint8x8_t vcolR = vdup_n_u8(colR);
         uint8x8_t vcolG = vdup_n_u8(colG);
@@ -596,11 +590,8 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
             vmaskG = vshrq_n_u16(vmaskG * vcolA, 8);
             vmaskB = vshrq_n_u16(vmaskB * vcolA, 8);
 
-            // Select either the min or the max of the RGB mask values, depending on if the src
-            // alpha is less than the dst alpha.
-            vmaskA = vbslq_u16(vcleq_u16(vcolACmp, vmovl_u8(vdst.val[NEON_A])), // srcA < dstA
-                               vminq_u16(vmaskR, vminq_u16(vmaskG, vmaskB)),    // ? min(r,g,b)
-                               vmaxq_u16(vmaskR, vmaxq_u16(vmaskG, vmaskB)));   // : max(r,g,b)
+            // SSE2 takes the largest coverage throughout the vector span.
+            vmaskA = vmaxq_u16(vmaskR, vmaxq_u16(vmaskG, vmaskB));
 
             vdst.val[NEON_R] = blend_32_neon(vcolR, vdst.val[NEON_R], vmaskR);
             vdst.val[NEON_G] = blend_32_neon(vcolG, vdst.val[NEON_G], vmaskG);
@@ -614,6 +605,13 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
             width -= 8;
         }
 
+        if (width >= 4) {
+            const SkPMColor packed = SkPackARGB32(0xFF, colR, colG, colB);
+            blend_lcd16_span_autovec(dst, src, 4, packed, static_cast<uint32_t>(colA));
+            dst += 4;
+            src += 4;
+            width -= 4;
+        }
         for (int i = 0; i < width; i++) {
             dst[i] = blend_lcd16(colA, colR, colG, colB, dst[i], src[i]);
         }
@@ -871,7 +869,8 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
         return __lasx_xvpickev_b(tmph, tmpl);
     }
 
-    void blit_row_lcd16(SkPMColor dst[], const uint16_t mask[], SkColor src, int width, SkPMColor) {
+    void blit_row_lcd16_intrinsics(SkPMColor dst[], const uint16_t mask[], SkColor src, int width,
+                                   SkPMColor) {
         if (width <= 0) {
             return;
         }
@@ -939,8 +938,8 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
         }
     }
 
-    void blit_row_lcd16_opaque(SkPMColor dst[], const uint16_t mask[],
-                               SkColor src, int width, SkPMColor opaqueDst) {
+    void blit_row_lcd16_opaque_intrinsics(SkPMColor dst[], const uint16_t mask[],
+                                          SkColor src, int width, SkPMColor opaqueDst) {
         if (width <= 0) {
             return;
         }
@@ -1228,7 +1227,8 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
         return __lsx_vpickev_b(tmph, tmpl);
     }
 
-    void blit_row_lcd16(SkPMColor dst[], const uint16_t mask[], SkColor src, int width, SkPMColor) {
+    void blit_row_lcd16_intrinsics(SkPMColor dst[], const uint16_t mask[], SkColor src, int width,
+                                   SkPMColor) {
         if (width <= 0) {
             return;
         }
@@ -1295,8 +1295,8 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
         }
     }
 
-    void blit_row_lcd16_opaque(SkPMColor dst[], const uint16_t mask[],
-                               SkColor src, int width, SkPMColor opaqueDst) {
+    void blit_row_lcd16_opaque_intrinsics(SkPMColor dst[], const uint16_t mask[],
+                                          SkColor src, int width, SkPMColor opaqueDst) {
         if (width <= 0) {
             return;
         }
@@ -1356,10 +1356,205 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
         }
     }
 
+#elif defined(SK_CPU_WASM_SIMD128)
+    #include <wasm_simd128.h>
+
+    // stx: the SSE2 rows above in wasm SIMD128, operation for operation, so wasm writes x86-64's
+    // bytes: the same alignment prologue, groups of four and scalar tail, and the same alpha
+    // coverage choice (wasm_v128_andnot(a, b) is a & ~b, the reverse of _mm_andnot_si128's order).
+    #define SK_R16x5_R32x5_SHIFT (SK_R32_SHIFT - SK_R16_SHIFT - SK_R16_BITS + 5)
+    #define SK_G16x5_G32x5_SHIFT (SK_G32_SHIFT - SK_G16_SHIFT - SK_G16_BITS + 5)
+    #define SK_B16x5_B32x5_SHIFT (SK_B32_SHIFT - SK_B16_SHIFT - SK_B16_BITS + 5)
+
+    // The SSE2 rows' SkPacked*16x5ToUnmasked*32x5_SSE2: a left shift, a right shift or nothing.
+    template <int kShift>
+    static inline v128_t shift_mask_lanes_wasm128(v128_t x) {
+        if constexpr (kShift > 0) {
+            return wasm_i32x4_shl(x, kShift);
+        } else if constexpr (kShift < 0) {
+            return wasm_u32x4_shr(x, -kShift);
+        } else {
+            return x;
+        }
+    }
+
+    static v128_t blend_lcd16_wasm128(v128_t src, v128_t dst, v128_t mask, v128_t srcA) {
+        v128_t r = wasm_v128_and(shift_mask_lanes_wasm128<SK_R16x5_R32x5_SHIFT>(mask),
+                                 wasm_i32x4_splat(0x1F << SK_R32_SHIFT));
+        v128_t g = wasm_v128_and(shift_mask_lanes_wasm128<SK_G16x5_G32x5_SHIFT>(mask),
+                                 wasm_i32x4_splat(0x1F << SK_G32_SHIFT));
+        v128_t b = wasm_v128_and(shift_mask_lanes_wasm128<SK_B16x5_B32x5_SHIFT>(mask),
+                                 wasm_i32x4_splat(0x1F << SK_B32_SHIFT));
+
+        v128_t aMin = wasm_u8x16_min(wasm_i32x4_shl(r, SK_A32_SHIFT - SK_R32_SHIFT),
+                      wasm_u8x16_min(wasm_i32x4_shl(g, SK_A32_SHIFT - SK_G32_SHIFT),
+                                     wasm_i32x4_shl(b, SK_A32_SHIFT - SK_B32_SHIFT)));
+        v128_t aMax = wasm_u8x16_max(wasm_i32x4_shl(r, SK_A32_SHIFT - SK_R32_SHIFT),
+                      wasm_u8x16_max(wasm_i32x4_shl(g, SK_A32_SHIFT - SK_G32_SHIFT),
+                                     wasm_i32x4_shl(b, SK_A32_SHIFT - SK_B32_SHIFT)));
+        // SSE2's comparison, kept as it is: srcA's 32-bit lanes hold srcA in both halves, and
+        // SK_A32_MASK keeps the low byte, so it is false in every lane.
+        v128_t a = wasm_i32x4_lt(srcA,
+                                 wasm_v128_and(
+                                         wasm_i32x4_add(dst, wasm_i32x4_splat(1 << SK_A32_SHIFT)),
+                                         wasm_i32x4_splat(SK_A32_MASK)));
+        a = wasm_v128_or(wasm_v128_and(a, aMin), wasm_v128_andnot(aMax, a));
+
+        mask = wasm_v128_or(wasm_v128_or(a, r), wasm_v128_or(g, b));
+
+        v128_t maskLo = wasm_u16x8_extend_low_u8x16(mask);
+        v128_t maskHi = wasm_u16x8_extend_high_u8x16(mask);
+
+        maskLo = wasm_i16x8_add(maskLo, wasm_u16x8_shr(maskLo, 4));
+        maskHi = wasm_i16x8_add(maskHi, wasm_u16x8_shr(maskHi, 4));
+
+        maskLo = wasm_i16x8_mul(maskLo, srcA);
+        maskHi = wasm_i16x8_mul(maskHi, srcA);
+
+        maskLo = wasm_u16x8_shr(maskLo, 8);
+        maskHi = wasm_u16x8_shr(maskHi, 8);
+
+        const v128_t dstLo = wasm_u16x8_extend_low_u8x16(dst);
+        const v128_t dstHi = wasm_u16x8_extend_high_u8x16(dst);
+
+        maskLo = wasm_i16x8_mul(maskLo, wasm_i16x8_sub(src, dstLo));
+        maskHi = wasm_i16x8_mul(maskHi, wasm_i16x8_sub(src, dstHi));
+
+        maskLo = wasm_i16x8_shr(maskLo, 5);
+        maskHi = wasm_i16x8_shr(maskHi, 5);
+
+        const v128_t resultLo = wasm_i16x8_add(dstLo, maskLo);
+        const v128_t resultHi = wasm_i16x8_add(dstHi, maskHi);
+
+        return wasm_u8x16_narrow_i16x8(resultLo, resultHi);
+    }
+
+    static v128_t blend_lcd16_opaque_wasm128(v128_t src, v128_t dst, v128_t mask) {
+        v128_t r = wasm_v128_and(shift_mask_lanes_wasm128<SK_R16x5_R32x5_SHIFT>(mask),
+                                 wasm_i32x4_splat(0x1F << SK_R32_SHIFT));
+        v128_t g = wasm_v128_and(shift_mask_lanes_wasm128<SK_G16x5_G32x5_SHIFT>(mask),
+                                 wasm_i32x4_splat(0x1F << SK_G32_SHIFT));
+        v128_t b = wasm_v128_and(shift_mask_lanes_wasm128<SK_B16x5_B32x5_SHIFT>(mask),
+                                 wasm_i32x4_splat(0x1F << SK_B32_SHIFT));
+
+        const v128_t a = wasm_u8x16_max(wasm_i32x4_shl(r, SK_A32_SHIFT - SK_R32_SHIFT),
+                         wasm_u8x16_max(wasm_i32x4_shl(g, SK_A32_SHIFT - SK_G32_SHIFT),
+                                        wasm_i32x4_shl(b, SK_A32_SHIFT - SK_B32_SHIFT)));
+
+        mask = wasm_v128_or(wasm_v128_or(a, r), wasm_v128_or(g, b));
+
+        v128_t maskLo = wasm_u16x8_extend_low_u8x16(mask);
+        v128_t maskHi = wasm_u16x8_extend_high_u8x16(mask);
+
+        maskLo = wasm_i16x8_add(maskLo, wasm_u16x8_shr(maskLo, 4));
+        maskHi = wasm_i16x8_add(maskHi, wasm_u16x8_shr(maskHi, 4));
+
+        const v128_t dstLo = wasm_u16x8_extend_low_u8x16(dst);
+        const v128_t dstHi = wasm_u16x8_extend_high_u8x16(dst);
+
+        maskLo = wasm_i16x8_mul(maskLo, wasm_i16x8_sub(src, dstLo));
+        maskHi = wasm_i16x8_mul(maskHi, wasm_i16x8_sub(src, dstHi));
+
+        maskLo = wasm_i16x8_shr(maskLo, 5);
+        maskHi = wasm_i16x8_shr(maskHi, 5);
+
+        const v128_t resultLo = wasm_i16x8_add(dstLo, maskLo);
+        const v128_t resultHi = wasm_i16x8_add(dstHi, maskHi);
+
+        return wasm_u8x16_narrow_i16x8(resultLo, resultHi);
+    }
+
+    static void blit_row_lcd16_intrinsics(SkPMColor dst[], const uint16_t mask[], SkColor src,
+                                          int width, SkPMColor) {
+        if (width <= 0) {
+            return;
+        }
+
+        int srcA = SkColorGetA(src);
+        int srcR = SkColorGetR(src);
+        int srcG = SkColorGetG(src);
+        int srcB = SkColorGetB(src);
+
+        srcA = SkAlpha255To256(srcA);
+
+        if (width >= 4) {
+            const v128_t src_wasm = wasm_u16x8_extend_low_u8x16(
+                    wasm_i32x4_splat(static_cast<int32_t>(SkPackARGB32(0xFF, srcR, srcG, srcB))));
+            const v128_t srcA_wasm = wasm_i16x8_splat(static_cast<int16_t>(srcA));
+            while (width >= 4) {
+                const v128_t dst_wasm = wasm_v128_load(dst);
+                const v128_t mask_wasm = wasm_v128_load64_zero(mask);
+
+                // SSE2's test: blend only where some of the four masks is not zero.
+                if (wasm_v128_any_true(mask_wasm)) {
+                    const v128_t result = blend_lcd16_wasm128(
+                            src_wasm, dst_wasm, wasm_u32x4_extend_low_u16x8(mask_wasm), srcA_wasm);
+                    wasm_v128_store(dst, result);
+                }
+
+                dst += 4;
+                mask += 4;
+                width -= 4;
+            }
+        }
+
+        while (width > 0) {
+            *dst = blend_lcd16(srcA, srcR, srcG, srcB, *dst, *mask);
+            mask++;
+            dst++;
+            width--;
+        }
+    }
+
+    static void blit_row_lcd16_opaque_intrinsics(SkPMColor dst[], const uint16_t mask[],
+                                                 SkColor src, int width, SkPMColor opaqueDst) {
+        if (width <= 0) {
+            return;
+        }
+
+        int srcR = SkColorGetR(src);
+        int srcG = SkColorGetG(src);
+        int srcB = SkColorGetB(src);
+
+        if (width >= 4) {
+            SkASSERT(SkIsAlign4((uintptr_t) dst));
+            while (!SkIsAlign16((uintptr_t) dst)) {
+                *dst = blend_lcd16_opaque(srcR, srcG, srcB, *dst, *mask, opaqueDst);
+                mask++;
+                dst++;
+                width--;
+            }
+
+            const v128_t src_wasm = wasm_u16x8_extend_low_u8x16(
+                    wasm_i32x4_splat(static_cast<int32_t>(SkPackARGB32(0xFF, srcR, srcG, srcB))));
+            while (width >= 4) {
+                const v128_t dst_wasm = wasm_v128_load(dst);
+                const v128_t mask_wasm = wasm_v128_load64_zero(mask);
+
+                if (wasm_v128_any_true(mask_wasm)) {
+                    const v128_t result = blend_lcd16_opaque_wasm128(
+                            src_wasm, dst_wasm, wasm_u32x4_extend_low_u16x8(mask_wasm));
+                    wasm_v128_store(dst, result);
+                }
+
+                dst += 4;
+                mask += 4;
+                width -= 4;
+            }
+        }
+
+        while (width > 0) {
+            *dst = blend_lcd16_opaque(srcR, srcG, srcB, *dst, *mask, opaqueDst);
+            mask++;
+            dst++;
+            width--;
+        }
+    }
+
 #else
 
-    static inline void blit_row_lcd16(SkPMColor dst[], const uint16_t mask[],
-                                      SkColor src, int width, SkPMColor) {
+    static inline void blit_row_lcd16_intrinsics(SkPMColor dst[], const uint16_t mask[],
+                                                 SkColor src, int width, SkPMColor) {
         int srcA = SkColorGetA(src);
         int srcR = SkColorGetR(src);
         int srcG = SkColorGetG(src);
@@ -1372,9 +1567,9 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
         }
     }
 
-    static inline void blit_row_lcd16_opaque(SkPMColor dst[], const uint16_t mask[],
-                                             SkColor src, int width,
-                                             SkPMColor opaqueDst) {
+    static inline void blit_row_lcd16_opaque_intrinsics(SkPMColor dst[], const uint16_t mask[],
+                                                        SkColor src, int width,
+                                                        SkPMColor opaqueDst) {
         int srcR = SkColorGetR(src);
         int srcG = SkColorGetG(src);
         int srcB = SkColorGetB(src);
@@ -1385,6 +1580,107 @@ static inline SkPMColor blend_lcd16_opaque(int srcR, int srcG, int srcB,
     }
 
 #endif
+
+// The SSE2 vector span starts at a logical four-pixel boundary and
+// covers whole groups of four. Each 5-bit coverage is raised to 0..32
+// and scaled by the biased source alpha. The largest coverage blends
+// alpha against 255. The scalar edges retain blend_lcd16's own rule.
+static void blend_lcd16_span_autovec(SkPMColor* dst, const uint16_t* mask, int count,
+                                     SkPMColor color, uint32_t scale) {
+    uint8_t source[4];
+    std::memcpy(source, &color, sizeof(source));
+    for (int index = 0; index < count; ++index) {
+        const uint32_t coverage_mask = mask[index];
+        uint8_t target[4];
+        uint8_t blended[4];
+        std::memcpy(target, dst + index, sizeof(target));
+
+        const uint32_t red = SkGetPackedR16(coverage_mask) >> (SK_R16_BITS - 5);
+        const uint32_t green = SkGetPackedG16(coverage_mask) >> (SK_G16_BITS - 5);
+        const uint32_t blue = SkGetPackedB16(coverage_mask) >> (SK_B16_BITS - 5);
+        const uint32_t red_coverage = ((red + (red >> 4)) * scale) >> 8;
+        const uint32_t green_coverage = ((green + (green >> 4)) * scale) >> 8;
+        const uint32_t blue_coverage = ((blue + (blue >> 4)) * scale) >> 8;
+        const uint32_t largest = std::max(red_coverage, std::max(green_coverage, blue_coverage));
+
+        int32_t coverage[4]{};
+        coverage[SK_A32_SHIFT / 8] = static_cast<int32_t>(largest);
+        coverage[SK_R32_SHIFT / 8] = static_cast<int32_t>(red_coverage);
+        coverage[SK_G32_SHIFT / 8] = static_cast<int32_t>(green_coverage);
+        coverage[SK_B32_SHIFT / 8] = static_cast<int32_t>(blue_coverage);
+        for (int channel = 0; channel < 4; ++channel) {
+            const int32_t difference = source[channel] - target[channel];
+            const int32_t moved = (difference * coverage[channel]) >> 5;
+            blended[channel] = static_cast<uint8_t>(target[channel] + moved);
+        }
+        std::memcpy(dst + index, blended, sizeof(blended));
+    }
+}
+
+static void blit_row_lcd16_autovec(SkPMColor dst[], const uint16_t mask[], SkColor src, int width,
+                                   SkPMColor) {
+    if (width <= 0) {
+        return;
+    }
+    const int colA = SkColorGetA(src);
+    const int srcA = SkAlpha255To256(colA);
+    const int srcR = SkColorGetR(src);
+    const int srcG = SkColorGetG(src);
+    const int srcB = SkColorGetB(src);
+    const SkPMColor color = SkPackARGB32(0xFF, srcR, srcG, srcB);
+    const int lanes = width - width % 4;
+    blend_lcd16_span_autovec(dst, mask, lanes, color, static_cast<uint32_t>(srcA));
+    for (int index = lanes; index < width; ++index) {
+        dst[index] = blend_lcd16(srcA, srcR, srcG, srcB, dst[index], mask[index]);
+    }
+}
+
+static void blit_row_lcd16_opaque_autovec(SkPMColor dst[], const uint16_t mask[], SkColor src,
+                                          int width, SkPMColor opaqueDst) {
+    if (width <= 0) {
+        return;
+    }
+    const int srcR = SkColorGetR(src);
+    const int srcG = SkColorGetG(src);
+    const int srcB = SkColorGetB(src);
+    const SkPMColor color = SkPackARGB32(0xFF, srcR, srcG, srcB);
+    int head = 0;
+    if (width >= 4) {
+        SkASSERT(SkIsAlign4((uintptr_t) dst));
+        while (!SkIsAlign16((uintptr_t) (dst + head))) {
+            dst[head] = blend_lcd16_opaque(srcR, srcG, srcB, dst[head], mask[head], opaqueDst);
+            ++head;
+        }
+    }
+    const int lanes = width < 4 ? 0 : (width - head) - (width - head) % 4;
+    blend_lcd16_span_autovec(dst + head, mask + head, lanes, color, 256);
+    for (int index = head + lanes; index < width; ++index) {
+        dst[index] = blend_lcd16_opaque(srcR, srcG, srcB, dst[index], mask[index], opaqueDst);
+    }
+}
+
+namespace {
+
+// Whether this unit's rows run their autovectorized forms: chosen once, at the first mask
+// blit, from stx_skia::simd::select_variant. 0 until chosen, then 1 for the intrinsics
+// (the original loops, where a row has no intrinsics) and 2 for the autovectorized forms; two
+// first calls store the same value.
+std::atomic<uint8_t> gRowForm{0};
+
+bool autovectorized_rows() {
+    uint8_t form = gRowForm.load(std::memory_order_relaxed);
+    if (form == 0) {
+        stx_skia::simd::Offer offer{};
+        offer.autovectorized128 = true;
+        const stx_skia::simd::Variant variant = stx_skia::simd::select_variant(offer);
+        form = variant == stx_skia::simd::Variant::autovectorized128 ? 2 : 1;
+        gRowForm.store(form, std::memory_order_relaxed);
+    }
+    const bool autovectorized = form == 2;
+    return autovectorized;
+}
+
+}  // namespace
 
 // Blends one row of LCD coverage with a solid color; the retained kernels above implement it.
 using LCDRowProc = void (*)(SkPMColor dst[], const uint16_t mask[], SkColor src, int width,
@@ -1405,19 +1701,32 @@ static bool blit_color(const SkPixmap& device,
     }
 
     if (device.colorType() == kN32_SkColorType && mask.fFormat == SkMask::kLCD16_Format) {
-        LCDRowProc blit_row = blit_row_lcd16;
+        const bool autovectorized = autovectorized_rows();
+        LCDRowProc blit_row = autovectorized ? blit_row_lcd16_autovec : blit_row_lcd16_intrinsics;
         SkPMColor opaqueDst = 0;  // ignored unless opaque
 
         if (0xff == SkColorGetA(color)) {
-            blit_row  = blit_row_lcd16_opaque;
+            blit_row  = autovectorized ? blit_row_lcd16_opaque_autovec
+                                       : blit_row_lcd16_opaque_intrinsics;
             opaqueDst = SkPreMultiplyColor(color);
         }
 
-        // Each row's addresses come from the pixmap and the mask.
+        // Translucent scalar edges and vector groups use different alpha
+        // rules. Keep SSE2's groups for a 16-byte aligned pixmap origin,
+        // independent of the address the allocator gave this device.
+        const bool split = SkColorGetA(color) != 0xff && clip.width() >= 4;
+        const size_t stride = device.rowBytes() / sizeof(SkPMColor);
+        const int alpha = SkAlpha255To256(SkColorGetA(color));
         for (int row = y; row < clip.fBottom; ++row) {
             uint32_t* dstRow = device.writable_addr32(x, row);
             const uint16_t* maskRow = static_cast<const uint16_t*>(mask.getAddr(x, row));
-            blit_row(dstRow, maskRow, color, clip.width(), opaqueDst);
+            const size_t offset = static_cast<size_t>(row) * stride + static_cast<size_t>(x);
+            const int head = split ? static_cast<int>((4U - offset % 4U) % 4U) : 0;
+            for (int i = 0; i < head; ++i) {
+                dstRow[i] = blend_lcd16(alpha, SkColorGetR(color), SkColorGetG(color),
+                                        SkColorGetB(color), dstRow[i], maskRow[i]);
+            }
+            blit_row(dstRow + head, maskRow + head, color, clip.width() - head, opaqueDst);
         }
         return true;
     }
@@ -1999,6 +2308,61 @@ static void blend_row_LCD16_opaque(SkPMColor* dst, const void* vmask, const SkPM
     }
 }
 
+// stx: the autovectorized forms of the two rows above (include/stx_skia/simd.hpp, Path): the
+// same arithmetic for every pixel, packed with the same shifts as SkPackARGB32, and the pixel
+// kept, not skipped, where its mask is 0, so the loops have no branch. They give the rows'
+// bytes for every input on every target.
+static void blend_row_lcd16_autovec(SkPMColor* dst, const void* vmask, const SkPMColor* src,
+                                    int n) {
+    const uint16_t* mask = static_cast<const uint16_t*>(vmask);
+    for (int i = 0; i < n; ++i) {
+        const uint32_t m = mask[i];
+        const SkPMColor s = src[i];
+        const SkPMColor d = dst[i];
+
+        int srcA = SkGetPackedA32(s);
+        srcA += srcA >> 7;
+
+        const int maskR = upscale_31_to_255(SkGetPackedR16(m) >> (SK_R16_BITS - 5));
+        const int maskG = upscale_31_to_255(SkGetPackedG16(m) >> (SK_G16_BITS - 5));
+        const int maskB = upscale_31_to_255(SkGetPackedB16(m) >> (SK_B16_BITS - 5));
+
+        const uint32_t red = static_cast<uint32_t>(
+                src_alpha_blend(SkGetPackedR32(s), SkGetPackedR32(d), srcA, maskR));
+        const uint32_t green = static_cast<uint32_t>(
+                src_alpha_blend(SkGetPackedG32(s), SkGetPackedG32(d), srcA, maskG));
+        const uint32_t blue = static_cast<uint32_t>(
+                src_alpha_blend(SkGetPackedB32(s), SkGetPackedB32(d), srcA, maskB));
+        const SkPMColor blended = (0xFFU << SK_A32_SHIFT) | (red << SK_R32_SHIFT) |
+                                  (green << SK_G32_SHIFT) | (blue << SK_B32_SHIFT);
+        dst[i] = m == 0 ? d : blended;
+    }
+}
+
+static void blend_row_LCD16_opaque_autovec(SkPMColor* dst, const void* vmask,
+                                           const SkPMColor* src, int n) {
+    const uint16_t* mask = static_cast<const uint16_t*>(vmask);
+    for (int i = 0; i < n; ++i) {
+        const uint32_t m = mask[i];
+        const SkPMColor s = src[i];
+        const SkPMColor d = dst[i];
+
+        const int maskR = upscale_31_to_32(SkGetPackedR16(m) >> (SK_R16_BITS - 5));
+        const int maskG = upscale_31_to_32(SkGetPackedG16(m) >> (SK_G16_BITS - 5));
+        const int maskB = upscale_31_to_32(SkGetPackedB16(m) >> (SK_B16_BITS - 5));
+
+        const uint32_t red = static_cast<uint32_t>(
+                blend_32(SkGetPackedR32(s), SkGetPackedR32(d), maskR));
+        const uint32_t green = static_cast<uint32_t>(
+                blend_32(SkGetPackedG32(s), SkGetPackedG32(d), maskG));
+        const uint32_t blue = static_cast<uint32_t>(
+                blend_32(SkGetPackedB32(s), SkGetPackedB32(d), maskB));
+        const SkPMColor blended = (0xFFU << SK_A32_SHIFT) | (red << SK_R32_SHIFT) |
+                                  (green << SK_G32_SHIFT) | (blue << SK_B32_SHIFT);
+        dst[i] = m == 0 ? d : blended;
+    }
+}
+
 // Blends one row of shaded pixels through mask coverage into dst.
 using MaskRowProc = void (*)(SkPMColor* dst, const void* mask, const SkPMColor* src, int n);
 
@@ -2014,9 +2378,9 @@ void SkARGB32_Shader_Blitter::blitMask(const SkMask& mask, const SkIRect& clip) 
     } else if (mask.fFormat == SkMask::kA8_Format) {
         blend_row = blend_row_A8;
     } else if (mask.fFormat == SkMask::kLCD16_Format && opaque) {
-        blend_row = blend_row_LCD16_opaque;
+        blend_row = autovectorized_rows() ? blend_row_LCD16_opaque_autovec : blend_row_LCD16_opaque;
     } else if (mask.fFormat == SkMask::kLCD16_Format) {
-        blend_row = blend_row_lcd16;
+        blend_row = autovectorized_rows() ? blend_row_lcd16_autovec : blend_row_lcd16;
     } else {
         (*this).SkShaderBlitter::blitMask(mask, clip);
         return;

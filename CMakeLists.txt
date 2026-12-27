@@ -55,11 +55,12 @@ endif()
 include(GNUInstallDirs)
 # STXlib (stxlib.lock, cmake/Stxlib.cmake): stxlib::algorithms holds the
 # CONV surface stx_raster3d draws (stxlib::conv::Surface) and the CRC-32C
-# stx_fontpack checks with, and the shifted FFT stx_vorbis synthesizes
-# with; without it none of the three is built. It is installed
+# stx_fontpack checks with, the shifted FFT stx_vorbis synthesizes
+# with, and the transcendental functions stx_skia computes with
+# (stxlib::math); without it none of the four is built. It is installed
 # beside the packages, so their configs find it, and GUI.Forms takes STXlib
 # from there.
-option(STX_WITH_STXLIB "Build STXlib, and stx_raster3d, stx_fontpack and stx_vorbis over it" ON)
+option(STX_WITH_STXLIB "Build STXlib, and stx_raster3d, stx_fontpack, stx_vorbis and stx_skia over it" ON)
 if(STX_WITH_STXLIB)
     include(cmake/Stxlib.cmake)
 endif()
@@ -90,6 +91,7 @@ endif()
 if(STX_WITH_VORBIS AND STX_WITH_STXLIB)
     add_subdirectory(stx_vorbis)
 endif()
-if(STX_WITH_SKIA)
+# stx_skia's transcendental functions are STXlib's (stxlib::algorithms, stxlib::math).
+if(STX_WITH_SKIA AND STX_WITH_STXLIB)
     add_subdirectory(stx_skia)
 endif()

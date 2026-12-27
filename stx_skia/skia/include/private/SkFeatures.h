@@ -173,4 +173,11 @@
     #define SK_ARM_HAS_NEON
 #endif
 
+// stx: wasm's 128-bit SIMD (clang defines __wasm_simd128__ under -msimd128), which selects the
+// hand-written <wasm_simd128.h> blocks as NEON's selects theirs. SKVX_DISABLE_SIMD (the scalar
+// reference's switch) leaves it undefined.
+#if !defined(SK_CPU_WASM_SIMD128) && defined(__wasm_simd128__) && !defined(SKVX_DISABLE_SIMD)
+    #define SK_CPU_WASM_SIMD128
+#endif
+
 #endif // SkFeatures_DEFINED

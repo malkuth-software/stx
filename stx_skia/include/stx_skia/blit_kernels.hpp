@@ -3,7 +3,8 @@
 //
 // These kernels are Generation's straight-through half (DRAWING_PLAN.md,
 // sub-plan 3): store a colour, copy rows, blend pixels, blend coverage with a
-// colour, each in an unscaled, a scaled and a general-affine form, each under
+// colour, each in an unscaled, a scaled and a general-affine form, and blend a
+// colour over whole pixels (coverage 255 throughout, no coverage read), each under
 // a clip that is a rectangle, a rounded rectangle (nested once) or a shaped
 // clip's coverage. They hold no state and know no canvas: every call states
 // the raster, its rows of arguments and the clip. The arithmetic is GUI.Forms'
@@ -473,6 +474,18 @@ struct CoverageRow final {
 };
 [[nodiscard]] BlitStatus blend_coverage(const BlitTarget& target, const BlitClip& clip,
                                         std::span<const CoverageRow> rows) noexcept;
+
+// A colour over a rectangle of whole pixels, source-over: the pixels
+// blend_coverage writes for a coverage of 255 in every pixel of the
+// rectangle, with no coverage made or read (a fill that is not opaque, a
+// rectangle stroke's sides). alpha = colour alpha * clip, rounded once as
+// above; an opaque colour where the clip covers whole is stored.
+struct ColourRow final {
+    PixelRect rect{};
+    StraightColour colour{};
+};
+[[nodiscard]] BlitStatus blend_colour(const BlitTarget& target, const BlitClip& clip,
+                                      std::span<const ColourRow> rows) noexcept;
 
 // Scaled: the coverage shown across `shown_width` x `shown_height` device
 // pixels from its (left, top) (zero for its own size), each device pixel's

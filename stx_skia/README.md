@@ -48,12 +48,20 @@ independent review remain outstanding.
 
 ## Build and consume
 
-Use non-Apple Clang, CMake 3.24 or later and Ninja. No dependency download is needed
-for the standalone library.
+Use non-Apple Clang, CMake 3.24 or later and Ninja. The library's one dependency is
+STXlib (`stxlib::algorithms`), whose `stxlib::math` gives its transcendental functions the
+same bits on every architecture. The stx root builds it from `stxlib.lock`; a standalone
+build finds an installed STXlib, such as the one `cmake/stxlib-package` (at the stx root)
+installs, and `tools/build_native.sh` builds and installs that one itself.
 
 ```sh
+cmake -S ../cmake/stxlib-package -B build/stxlib -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DSTXLIB_STATE_SHARED=OFF
+cmake --build build/stxlib
+cmake --install build/stxlib --prefix /your/install/prefix
 cmake -S . -B build/candidate -G Ninja -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++
+  -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
+  -DCMAKE_PREFIX_PATH=/your/install/prefix
 cmake --build build/candidate
 ctest --test-dir build/candidate --output-on-failure
 cmake --install build/candidate --prefix /your/install/prefix

@@ -1,0 +1,10 @@
+# The largest channel difference the autovectorized path may show against the intrinsics path at
+# the same level in the instruction-set workload (cmake/simd_paths.cmake, docs/ISA_PROFILES.md
+# "SIMD paths"):
+#   <default|highp|legacy> <case> <largest channel difference> [pixels=<most differing>]
+#       [arch=<x86_64|arm64|wasm>] <reason>
+# A case not named here must match exactly. A bound with arch= holds on that architecture only.
+# Every bound names its case, the measured difference and the reason, and one that changes shipped
+# pixels waits for a ruling on re-recording the corpora.
+#
+# None is named.

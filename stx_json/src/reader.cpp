@@ -1,12 +1,10 @@
 // Reader and read() (json.hpp): the standard-typed steps over STXlib's one
 // JSON reader core (stxlib/json_tape.hpp). The state machine, the kernels
 // and the node bound are the core's; this file converts the limits and
-// failures, picks the kernels by STXlib's SIMD level, and gives read() its
+// failures, picks the kernels by STXlib's SIMD level and path, and gives read() its
 // blocks from new.
 
 #include "stx_json/json.hpp"
-
-#include "stxlib/simd.hpp"
 
 #include <new>
 
@@ -48,12 +46,6 @@ namespace {
     return failure;
 }
 
-[[nodiscard]] bool use_vector_scan(const Options& options) noexcept {
-    if (options.scan == Scan::scalar) return false;
-    const bool vector = stxlib::simd::selected_level() >= stxlib::simd::Level::vector128;
-    return vector;
-}
-
 } // namespace
 
 std::size_t read_bytes_bound(const std::size_t input_bytes, const Limits& limits) noexcept {
@@ -64,9 +56,10 @@ std::size_t read_bytes_bound(const std::size_t input_bytes, const Limits& limits
 ReadFailure Reader::prepare(const std::string_view text, const Limits& limits, const Options& options,
                             const std::span<char> arena) noexcept {
     input_bytes_ = text.size();
-    const stxlib::JsonFailure prepared = core_.prepare(text.data(), text.size(), core_limits(limits),
-                                                       core_options(options), use_vector_scan(options), arena.data(),
-                                                       arena.size());
+    const stxlib::JsonLimits bounds = core_limits(limits);
+    const stxlib::JsonOptions settings = core_options(options);
+    const stxlib::JsonFailure prepared =
+        core_.prepare_selected(text.data(), text.size(), bounds, settings, arena.data(), arena.size());
     return failure_of(prepared);
 }
 

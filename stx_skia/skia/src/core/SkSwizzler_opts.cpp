@@ -35,16 +35,46 @@ namespace SkOpts {
     void Init_Swizzler_ssse3();
     void Init_Swizzler_ml3();
     void Init_Swizzler_lasx();
+    void Init_Swizzler_autovec();
+    void Init_Swizzler_autovec_ml3();
 
     static bool init() {
     #if defined(SK_ENABLE_OPTIMIZE_SIZE)
         // All Init_foo functions are omitted when optimizing for size
     #elif defined(STX_SKIA_SIMD_TIERS)
-        // stx_skia's tiers (include/stx_skia/simd.hpp): the build's baseline, and where CMake
-        // compiled the avx2_fma units (x86-64 baseline builds) those when the level is avx2_fma.
+        // stx_skia's tiers and paths (include/stx_skia/simd.hpp; docs/ISA_PROFILES.md, "SIMD
+        // paths"): the static defaults above are the baseline intrinsics; CMake compiled the
+        // avx2_fma units on x86-64 baseline builds and each family's autovec units that exist
+        // (cmake/prune.cmake). One form is installed, once.
+        stx_skia::simd::Offer offer{};
         #if defined(STX_SKIA_ML3_UNITS)
-            if (stx_skia::simd::selected_level() == stx_skia::simd::Level::avx2_fma) { Init_Swizzler_ml3(); }
+            offer.intrinsics_avx2_fma = true;
         #endif
+        #if defined(STX_SKIA_AUTOVEC_SWIZZLER)
+            offer.autovectorized128 = true;
+        #endif
+        #if defined(STX_SKIA_AUTOVEC_ML3_SWIZZLER)
+            offer.autovectorized_avx2_fma = true;
+        #endif
+        switch (stx_skia::simd::select_variant(offer)) {
+        case stx_skia::simd::Variant::intrinsics128:
+            break;
+        case stx_skia::simd::Variant::intrinsics_avx2_fma:
+        #if defined(STX_SKIA_ML3_UNITS)
+            Init_Swizzler_ml3();
+        #endif
+            break;
+        case stx_skia::simd::Variant::autovectorized128:
+        #if defined(STX_SKIA_AUTOVEC_SWIZZLER)
+            Init_Swizzler_autovec();
+        #endif
+            break;
+        case stx_skia::simd::Variant::autovectorized_avx2_fma:
+        #if defined(STX_SKIA_AUTOVEC_ML3_SWIZZLER)
+            Init_Swizzler_autovec_ml3();
+        #endif
+            break;
+        }
     #elif defined(SK_CPU_X86)
         #if SK_CPU_X64_LEVEL < SK_CPU_X64_LEVEL_SSSE3
             if (SkCpu::Supports(SkX64::SSSE3)) { Init_Swizzler_ssse3(); }

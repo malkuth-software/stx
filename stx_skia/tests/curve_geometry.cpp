@@ -23,6 +23,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
+#include <stxlib/math.hpp>
 
 namespace {
 
@@ -453,8 +454,8 @@ void conic_weight_corpus(Output& output, Sequence& sequence) {
 
 SkVector unit_vector(double degrees) {
     const double radians = degrees * 3.14159265358979323846 / 180.0;
-    const SkVector vector{static_cast<float>(std::cos(radians)),
-                          static_cast<float>(std::sin(radians))};
+    const SkVector vector{static_cast<float>(stxlib::math::cos(radians)),
+                          static_cast<float>(stxlib::math::sin(radians))};
     return vector;
 }
 

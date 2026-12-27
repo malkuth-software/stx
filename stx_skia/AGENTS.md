@@ -37,7 +37,9 @@ sh tools/build_native.sh candidate-sanitize
 `candidate` builds and tests this tree and writes its corpora.
 `check_corpora.py` requires every corpus file to match stx_skia's own record
 for the host, `recorded/<host>/corpora.json`; stx_skia is checked against what
-it produced before, never against another library. A deliberate corpus change
+it produced before, never against another library. `tools/check_records.py` requires every
+host's record to equal every other host's, except the memory-layout files
+`tests/layout_corpora.txt` names. A deliberate corpus change
 is recorded again with `--record` in the same commit, whose message names the
 files and the cause. The timing tools (`tools/measure_*.py`) check their
 workloads' output digests and report medians against `recorded/<host>/timings/`

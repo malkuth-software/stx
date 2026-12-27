@@ -32,6 +32,7 @@
 #include <optional>
 #include <span>
 #include <vector>
+#include <stxlib/math.hpp>
 
 namespace blit = stx_skia::blit;
 namespace gradient = stx_skia::gradient;
@@ -178,11 +179,11 @@ Made make_case(corpus::Sequence& sequence, const gradient::Shape shape) {
     field.spread = static_cast<gradient::Spread>(sequence.pick(3U));
     const double scale = between(sequence, 0.005, 0.08);
     const double angle = between(sequence, 0.0, 6.283185307179586);
-    field.ux = std::cos(angle) * scale;
-    field.uy = std::sin(angle) * scale;
+    field.ux = stxlib::math::cos(angle) * scale;
+    field.uy = stxlib::math::sin(angle) * scale;
     field.u0 = between(sequence, -2.0, 2.0);
-    field.vx = -std::sin(angle) * scale * between(sequence, 0.5, 2.0);
-    field.vy = std::cos(angle) * scale;
+    field.vx = -stxlib::math::sin(angle) * scale * between(sequence, 0.5, 2.0);
+    field.vy = stxlib::math::cos(angle) * scale;
     field.v0 = between(sequence, -2.0, 2.0);
     // A field the same along a row (a gradient across the rows), which the
     // kernel shades once per row.
@@ -192,8 +193,8 @@ Made make_case(corpus::Sequence& sequence, const gradient::Shape shape) {
     }
     if (shape == gradient::Shape::focal) {
         const double reach = between(sequence, 0.0, 0.95);
-        field.focus_u = std::cos(angle * 3.0) * reach;
-        field.focus_v = std::sin(angle * 3.0) * reach;
+        field.focus_u = stxlib::math::cos(angle * 3.0) * reach;
+        field.focus_v = stxlib::math::sin(angle * 3.0) * reach;
         // Half the focal fields start from a circle (SVG 2's fr).
         if (sequence.pick(2U) == 0U) field.focus_radius = between(sequence, 0.0, (1.0 - reach) * 0.9);
     }

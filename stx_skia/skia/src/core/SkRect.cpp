@@ -67,11 +67,16 @@ std::optional<SkRect> SkRect::Bounds(SkSpan<const SkPoint> points) {
     // an infinity or NaN makes the product NaN.
     float finiteX = 0;
     float finiteY = 0;
+    // Explicit compare and select, not fminf and fmaxf: C leaves those free to return either
+    // zero for +0 and -0, and targets differ (x86-64's minps keeps the point's, arm64's fminnm
+    // orders -0 first). Here a tie keeps the bound already held, on every target. A NaN
+    // coordinate compares false and is skipped, as fminf skipped it; a NaN first point stays
+    // in the bounds, and the finiteness test below refuses them either way.
     for (const SkPoint& p : points) {
-        L = std::fminf(p.fX, L);
-        T = std::fminf(p.fY, T);
-        R = std::fmaxf(p.fX, R);
-        B = std::fmaxf(p.fY, B);
+        L = p.fX < L ? p.fX : L;
+        T = p.fY < T ? p.fY : T;
+        R = p.fX > R ? p.fX : R;
+        B = p.fY > B ? p.fY : B;
 
         finiteX *= p.fX;
         finiteY *= p.fY;

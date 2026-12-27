@@ -11,6 +11,15 @@ check runs check_house_style over every C++ file in stx_skia/ and fails when
 - a listed file has fewer findings than listed, or none, or no longer exists:
   lower the count or remove the entry, so the allowance only shrinks.
 
+It also fails on any call to a C library transcendental function (sin, cos, tan, their
+inverses and hyperbolic forms, exp, log, pow, cbrt, hypot and the rest, with or without
+std:: or a float or long double suffix) in any C++ file in stx_skia/, imported or not, with
+no allowance: their last bits differ between C libraries, so stx_skia calls STXlib's
+(stxlib::math), the same bits everywhere. sqrt, fmod, fabs, floor and ceil are exact in IEEE
+arithmetic and stay. It fails too on fmin and fmax (any suffix, std::, :: or __builtin_),
+which C leaves free to return either zero for +0 and -0, and targets differ: stx_skia writes
+a compare and select (a < b ? a : b), whose answer is the same on every target.
+
 Run from anywhere: python3 tools/check_stx_skia_style.py [--root <stx_skia>]
 [--allowance <file>]. Prints each failure and a summary; exits 1 on failure.
 --write-allowance rewrites the allowance from the current findings (for the
@@ -20,6 +29,7 @@ from __future__ import annotations
 import argparse
 from dataclasses import dataclass
 from pathlib import Path
+import re
 import sys
 
 import harness_link  # noqa: F401  (puts the harness's checkers on sys.path)
@@ -50,6 +60,85 @@ def read_allowance(path: Path) -> dict[str, int]:
             raise ValueError('duplicate allowance entry: ' + fields[1])
         allowance[fields[1]] = int(fields[0])
     return allowance
+
+
+# The C library functions whose results are not exact in IEEE arithmetic, so differ between C
+# libraries. Each is also refused with an f or l suffix (sinf, powl) and as a builtin.
+C_LIBRARY_MATH: tuple[str, ...] = (
+    'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'sinh', 'cosh', 'tanh', 'asinh',
+    'acosh', 'atanh', 'sincos', 'exp', 'exp2', 'exp10', 'expm1', 'log', 'log2', 'log10', 'log1p',
+    'pow', 'cbrt', 'hypot', 'erf', 'erfc', 'tgamma', 'lgamma')
+# A call: the name, unqualified, std:: or ::, not a member (. or ->) and not part of a longer
+# name or of another namespace (stxlib::math::sin).
+C_LIBRARY_MATH_CALL: re.Pattern[str] = re.compile(
+    r'(?:(?<![\w.:>])(?:std::|::)?|__builtin_)(' + '|'.join(C_LIBRARY_MATH) + r')[fl]?\s*\(')
+# fmin and fmax: exact, except that the sign of a zero result is the target's.
+C_LIBRARY_MIN_MAX: tuple[str, ...] = ('fmin', 'fmax')
+C_LIBRARY_MIN_MAX_CALL: re.Pattern[str] = re.compile(
+    r'(?:(?<![\w.:>])(?:std::|::)?|__builtin_)(' + '|'.join(C_LIBRARY_MIN_MAX) + r')[fl]?\s*\(')
+
+
+def code_only(source: str) -> str:
+    """source with its comments and its string and character literals blanked, line breaks
+    kept, so a match's line number is the source's."""
+    kept: list[str] = []
+    index: int = 0
+    length: int = len(source)
+    while index < length:
+        character: str = source[index]
+        if source.startswith('//', index):
+            end: int = source.find('\n', index)
+            index = length if end == -1 else end
+            continue
+        if source.startswith('/*', index):
+            end = source.find('*/', index + 2)
+            stop: int = length if end == -1 else end + 2
+            kept.append(re.sub(r'[^\n]', ' ', source[index:stop]))
+            index = stop
+            continue
+        if character in ('"', "'"):
+            stop = index + 1
+            while stop < length and source[stop] != character and source[stop] != '\n':
+                stop += 2 if source[stop] == '\\' else 1
+            stop = min(stop + 1, length)
+            kept.append(' ' * (stop - index))
+            index = stop
+            continue
+        kept.append(character)
+        index += 1
+    text: str = ''.join(kept)
+    return text
+
+
+@dataclass(frozen=True)
+class MathCall:
+    """One call to a C library transcendental function."""
+    relative: str
+    line: int
+    name: str
+
+
+def call_order(call: MathCall) -> tuple[str, int]:
+    """A call's place: its path, then its line."""
+    order: tuple[str, int] = (call.relative, call.line)
+    return order
+
+
+def c_library_math_calls(root: Path) -> list[MathCall]:
+    """Every C library transcendental, fmin or fmax call in the C++ files under root, by path
+    and line."""
+    calls: list[MathCall] = []
+    path: Path
+    for path in check_house_style.collect([str(root)]):
+        code: str = code_only(path.read_text(encoding='utf-8-sig'))
+        relative: str = path.relative_to(root).as_posix()
+        pattern: re.Pattern[str]
+        match: re.Match[str]
+        for pattern in (C_LIBRARY_MATH_CALL, C_LIBRARY_MIN_MAX_CALL):
+            for match in pattern.finditer(code):
+                calls.append(MathCall(relative, code.count('\n', 0, match.start()) + 1, match.group(1)))
+    calls.sort(key=call_order)
+    return calls
 
 
 def count_findings(root: Path) -> dict[str, int]:
@@ -118,6 +207,13 @@ def main(arguments: list[str]) -> int:
     counts: dict[str, int] = count_findings(root)
     allowance: dict[str, int] = read_allowance(allowance_path)
     disagreements: list[Disagreement] = compare(allowance, counts)
+    math_calls: list[MathCall] = c_library_math_calls(root)
+    call: MathCall
+    for call in math_calls:
+        advice: str = ('write a compare and select (a < b ? a : b), the same zero on every target'
+                       if call.name in C_LIBRARY_MIN_MAX
+                       else 'call stxlib::math::' + call.name + ' (include/stxlib/math.hpp)')
+        print(call.relative + ':' + str(call.line) + ': calls the C library\'s ' + call.name + '; ' + advice)
     growth_count: int = 0
     disagreement: Disagreement
     for disagreement in disagreements:
@@ -129,12 +225,16 @@ def main(arguments: list[str]) -> int:
         if growth_count != 0:
             print('allowance not written: it may only shrink.')
             return 1
+        if math_calls:
+            print('allowance not written: ' + str(len(math_calls)) + ' C library math calls.')
+            return 1
         allowance_path.write_text(format_allowance(counts), encoding='utf-8', newline='\n')
         print('wrote ' + str(len(counts)) + ' entries to ' + str(allowance_path))
         return 0
     total: int = sum(counts.values())
-    print(str(len(counts)) + ' files with ' + str(total) + ' allowed findings; ' + str(len(disagreements)) + ' failures.')
-    if disagreements:
+    print(str(len(counts)) + ' files with ' + str(total) + ' allowed findings; ' + str(len(disagreements)) + ' failures; '
+          + str(len(math_calls)) + ' C library math calls.')
+    if disagreements or math_calls:
         return 1
     return 0
 

@@ -6,13 +6,20 @@
 # Every case's difference is printed, so the test log is the record the FMA-determinism policy
 # asks for. Prints "SKIPPED:" when this machine cannot run avx2_fma.
 #   cmake -DWORKLOAD=<program> -DBOUNDS=<bounds file> -DOUT=<directory> -P simd_tiers.cmake
+if(NOT DEFINED SIMD_PATH)
+    set(SIMD_PATH autovectorized)
+endif()
 foreach(level IN ITEMS vector128 avx2_fma)
-    execute_process(COMMAND ${CMAKE_COMMAND} -E env STX_SIMD_LEVEL=${level}
-            ${WORKLOAD} --dispatch ${OUT}/simd-tier-${level}.raw ${OUT}/simd-tier-${level}-highp.raw
-            ${OUT}/simd-tier-${level}-legacy.raw
+    execute_process(COMMAND ${CMAKE_COMMAND} -E env STX_SIMD_PATH=${SIMD_PATH} STX_SIMD_LEVEL=${level}
+            ${WORKLOAD} --dispatch ${OUT}/simd-tier-${SIMD_PATH}-${level}.raw ${OUT}/simd-tier-${SIMD_PATH}-${level}-highp.raw
+            ${OUT}/simd-tier-${SIMD_PATH}-${level}-legacy.raw
         RESULT_VARIABLE status ERROR_VARIABLE errors OUTPUT_QUIET)
     if(NOT status EQUAL 0)
         message(FATAL_ERROR "the workload at ${level} failed (${status}): ${errors}")
+    endif()
+    string(REGEX MATCH "path=[^\n]*" selected_path "${errors}")
+    if(NOT selected_path STREQUAL "path=${SIMD_PATH}")
+        message(FATAL_ERROR "expected ${SIMD_PATH} at ${level}, got ${selected_path}")
     endif()
     string(REGEX MATCH "level=[^\n]*" selected_${level} "${errors}")
 endforeach()
@@ -30,7 +37,7 @@ foreach(label IN ITEMS default highp legacy)
         set(suffix "-${label}")
     endif()
     execute_process(COMMAND ${WORKLOAD} --compare ${BOUNDS} ${label}
-            ${OUT}/simd-tier-vector128${suffix}.raw ${OUT}/simd-tier-avx2_fma${suffix}.raw
+            ${OUT}/simd-tier-${SIMD_PATH}-vector128${suffix}.raw ${OUT}/simd-tier-${SIMD_PATH}-avx2_fma${suffix}.raw
         RESULT_VARIABLE status OUTPUT_VARIABLE report)
     message("${report}")
     if(NOT status EQUAL 0)

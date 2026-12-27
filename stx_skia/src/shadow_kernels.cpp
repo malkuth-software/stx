@@ -37,6 +37,7 @@
 #include <cstring>
 #include <optional>
 #include <span>
+#include <stxlib/math.hpp>
 
 namespace stx_skia::shadow {
 
@@ -159,7 +160,7 @@ struct GaussFactors final {
 // outward in 0.16 fixed point.
 [[nodiscard]] GaussFactors gauss_factors(const double sigma) noexcept {
     const double variance = sigma * sigma;
-    const double scale = std::exp(variance);
+    const double scale = stxlib::math::exp(variance);
     std::array<double, gauss_array_maximum> bessel{bessel_i0(variance), bessel_i1(variance)};
     std::array<double, gauss_array_maximum> gauss{};
     gauss[0] = bessel[0] / scale;

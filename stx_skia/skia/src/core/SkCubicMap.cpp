@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stxlib/math.hpp>
 
 // Horner evaluation with one fused multiply-add per degree, highest coefficient first.
 static float eval_poly(float t, float m, float b) {
@@ -83,7 +84,7 @@ float SkCubicMap::computeYFromX(float x) const {
     }
     float t = 0;
     if (fType == kCubeRoot_Type) {
-        t = std::pow(x / fCoeff[0].fX, 1.0f / 3);
+        t = stxlib::math::pow(x / fCoeff[0].fX, 1.0f / 3);
     } else {
         t = compute_t_from_x(fCoeff[0].fX, fCoeff[1].fX, fCoeff[2].fX, x);
     }

@@ -511,7 +511,8 @@ bool generated_reads(bool succeed) {
     return true;
 }
 
-#if !defined(_WIN32)
+// The oversized image declares 2 GiB of pixels, which needs a 64-bit address space.
+#if !defined(_WIN32) && SIZE_MAX > UINT32_MAX
 bool oversized_immutable_rescale() {
     constexpr int largeHeight = (1 << 28) + 1;
     constexpr std::size_t largeStride = 8;
@@ -553,7 +554,7 @@ int main() {
     if (!mipmaps_and_subsets()) return 3;
     if (!conversions_and_reads()) return 4;
     if (!generated_reads(false) || !generated_reads(true)) return 5;
-#if !defined(_WIN32)
+#if !defined(_WIN32) && SIZE_MAX > UINT32_MAX
     if (!oversized_immutable_rescale()) return 9;
 #endif
     if (!facade_scaling()) return 6;

@@ -364,14 +364,17 @@ int stop_mode(const char* mode) {
     } else if (std::strcmp(mode, "--equals-null") == 0) {
         const SkString invalid(text);
         std::printf("%d\n", invalid.equals(nullptr, 3) ? 1 : 0);
+#if SIZE_MAX > UINT32_MAX
+    // The too-long modes need lengths past 32 bits (CMakeLists.txt registers them only where
+    // size_t has 64).
     } else if (std::strcmp(mode, "--insert-too-long") == 0) {
         // The sum passes 32 bits; the check stops before any byte is read.
         SkString invalid(text);
         invalid.insert(0, text, size_t{UINT32_MAX} - 2);
     } else if (std::strcmp(mode, "--set-too-long") == 0) {
-        static_assert(sizeof(size_t) > sizeof(uint32_t), "the stop tests run on 64-bit hosts");
         SkString invalid(text);
         invalid.set(text, size_t{UINT32_MAX} + 1);
+#endif
     } else {
         return 2;
     }
