@@ -672,8 +672,8 @@ void over_row(const std::uint8_t* source, std::uint8_t* target, std::size_t pixe
 // A blitter's operands, written before they are read: fill_pattern and
 // fill_full_alphas begin every row that reads them, and the weighted and
 // alpha bytes are written for each group they serve. A blit made of many
-// small rows declares it without an initializer (blend_coverage,
-// blend_colour), so its 1.6 KB is not cleared per call.
+// small rows declares it uninitialized (blend_coverage, blend_colour), so
+// its 1.6 KB is not cleared per call.
 struct CoverageBlockScratch final {
     alignas(64) std::array<std::uint8_t, block_bytes> pattern{};
     alignas(64) std::array<std::uint8_t, block_pixels> weighted{};
@@ -2877,7 +2877,9 @@ BlitStatus blend_coverage(const BlitTarget& target, const BlitClip& clip,
     for (const CoverageRow& row : rows) {
         if (!valid_coverage_source(row.coverage)) return BlitStatus::invalid_geometry;
     }
-    CoverageBlockScratch scratch;
+    // Not cleared (the build may clear locals by default): every operand is
+    // written before it is read (CoverageBlockScratch).
+    [[clang::uninitialized]] CoverageBlockScratch scratch;
     for (const CoverageRow& row : rows) draw_coverage_row(target, clip, row, scratch);
     return BlitStatus::success;
 }
@@ -2887,7 +2889,9 @@ BlitStatus blend_colour(const BlitTarget& target, const BlitClip& clip, const st
     for (const ColourRow& row : rows) {
         if (!valid_pixel_rect(row.rect)) return BlitStatus::invalid_geometry;
     }
-    CoverageBlockScratch scratch;
+    // Not cleared (the build may clear locals by default): every operand is
+    // written before it is read (CoverageBlockScratch).
+    [[clang::uninitialized]] CoverageBlockScratch scratch;
     for (const ColourRow& row : rows) {
         if (row.rect.left >= row.rect.right || row.rect.top >= row.rect.bottom) continue;
         draw_colour_row(target, clip, row, scratch);
