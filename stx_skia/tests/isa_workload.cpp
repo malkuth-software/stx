@@ -69,6 +69,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <optional>
 #include <span>
 #include <sstream>
 #include <string>
@@ -551,6 +552,7 @@ struct BlitterFrame {
     SkCanvas* canvas{};
     blit::BlitTarget target{};
     kernels::CoverageScratch scratch{};
+    blit::CoverageStream stream{};
     std::array<GridFill, grid_fill_count> opaque{};
     std::array<GridFill, grid_fill_count> translucent{};
     std::array<RoundedFill, rounded_fill_count> rounded{};
@@ -606,15 +608,6 @@ void kernel_grid(BlitterFrame& frame, const std::array<GridFill, grid_fill_count
     }
 }
 
-// The scratch's coverage blended in `colour`.
-void blend_scratch(BlitterFrame& frame, const SkColor colour) {
-    blit::CoverageRow row{};
-    row.coverage = kernels::coverage_source(frame.scratch.view());
-    row.colour = straight_of(colour);
-    static_cast<void>(blit::blend_coverage(frame.target, whole_clip(frame.target),
-                                           std::span<const blit::CoverageRow>(&row, 1U)));
-}
-
 // A shape's pixels within the target, grown by one for its antialiased edge.
 SkIRect shape_area(const BlitterFrame& frame, const SkRect& bounds) {
     SkIRect area = bounds.roundOut();
@@ -654,15 +647,22 @@ void legacy_rounded(BlitterFrame& frame, const std::array<RoundedFill, rounded_f
     }
 }
 
+// As GUI.Forms' frame kernel draws one: streamed (blit::CoverageStream),
+// the rows clear of the corners as runs, the corner rows as the scan
+// converter reaches them.
 void kernel_rounded(BlitterFrame& frame, const std::array<RoundedFill, rounded_fill_count>& fills) {
     kernel_clear(frame, 0xFFF0F0F0U);
+    const blit::BlitClip clip = whole_clip(frame.target);
     for (const RoundedFill& fill : fills) {
         const SkIRect area = shape_area(frame, fill.shape.rect());
         if (area.isEmpty()) continue;
-        frame.scratch.reserve(static_cast<std::size_t>(area.width()) * static_cast<std::size_t>(area.height()), 0U);
-        const kernels::GeneratorStatus status = kernels::rrect_coverage(
-            kernels::identity_map(), fill.shape, kernels::Edges::antialiased, area, frame.scratch);
-        if (status == kernels::GeneratorStatus::written) blend_scratch(frame, fill.colour);
+        const blit::PixelRect pixels{area.left(), area.top(), area.right(), area.bottom()};
+        if (!frame.stream.begin(frame.target, clip, straight_of(fill.colour), blit::CoverageMode::source_over,
+                                pixels)) {
+            continue;
+        }
+        static_cast<void>(kernels::rrect_coverage(kernels::identity_map(), fill.shape, kernels::Edges::antialiased,
+                                                  area, frame.scratch, &frame.stream));
     }
 }
 
@@ -726,13 +726,16 @@ void kernel_paths(BlitterFrame& frame) {
     for (const PathFill& fill : frame.paths) {
         const SkIRect area = shape_area(frame, fill.path.getBounds());
         if (area.isEmpty()) continue;
-        frame.scratch.reserve(static_cast<std::size_t>(area.width()) * static_cast<std::size_t>(area.height()),
-                              static_cast<std::size_t>(fill.path.countPoints()));
+        frame.scratch.reserve(0U, static_cast<std::size_t>(fill.path.countPoints()));
         const kernels::MappedPath device = kernels::device_path(kernels::identity_map(), fill.path, frame.scratch);
         if (device.status != kernels::GeneratorStatus::written) continue;
-        const kernels::GeneratorStatus status =
-            kernels::path_coverage(device.path, kernels::Edges::antialiased, area, frame.scratch);
-        if (status == kernels::GeneratorStatus::written) blend_scratch(frame, fill.colour);
+        const blit::PixelRect pixels{area.left(), area.top(), area.right(), area.bottom()};
+        if (!frame.stream.begin(frame.target, whole_clip(frame.target), straight_of(fill.colour),
+                                blit::CoverageMode::source_over, pixels)) {
+            continue;
+        }
+        static_cast<void>(
+            kernels::path_coverage(device.path, kernels::Edges::antialiased, area, frame.scratch, &frame.stream));
     }
 }
 
