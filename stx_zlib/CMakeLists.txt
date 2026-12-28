@@ -41,6 +41,11 @@ if(STX_ZLIB_TESTS)
     add_executable(stx_zlib_inflate_tests tests/inflate_tests.cpp)
     target_link_libraries(stx_zlib_inflate_tests PRIVATE stx_zlib::stx_zlib)
     add_test(NAME stx_zlib_inflate_tests COMMAND stx_zlib_inflate_tests)
+    # Every truncation and header bit flip of encoder seeds (ported from
+    # gui_forms_tests' compression malformed sweep).
+    add_executable(stx_zlib_malformed_sweep_tests tests/malformed_sweep.cpp)
+    target_link_libraries(stx_zlib_malformed_sweep_tests PRIVATE stx_zlib::stx_zlib)
+    add_test(NAME stx_zlib_malformed_sweep_tests COMMAND stx_zlib_malformed_sweep_tests)
     add_executable(stx_zlib_inflate_fuzz_tests fuzz/inflate_fuzz.cpp)
     target_link_libraries(stx_zlib_inflate_fuzz_tests PRIVATE stx_zlib::stx_zlib)
     target_compile_definitions(stx_zlib_inflate_fuzz_tests PRIVATE STX_ZLIB_FUZZ_STANDALONE=1)
