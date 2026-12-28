@@ -144,11 +144,12 @@ void construction_corpus(Output& output) {
 
     Sequence sequence{};
     for (int i = 0; i < 64; ++i) {
-        const SkMatrix m = SkMatrix::MakeAll(pick_float(sequence), pick_float(sequence),
-                                             pick_float(sequence), pick_float(sequence),
-                                             pick_float(sequence), pick_float(sequence),
-                                             pick_float(sequence), pick_float(sequence),
-                                             pick_float(sequence));
+        std::array<float, 9> values{};
+        for (float& value : values) {
+            value = pick_float(sequence);
+        }
+        const SkMatrix m = SkMatrix::MakeAll(values[0], values[1], values[2], values[3], values[4],
+                                             values[5], values[6], values[7], values[8]);
         const SkM44 m44(m);
         append_m44(output, m44);
         append_matrix(output, m44.asM33());
@@ -231,12 +232,15 @@ void concat_corpus(Output& output) {
         square.setConcat(square, square);
         append_m44(output, square);
 
-        const SkMatrix m3 = SkMatrix::MakeAll(pick_ordinary(sequence), pick_ordinary(sequence),
-                                              pick_ordinary(sequence), pick_ordinary(sequence),
-                                              pick_ordinary(sequence), pick_ordinary(sequence),
-                                              special ? pick_float(sequence) : 0.0f,
-                                              special ? pick_float(sequence) : 0.0f,
-                                              special ? pick_float(sequence) : 1.0f);
+        std::array<float, 9> values{};
+        for (size_t index = 0; index < 6; ++index) {
+            values[index] = pick_ordinary(sequence);
+        }
+        values[6] = special ? pick_float(sequence) : 0.0f;
+        values[7] = special ? pick_float(sequence) : 0.0f;
+        values[8] = special ? pick_float(sequence) : 1.0f;
+        const SkMatrix m3 = SkMatrix::MakeAll(values[0], values[1], values[2], values[3], values[4],
+                                              values[5], values[6], values[7], values[8]);
         SkM44 pre3 = a;
         pre3.preConcat(m3);
         append_m44(output, pre3);
@@ -514,10 +518,12 @@ bool normalization_matches_3x3() {
                                        -0.7f, 1e5f};
     for (const float bottom : bottoms) {
         for (int i = 0; i < 64; ++i) {
-            SkMatrix m3 = SkMatrix::MakeAll(pick_ordinary(sequence), pick_ordinary(sequence),
-                                            pick_ordinary(sequence), pick_ordinary(sequence),
-                                            pick_ordinary(sequence), pick_ordinary(sequence),
-                                            0, 0, bottom);
+            std::array<float, 6> values{};
+            for (float& value : values) {
+                value = pick_ordinary(sequence);
+            }
+            SkMatrix m3 = SkMatrix::MakeAll(values[0], values[1], values[2], values[3], values[4],
+                                            values[5], 0, 0, bottom);
             SkM44 m44(m3);
             m3.normalizePerspective();
             m44.normalizePerspective();

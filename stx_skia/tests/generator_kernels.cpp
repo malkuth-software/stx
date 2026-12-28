@@ -60,9 +60,10 @@ float uniform(corpus::Sequence& sequence, const float low, const float high) {
 
 SkColor random_color(corpus::Sequence& sequence) {
     const std::uint32_t alpha = sequence.pick(3U) == 0U ? 255U : static_cast<std::uint32_t>(sequence.pick(256U));
-    const SkColor color = SkColorSetARGB(alpha, static_cast<std::uint32_t>(sequence.pick(256U)),
-                                         static_cast<std::uint32_t>(sequence.pick(256U)),
-                                         static_cast<std::uint32_t>(sequence.pick(256U)));
+    const std::uint32_t red = static_cast<std::uint32_t>(sequence.pick(256U));
+    const std::uint32_t green = static_cast<std::uint32_t>(sequence.pick(256U));
+    const std::uint32_t blue = static_cast<std::uint32_t>(sequence.pick(256U));
+    const SkColor color = SkColorSetARGB(alpha, red, green, blue);
     return color;
 }
 
@@ -480,8 +481,12 @@ SkRRect random_rrect(corpus::Sequence& sequence, const SkRect& rect) {
         const float r = std::max(half * 0.25F, uniform(sequence, 0.0F, half));
         return SkRRect::MakeRectXY(rect, r, r);
     }
-    const SkVector corner_a = SkVector::Make(uniform(sequence, 0.1F, half), uniform(sequence, 0.1F, half));
-    const SkVector corner_b = SkVector::Make(uniform(sequence, 0.1F, half), uniform(sequence, 0.1F, half));
+    const float corner_a_x = uniform(sequence, 0.1F, half);
+    const float corner_a_y = uniform(sequence, 0.1F, half);
+    const SkVector corner_a = SkVector::Make(corner_a_x, corner_a_y);
+    const float corner_b_x = uniform(sequence, 0.1F, half);
+    const float corner_b_y = uniform(sequence, 0.1F, half);
+    const SkVector corner_b = SkVector::Make(corner_b_x, corner_b_y);
     const std::array<SkVector, 4> radii{corner_a, corner_b, corner_a, corner_b};
     SkRRect rrect;
     rrect.setRectRadii(rect, radii.data());
@@ -527,10 +532,14 @@ bool stream_is_the_plane(const char* name, const std::size_t index, corpus::Sequ
     const std::size_t kind = sequence.pick(4U);
     shape.rect = blit::ClipArea{0.0, 0.0, static_cast<double>(stream_side), static_cast<double>(stream_side)};
     if (kind != 0U) {
-        const double x = static_cast<double>(sequence.pick(40U)) + static_cast<double>(sequence.pick(256U)) / 256.0;
-        const double y = static_cast<double>(sequence.pick(40U)) + static_cast<double>(sequence.pick(256U)) / 256.0;
-        const double width = 4.0 + static_cast<double>(sequence.pick(60U)) + static_cast<double>(sequence.pick(256U)) / 256.0;
-        const double height = 4.0 + static_cast<double>(sequence.pick(60U)) + static_cast<double>(sequence.pick(256U)) / 256.0;
+        const double whole_x = static_cast<double>(sequence.pick(40U));
+        const double x = whole_x + static_cast<double>(sequence.pick(256U)) / 256.0;
+        const double whole_y = static_cast<double>(sequence.pick(40U));
+        const double y = whole_y + static_cast<double>(sequence.pick(256U)) / 256.0;
+        const double whole_width = static_cast<double>(sequence.pick(60U));
+        const double width = 4.0 + whole_width + static_cast<double>(sequence.pick(256U)) / 256.0;
+        const double whole_height = static_cast<double>(sequence.pick(60U));
+        const double height = 4.0 + whole_height + static_cast<double>(sequence.pick(256U)) / 256.0;
         shape.rect = blit::ClipArea{x, y, width, height};
         if (kind == 2U) {
             shape.rounded = blit::RoundedClipArea{shape.rect, static_cast<double>(sequence.pick(20U))};
@@ -1116,8 +1125,9 @@ kernels::GradientGeometry random_geometry(corpus::Sequence& sequence, const kern
         focal.centre = centre;
         focal.radius = radius;
         const float reach = well_behaved_focal ? 0.8F : 1.6F;
-        focal.focal = SkPoint::Make(centre.fX + radius * uniform(sequence, -reach, reach) * 0.7F,
-                                    centre.fY + radius * uniform(sequence, -reach, reach) * 0.7F);
+        const float focal_x = uniform(sequence, -reach, reach);
+        const float focal_y = uniform(sequence, -reach, reach);
+        focal.focal = SkPoint::Make(centre.fX + radius * focal_x * 0.7F, centre.fY + radius * focal_y * 0.7F);
         // Half the focal gradients start from a circle (SVG 2's fr).
         if (sequence.pick(2U) == 0U) focal.focal_radius = radius * uniform(sequence, 0.0F, 0.4F);
         return focal;
@@ -1553,10 +1563,11 @@ bool check_glyph(corpus::Sequence& sequence) {
         GlyphJob job{};
         job.glyphs = SkSpan<const kernels::GlyphMask>(glyphs.data(), count);
         if (sequence.pick(2U) == 0U) {
-            job.window = SkIRect::MakeXYWH(static_cast<std::int32_t>(sequence.pick(30U)) - 4,
-                                           static_cast<std::int32_t>(sequence.pick(20U)) - 4,
-                                           1 + static_cast<std::int32_t>(sequence.pick(30U)),
-                                           1 + static_cast<std::int32_t>(sequence.pick(20U)));
+            const std::int32_t window_x = static_cast<std::int32_t>(sequence.pick(30U)) - 4;
+            const std::int32_t window_y = static_cast<std::int32_t>(sequence.pick(20U)) - 4;
+            const std::int32_t window_width = 1 + static_cast<std::int32_t>(sequence.pick(30U));
+            const std::int32_t window_height = 1 + static_cast<std::int32_t>(sequence.pick(20U));
+            job.window = SkIRect::MakeXYWH(window_x, window_y, window_width, window_height);
         }
         // The reference union, outside count and combine.
         SkIRect bounds = SkIRect::MakeEmpty();

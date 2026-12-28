@@ -151,11 +151,16 @@ jobs:
         uses: ./.github/actions/windows-own-runtime
         with:
           arch: x64
+      # The test drivers draw each generator value into a named local before
+      # the call: argument order is unspecified, and the MSVC ABI evaluates
+      # it right to left (tools/check_unsequenced_draws.py).
       - name: Check the house-style allowance and the lifetime rules
         run: |
           set -eu
           python -B -m unittest discover -s tools -p test_check_stx_skia_style.py
           python -B tools/check_stx_skia_style.py
+          python -B -m unittest discover -s tools -p test_check_unsequenced_draws.py
+          python -B tools/check_unsequenced_draws.py
           python -B template_harness/harness/check_lifetime_rules.py stx_skia
       # A host with no record fails here; build/candidate/corpora-record.json,
       # uploaded below, is then the record to commit once the corpora are right.

@@ -202,12 +202,17 @@ void drive_blitter(Sequence& sequence, SkBlitter* blitter, int width, int height
         (*blitter).blitV(r.fRight - 1, r.fTop, r.height(), 0xFF);
         (*blitter).blitRect(r.fLeft, r.fTop, r.width(), r.height());
         if (r.width() >= 2) {
-            (*blitter).blitAntiRect(r.fLeft, r.fTop, r.width() - 2, r.height(),
-                                    pick_byte(sequence), pick_byte(sequence));
-            (*blitter).blitAntiH2(r.fLeft, r.fTop, pick_byte(sequence), pick_byte(sequence));
+            const uint8_t rectLeft = pick_byte(sequence);
+            const uint8_t rectRight = pick_byte(sequence);
+            (*blitter).blitAntiRect(r.fLeft, r.fTop, r.width() - 2, r.height(), rectLeft, rectRight);
+            const uint8_t first = pick_byte(sequence);
+            const uint8_t second = pick_byte(sequence);
+            (*blitter).blitAntiH2(r.fLeft, r.fTop, first, second);
         }
         if (r.height() >= 2) {
-            (*blitter).blitAntiV2(r.fLeft, r.fTop, pick_byte(sequence), pick_byte(sequence));
+            const uint8_t first = pick_byte(sequence);
+            const uint8_t second = pick_byte(sequence);
+            (*blitter).blitAntiV2(r.fLeft, r.fTop, first, second);
         }
         if (r.width() >= 4) {
             const SkRect fat = SkRect::MakeLTRB(r.fLeft + 0.25f, r.fTop + 0.5f, r.fRight - 0.75f,
@@ -400,7 +405,9 @@ void drive_clipped(Sequence& sequence, SkBlitter* blitter, int width, int height
         (*blitter).blitAntiH(x, y, runs.fAlpha.data(), runs.fRuns.data());
         (*blitter).blitV(x, y, h, pick_byte(sequence));
         (*blitter).blitRect(x, y, w, h);
-        (*blitter).blitAntiRect(x, y, w, h, pick_byte(sequence), pick_byte(sequence));
+        const uint8_t leftAlpha = pick_byte(sequence);
+        const uint8_t rightAlpha = pick_byte(sequence);
+        (*blitter).blitAntiRect(x, y, w, h, leftAlpha, rightAlpha);
         const SkIRect bounds = SkIRect::MakeXYWH(x, y, w, h);
         const TestMask mask = make_mask(sequence, bounds, SkMask::kA8_Format);
         (*blitter).blitMask(mask.view(), bounds);

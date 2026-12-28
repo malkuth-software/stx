@@ -79,8 +79,9 @@ SkPath random_path(Sequence& sequence, bool allowSpecial) {
     if (shape == 1) {
         const float l = pick_coordinate(sequence, false);
         const float t = pick_coordinate(sequence, false);
-        const SkRect rect = SkRect::MakeLTRB(l, t, l + static_cast<float>(sequence.next() % 90),
-                                             t + static_cast<float>(sequence.next() % 90));
+        const float w = static_cast<float>(sequence.next() % 90);
+        const float h = static_cast<float>(sequence.next() % 90);
+        const SkRect rect = SkRect::MakeLTRB(l, t, l + w, t + h);
         const SkPathDirection dir = sequence.next() % 2 == 0 ? SkPathDirection::kCW
                                                              : SkPathDirection::kCCW;
         const SkPath rectPath = SkPath::Rect(rect, dir, sequence.next() % 4);

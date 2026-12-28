@@ -147,8 +147,9 @@ float pick_coordinate(Sequence& sequence, int origin, int span) {
 SkRect random_rect(Sequence& sequence, int origin, int span) {
     const float l = pick_coordinate(sequence, origin, span);
     const float t = pick_coordinate(sequence, origin, span);
-    const SkRect rect = SkRect::MakeXYWH(l, t, pick_coordinate(sequence, 1, span / 2 + 1),
-                                         pick_coordinate(sequence, 1, span / 2 + 1));
+    const float w = pick_coordinate(sequence, 1, span / 2 + 1);
+    const float h = pick_coordinate(sequence, 1, span / 2 + 1);
+    const SkRect rect = SkRect::MakeXYWH(l, t, w, h);
     return rect;
 }
 
@@ -164,8 +165,9 @@ SkPath random_path(Sequence& sequence, int origin, int span) {
     SkPathBuilder builder{};
     const int contours = 1 + static_cast<int>(sequence.next() % 2);
     for (int contour = 0; contour < contours; ++contour) {
-        builder.moveTo(pick_coordinate(sequence, origin, span),
-                       pick_coordinate(sequence, origin, span));
+        const float startX = pick_coordinate(sequence, origin, span);
+        const float startY = pick_coordinate(sequence, origin, span);
+        builder.moveTo(startX, startY);
         const int verbs = 2 + static_cast<int>(sequence.next() % 4);
         for (int verb = 0; verb < verbs; ++verb) {
             const SkPoint p1{pick_coordinate(sequence, origin, span),
@@ -256,11 +258,14 @@ SkM44 random_transform(Sequence& sequence) {
         return SkM44();
     }
     if (kind == 1) {
-        return SkM44::Translate(static_cast<float>(pick_int(sequence, -8, 17)),
-                                static_cast<float>(pick_int(sequence, -8, 17)));
+        const float x = static_cast<float>(pick_int(sequence, -8, 17));
+        const float y = static_cast<float>(pick_int(sequence, -8, 17));
+        return SkM44::Translate(x, y);
     }
     if (kind == 2) {
-        return SkM44::Translate(pick_coordinate(sequence, -8, 17), pick_coordinate(sequence, -8, 17));
+        const float x = pick_coordinate(sequence, -8, 17);
+        const float y = pick_coordinate(sequence, -8, 17);
+        return SkM44::Translate(x, y);
     }
     if (kind == 3) {
         return SkM44::Scale(1.75f, 0.625f);
@@ -292,11 +297,12 @@ void random_clip(SkCanvas& canvas, Sequence& sequence) {
         canvas.clipPath(random_path(sequence, -10, 110), op, aa);
     } else if (kind == 3) {
         SkRegion region;
-        region.setRect(SkIRect::MakeXYWH(pick_int(sequence, 0, 40), pick_int(sequence, 0, 40),
-                                         50, 45));
-        region.op(SkIRect::MakeXYWH(pick_int(sequence, 20, 50), pick_int(sequence, 10, 50), 30,
-                                    40),
-                  SkRegion::kUnion_Op);
+        const int firstX = pick_int(sequence, 0, 40);
+        const int firstY = pick_int(sequence, 0, 40);
+        region.setRect(SkIRect::MakeXYWH(firstX, firstY, 50, 45));
+        const int secondX = pick_int(sequence, 20, 50);
+        const int secondY = pick_int(sequence, 10, 50);
+        region.op(SkIRect::MakeXYWH(secondX, secondY, 30, 40), SkRegion::kUnion_Op);
         canvas.clipRegion(region, op);
     }
 }
@@ -307,9 +313,11 @@ void draw_primitive(SkCanvas& canvas, Sequence& sequence) {
     if (kind == 0) {
         canvas.drawRect(random_rect(sequence, -10, 100), paint);
     } else if (kind == 1) {
-        canvas.drawIRect(SkIRect::MakeXYWH(pick_int(sequence, -5, 80), pick_int(sequence, -5, 80),
-                                           pick_int(sequence, 1, 40), pick_int(sequence, 1, 40)),
-                         paint);
+        const int x = pick_int(sequence, -5, 80);
+        const int y = pick_int(sequence, -5, 80);
+        const int w = pick_int(sequence, 1, 40);
+        const int h = pick_int(sequence, 1, 40);
+        canvas.drawIRect(SkIRect::MakeXYWH(x, y, w, h), paint);
     } else if (kind == 2) {
         canvas.drawOval(random_rect(sequence, -10, 100), paint);
     } else if (kind == 3) {
@@ -324,14 +332,21 @@ void draw_primitive(SkCanvas& canvas, Sequence& sequence) {
         inner.inset(outer.width() / 4, outer.height() / 4);
         canvas.drawDRRect(outerRRect, SkRRect::MakeOval(inner), paint);
     } else if (kind == 5) {
-        canvas.drawCircle(pick_coordinate(sequence, 0, 100), pick_coordinate(sequence, 0, 80),
-                          pick_coordinate(sequence, 0, 30), paint);
+        const float cx = pick_coordinate(sequence, 0, 100);
+        const float cy = pick_coordinate(sequence, 0, 80);
+        const float radius = pick_coordinate(sequence, 0, 30);
+        canvas.drawCircle(cx, cy, radius, paint);
     } else if (kind == 6) {
-        canvas.drawArc(random_rect(sequence, -10, 100), pick_coordinate(sequence, -180, 360),
-                       pick_coordinate(sequence, -300, 600), sequence.next() % 2 == 0, paint);
+        const SkRect oval = random_rect(sequence, -10, 100);
+        const float startAngle = pick_coordinate(sequence, -180, 360);
+        const float sweepAngle = pick_coordinate(sequence, -300, 600);
+        const bool useCenter = sequence.next() % 2 == 0;
+        canvas.drawArc(oval, startAngle, sweepAngle, useCenter, paint);
     } else if (kind == 7) {
-        canvas.drawRoundRect(random_rect(sequence, -10, 100), pick_coordinate(sequence, 0, 9),
-                             pick_coordinate(sequence, 0, 9), paint);
+        const SkRect rect = random_rect(sequence, -10, 100);
+        const float radiusX = pick_coordinate(sequence, 0, 9);
+        const float radiusY = pick_coordinate(sequence, 0, 9);
+        canvas.drawRoundRect(rect, radiusX, radiusY, paint);
     } else if (kind == 8 || kind == 9) {
         std::vector<SkPoint> points(1 + sequence.pick(9));
         for (SkPoint& point : points) {
@@ -350,23 +365,27 @@ void draw_primitive(SkCanvas& canvas, Sequence& sequence) {
         dashed.setStyle(SkPaint::kStroke_Style);
         dashed.setStrokeWidth(sequence.next() % 2 ? 2.0f : 1.0f);
         const float y = pick_coordinate(sequence, 0, 90);
-        canvas.drawLine(pick_coordinate(sequence, -5, 30), y, pick_coordinate(sequence, 40, 70),
-                        sequence.next() % 2 ? y : y + 13, dashed);
+        const float x0 = pick_coordinate(sequence, -5, 30);
+        const float x1 = pick_coordinate(sequence, 40, 70);
+        const float y1 = sequence.next() % 2 ? y : y + 13;
+        canvas.drawLine(x0, y, x1, y1, dashed);
     } else if (kind == 11) {
         canvas.drawPath(random_path(sequence, -10, 110), paint);
     } else if (kind == 12) {
         SkRegion region;
-        region.setRect(SkIRect::MakeXYWH(pick_int(sequence, 0, 50), pick_int(sequence, 0, 50),
-                                         30, 25));
-        region.op(SkIRect::MakeXYWH(pick_int(sequence, 10, 50), pick_int(sequence, 10, 50), 25,
-                                    30),
-                  SkRegion::kXOR_Op);
+        const int firstX = pick_int(sequence, 0, 50);
+        const int firstY = pick_int(sequence, 0, 50);
+        region.setRect(SkIRect::MakeXYWH(firstX, firstY, 30, 25));
+        const int secondX = pick_int(sequence, 10, 50);
+        const int secondY = pick_int(sequence, 10, 50);
+        region.op(SkIRect::MakeXYWH(secondX, secondY, 25, 30), SkRegion::kXOR_Op);
         canvas.drawRegion(region, paint);
     } else if (kind == 13) {
         canvas.drawPaint(paint);
     } else {
-        canvas.drawColor(SkColor4f::FromColor(random_color(sequence)),
-                         sequence.next() % 2 ? SkBlendMode::kSrcOver : SkBlendMode::kMultiply);
+        const SkColor color = random_color(sequence);
+        const SkBlendMode mode = sequence.next() % 2 ? SkBlendMode::kSrcOver : SkBlendMode::kMultiply;
+        canvas.drawColor(SkColor4f::FromColor(color), mode);
     }
 }
 
@@ -476,35 +495,38 @@ void image_corpus(Output& output, Sequence& sequence) {
             }
             if (kind == 0) {
                 // Integer offsets take the sprite path.
-                canvas.drawImage(image, static_cast<float>(pick_int(sequence, -5, 90)),
-                                 static_cast<float>(pick_int(sequence, -5, 75)), sampling, &paint);
+                const float x = static_cast<float>(pick_int(sequence, -5, 90));
+                const float y = static_cast<float>(pick_int(sequence, -5, 75));
+                canvas.drawImage(image, x, y, sampling, &paint);
             } else if (kind == 1) {
-                canvas.drawImage(alpha, pick_coordinate(sequence, -5, 90),
-                                 pick_coordinate(sequence, -5, 75), sampling, &paint);
+                const float x = pick_coordinate(sequence, -5, 90);
+                const float y = pick_coordinate(sequence, -5, 75);
+                canvas.drawImage(alpha, x, y, sampling, &paint);
             } else if (kind == 2) {
-                const SkRect src = SkRect::MakeXYWH(pick_coordinate(sequence, -2, 10),
-                                                    pick_coordinate(sequence, -2, 8),
-                                                    pick_coordinate(sequence, 1, 12),
-                                                    pick_coordinate(sequence, 1, 9));
+                const float x = pick_coordinate(sequence, -2, 10);
+                const float y = pick_coordinate(sequence, -2, 8);
+                const float w = pick_coordinate(sequence, 1, 12);
+                const float h = pick_coordinate(sequence, 1, 9);
+                const SkRect src = SkRect::MakeXYWH(x, y, w, h);
                 const SkCanvas::SrcRectConstraint constraint =
                         sequence.next() % 2 ? SkCanvas::kStrict_SrcRectConstraint
                                             : SkCanvas::kFast_SrcRectConstraint;
                 canvas.drawImageRect(image.get(), src, random_rect(sequence, -10, 100), sampling,
                                      &paint, constraint);
             } else if (kind == 3) {
-                const SkIRect src = SkIRect::MakeXYWH(pick_int(sequence, 0, 6),
-                                                      pick_int(sequence, 0, 5),
-                                                      pick_int(sequence, 1, 10),
-                                                      pick_int(sequence, 1, 7));
+                const int x = pick_int(sequence, 0, 6);
+                const int y = pick_int(sequence, 0, 5);
+                const int w = pick_int(sequence, 1, 10);
+                const int h = pick_int(sequence, 1, 7);
+                const SkIRect src = SkIRect::MakeXYWH(x, y, w, h);
                 canvas.drawImageRect(image.get(), SkRect::Make(src),
                                      random_rect(sequence, -10, 100), sampling, &paint,
                                      SkCanvas::kStrict_SrcRectConstraint);
             } else if (kind == 4) {
-                canvas.drawImageNine(image.get(), SkIRect::MakeLTRB(4, 3, 12, 10),
-                                     random_rect(sequence, -10, 100),
-                                     sequence.next() % 2 ? SkFilterMode::kLinear
-                                                         : SkFilterMode::kNearest,
-                                     &paint);
+                const SkRect dst = random_rect(sequence, -10, 100);
+                const SkFilterMode filter = sequence.next() % 2 ? SkFilterMode::kLinear
+                                                                : SkFilterMode::kNearest;
+                canvas.drawImageNine(image.get(), SkIRect::MakeLTRB(4, 3, 12, 10), dst, filter, &paint);
             } else if (kind == 5) {
                 const int xDivs[2] = {3, 11};
                 const int yDivs[2] = {2, 9};
@@ -589,31 +611,35 @@ void mesh_corpus(Output& output, Sequence& sequence) {
             const SkColor colors[4] = {random_color(sequence), random_color(sequence),
                                        random_color(sequence), random_color(sequence)};
             const SkPoint texs[4] = {{0, 0}, {17, 0}, {17, 13}, {0, 13}};
-            canvas.drawPatch(cubics, sequence.next() % 2 ? colors : nullptr,
-                             sequence.next() % 2 ? texs : nullptr, mode, paint);
+            const SkColor* patchColors = sequence.next() % 2 ? colors : nullptr;
+            const SkPoint* patchTexs = sequence.next() % 2 ? texs : nullptr;
+            canvas.drawPatch(cubics, patchColors, patchTexs, mode, paint);
         } else {
             const size_t count = 1 + sequence.pick(5);
             std::vector<SkRSXform> xforms(count);
             std::vector<SkRect> texs(count);
             std::vector<SkColor> colors(count);
             for (size_t a = 0; a < count; ++a) {
-                xforms[a] = SkRSXform::MakeFromRadians(pick_coordinate(sequence, 0, 2) * 0.5f + 0.5f,
-                                                       pick_coordinate(sequence, -3, 7) * 0.25f,
-                                                       pick_coordinate(sequence, 0, 80),
-                                                       pick_coordinate(sequence, 0, 60), 4, 3);
-                texs[a] = SkRect::MakeXYWH(static_cast<float>(pick_int(sequence, 0, 8)),
-                                           static_cast<float>(pick_int(sequence, 0, 6)), 9, 7);
+                const float scale = pick_coordinate(sequence, 0, 2) * 0.5f + 0.5f;
+                const float radians = pick_coordinate(sequence, -3, 7) * 0.25f;
+                const float tx = pick_coordinate(sequence, 0, 80);
+                const float ty = pick_coordinate(sequence, 0, 60);
+                xforms[a] = SkRSXform::MakeFromRadians(scale, radians, tx, ty, 4, 3);
+                const float texX = static_cast<float>(pick_int(sequence, 0, 8));
+                const float texY = static_cast<float>(pick_int(sequence, 0, 6));
+                texs[a] = SkRect::MakeXYWH(texX, texY, 9, 7);
                 colors[a] = random_color(sequence);
             }
             const SkRect cull = SkRect::MakeWH(96, 80);
             SkPaint atlasPaint;
             atlasPaint.setAlpha(sequence.next() % 2 ? 0xFF : 0x80);
+            const SkSpan<const SkColor> atlasColors = sequence.next() % 2
+                                                          ? SkSpan<const SkColor>(colors.data(), count)
+                                                          : SkSpan<const SkColor>();
+            const SkRect* atlasCull = sequence.next() % 2 ? &cull : nullptr;
             canvas.drawAtlas(image.get(), SkSpan<const SkRSXform>(xforms.data(), count),
                              SkSpan<const SkRect>(texs.data(), count),
-                             sequence.next() % 2 ? SkSpan<const SkColor>(colors.data(), count)
-                                                 : SkSpan<const SkColor>(),
-                             mode, SkSamplingOptions(), sequence.next() % 2 ? &cull : nullptr,
-                             &atlasPaint);
+                             atlasColors, mode, SkSamplingOptions(), atlasCull, &atlasPaint);
         }
         target.record(output);
         ++output.cases;
@@ -702,9 +728,9 @@ void query_corpus(Output& output, Sequence& sequence) {
         append_bool(output, canvas.writePixels(blockInfo, block.data(), 6 * 4, wx, wy));
         std::array<uint32_t, 7 * 6> readBack{};
         const SkImageInfo readInfo = SkImageInfo::MakeN32Premul(7, 6);
-        append_bool(output, canvas.readPixels(readInfo, readBack.data(), 7 * 4,
-                                              pick_int(sequence, -4, 64),
-                                              pick_int(sequence, -4, 48)));
+        const int readX = pick_int(sequence, -4, 64);
+        const int readY = pick_int(sequence, -4, 48);
+        append_bool(output, canvas.readPixels(readInfo, readBack.data(), 7 * 4, readX, readY));
         for (const uint32_t pixel : readBack) {
             append(output, pixel);
         }

@@ -254,8 +254,9 @@ void allocator_steps(Output& output, SkBlockAllocator& allocator, SkBlockAllocat
                 break;
             }
             case 8: {
-                Held reservation = allocate_kind(other, static_cast<int>(sequence.pick(6)),
-                                                 pick_size(sequence));
+                const int kind = static_cast<int>(sequence.pick(6));
+                const size_t size = pick_size(sequence);
+                Held reservation = allocate_kind(other, kind, size);
                 touch(reservation, pattern++);
                 otherHeld.push_back(reservation);
                 record_allocator(output, other);
