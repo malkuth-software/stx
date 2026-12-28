@@ -78,6 +78,18 @@ if(STX_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
         $<$<COMPILE_LANGUAGE:C,CXX>:-fno-omit-frame-pointer>)
     add_link_options(-fsanitize=address,undefined)
 endif()
+# ThreadSanitizer instead (it cannot be combined with ASan): the gate for
+# stx_skia_process_scope_concurrent and the other threaded contracts, whose
+# first-touch races (68479bd) were found only in GUI.Forms' TSan run.
+option(STX_SANITIZE_THREAD "Build every stx package and test with TSan" OFF)
+if(STX_SANITIZE AND STX_SANITIZE_THREAD)
+    message(FATAL_ERROR "STX_SANITIZE and STX_SANITIZE_THREAD cannot be combined")
+endif()
+if(STX_SANITIZE_THREAD AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize=thread>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-fno-omit-frame-pointer>)
+    add_link_options(-fsanitize=thread)
+endif()
 
 # stx_png finds stx_zlib's target when it already exists, so zlib comes first.
 add_subdirectory(stx_zlib)
