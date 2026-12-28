@@ -56,9 +56,14 @@ No fast-math or contraction is enabled. Scalar and SIMD operation order matches.
 The tests require `1e-12` absolute scalar/SIMD transform agreement and `1e-9`
 absolute agreement with the direct definition for their bounded test spectra.
 
-The float32 output is exact: every checked-in input decodes to the sample count
-and SHA-256 recorded in `tests/expected_pcm.json`, on every OS and architecture
-(`tools/expected_pcm.py`). Historical floor-0 material is separately reported
+The explicit scalar synthesis's float32 output is exact: every checked-in input
+decodes to the sample count and SHA-256 recorded in `tests/expected_pcm.json`,
+on every OS and architecture (`tools/expected_pcm.py`). The automatic synthesis
+is within `2e-6 + 2e-6 |scalar|` of it (`bench/shifted_fft/check_pcm.py`). The
+scalar path's tables come from the host's `cos`, `sin`, `exp`, `log` and `atan`
+(`src/synthesis.cpp`, `src/setup.cpp`, `src/packet.cpp`), which are not
+correctly rounded on every libm; a host whose libm rounds one differently
+fails the exact check. Historical floor-0 material is separately reported
 because other decoders use float approximations where this implementation
 retains doubles. int16 conversion has an explicit saturation/rounding contract.
 

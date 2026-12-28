@@ -164,7 +164,8 @@ jobs:
         run: |
           decoder=.build/stx-vorbis/stx_vorbis_decode
           if [ "$RUNNER_OS" = Windows ]; then decoder="$decoder.exe"; fi
-          python stx_vorbis/bench/shifted_fft/check_pcm.py --build .build/stx-vorbis --baseline "$decoder" --baseline-scalar --input stx_vorbis/bench/corpus/stereo-10s.ogg stx_vorbis/bench/corpus/surround-10s.ogg --output .build/stx-production-pcm
+          # Automatic against explicit scalar, within tolerance, over expected_pcm.py's inputs and chain.
+          python stx_vorbis/bench/shifted_fft/check_pcm.py --build .build/stx-vorbis --baseline "$decoder" --baseline-scalar --input stx_vorbis/tests/corpus/*.ogg stx_vorbis/bench/corpus/*.ogg .build/stx-expected-pcm/chained.ogg --output .build/stx-production-pcm
           cmake --install .build/stx-vorbis --prefix "$GITHUB_WORKSPACE/.build/stx-sdk-original"
           # STXlib beside it in the one prefix, as the stx root installs both.
           cmake --install .build/stxlib --prefix "$GITHUB_WORKSPACE/.build/stx-sdk-original"
@@ -314,7 +315,7 @@ jobs:
           set -eu
           python3 stx_vorbis/bench/shifted_fft/check_pcm.py --build "$MACOS_ROOT/.build/stx-vorbis" \
             --baseline "$MACOS_ROOT/.build/stx-vorbis/stx_vorbis_decode" --baseline-scalar \
-            --input stx_vorbis/bench/corpus/stereo-10s.ogg stx_vorbis/bench/corpus/surround-10s.ogg --output .build/stx-production-pcm
+            --input stx_vorbis/tests/corpus/*.ogg stx_vorbis/bench/corpus/*.ogg .build/stx-expected-pcm/chained.ogg --output .build/stx-production-pcm
           ctest --test-dir "$MACOS_ROOT/.build/stx-installed-test" --output-on-failure
       - uses: actions/upload-artifact@v4
         if: always()

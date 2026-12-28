@@ -14,9 +14,10 @@ the bin, sign and scale mapping from the BFFT BODFT it replaced on
 (`--baseline`, with `--scalar` when `--baseline-scalar`). Every sample must
 be finite, and within `2e-6 + 2e-6 |baseline|` of the baseline. It writes
 `pcm.json` (largest error, values changed, byte identity with the baseline).
-The exact output is checked by `tools/expected_pcm.py` against checked-in
-hashes. The stx-vorbis workflow runs it against the same build's
-explicit scalar decoder:
+The scalar output's exact hashes are checked by `tools/expected_pcm.py`. The
+stx-vorbis workflow runs this check against the same build's explicit scalar
+decoder, over the same inputs and chain as `expected_pcm.py` (the example
+below uses the two ten-second streams):
 
 ```sh
 python stx_vorbis/bench/shifted_fft/check_pcm.py --build .build/stx-vorbis \

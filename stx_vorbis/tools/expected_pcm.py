@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """stx_vorbis's decoded PCM against its own checked-in expected output.
 
-The decoder's output must be bit-identical on every OS and architecture, so
-the expectation is exact: for each input, the sample count and the SHA-256 of
-the interleaved 32-bit float PCM that stx_vorbis_decode writes (automatic
-synthesis). The inputs are the checked-in files only:
+The expectation is exact, so it is taken from the explicit scalar synthesis
+(stx_vorbis_decode ... --scalar), whose operations do not depend on the CPU:
+for each input, the sample count and the SHA-256 of the interleaved 32-bit
+float PCM it writes. The automatic synthesis picks AVX2, NEON or wasm128 by
+CPU and may differ from scalar within rounding; bench/shifted_fft/check_pcm.py
+checks it against scalar within tolerance over the same inputs (the chain is
+left under --work for it). The inputs are the checked-in files only:
   - tests/corpus/*.ogg, the synthetic fixtures (floor 0 and 1, residues 0 to 2,
     leading trim, a positive start);
   - bench/corpus/*.ogg, the two encoder-made ten-second streams (stereo and
@@ -52,7 +55,7 @@ def inputs(work: pathlib.Path) -> list[pathlib.Path]:
 
 def decode(decoder: pathlib.Path, source: pathlib.Path, work: pathlib.Path) -> dict[str, str | int]:
     output: pathlib.Path = work / 'decoded.f32'
-    subprocess.run([str(decoder), str(source), str(output)], check=True, stdout=subprocess.DEVNULL,
+    subprocess.run([str(decoder), str(source), str(output), '--scalar'], check=True, stdout=subprocess.DEVNULL,
                    stderr=subprocess.PIPE)
     data: bytes = output.read_bytes()
     if len(data) % 4 != 0:

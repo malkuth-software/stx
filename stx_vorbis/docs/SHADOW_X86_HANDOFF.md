@@ -103,7 +103,8 @@ meaningful change at a time. Keep native Windows findings distinct from CI.
   residues0/1/2, multichannel, chains and format changes), malformed
   input/resource tests.
 - Direct IMDCT definition error <1e-9 absolute; scalar vs SIMD <1e-12 double.
-  PCM exactly the expected hashes, with exact counts.
+  Scalar PCM exactly the expected hashes, with exact counts; automatic within
+  `2e-6 + 2e-6*abs(scalar)` of scalar.
 - ASan/UBSan + targeted bits/Huffman/setup/packet/decoder fuzzing where supported;
   report Windows sanitizer limitations, and carry the change through Linux CI.
 - Source review of every authored implementation/test/tool against house style.

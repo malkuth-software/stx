@@ -25,9 +25,12 @@ adapter source compile without warnings under `-Wall -Wextra -Wpedantic
 - Expected output (`tools/expected_pcm.py`): the eight synthetic fixtures (all six
   floor/residue combinations, negative-start trim, positive-start offset), the
   stereo and six-channel ten-second streams of `bench/corpus`, and their chain
-  (format and channel changes) decode to exactly the sample counts and SHA-256
-  of `tests/expected_pcm.json`, every sample finite, on every OS and
-  architecture; the check fails a copy of the expectation with one hash changed.
+  (format and channel changes) decode with the explicit scalar synthesis to
+  exactly the sample counts and SHA-256 of `tests/expected_pcm.json`, every
+  sample finite, on every OS and architecture; the check fails a copy of the
+  expectation with one hash changed. The automatic synthesis (AVX2, NEON or
+  wasm128 by CPU) is checked against scalar within `2e-6 + 2e-6 |scalar|` over
+  the same inputs (`bench/shifted_fft/check_pcm.py`).
 - First six-stage ASan/UBSan libFuzzer campaign, approximately 46 seconds per target:
 
 | Target | Executions | Sanitizer finding |

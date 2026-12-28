@@ -198,9 +198,10 @@ Six fuzz executables cover bits, Ogg, Huffman, setup, packet, and full streaming
 paths. The tiny checked-in corpus is generated from original test signals by
 `tools/make_synthetic_corpus.py`. `tools/expected_pcm.py check --build <build>
 --work <scratch>` decodes it, the two ten-second streams in `bench/corpus` and
-their chain, and compares each output's sample count and SHA-256 with
-`tests/expected_pcm.json`: the output is bit-identical on every OS and
-architecture. Historical audio samples remain outside this repository.
+their chain with the explicit scalar synthesis, and compares each output's
+sample count and SHA-256 with `tests/expected_pcm.json`;
+`bench/shifted_fft/check_pcm.py` checks the automatic synthesis against scalar
+within rounding over the same inputs. Historical audio samples remain outside this repository.
 
 ## Specification and provenance
 
