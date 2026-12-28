@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -1268,7 +1269,65 @@ void test_every_input_refused_or_valid() {
     }
 }
 
-int main() {
+// The cross-architecture class: a drawing's bytes are the same on every
+// architecture and C library (owner rule: numerics bit-identical, the model
+// is stxlib::math). Number parsing, float narrowing, arc flattening and the
+// ramps all feed the bytes, so one FNV-1a digest per corpus file, recorded
+// once from this reader and checked in (tests/svg_corpus_digests.txt),
+// gates every other host. `--record FILE` writes the digests; `--digests
+// FILE` compares. Negative control: a digest differs for a changed byte.
+std::uint64_t fnv1a(const std::span<const std::byte> bytes) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (const std::byte value : bytes) {
+        hash ^= std::to_integer<std::uint64_t>(value);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+int corpus_digests(const char* const mode, const char* const path) {
+    const bool record = std::strcmp(mode, "--record") == 0;
+    std::vector<std::byte> control(4U, std::byte{0});
+    const std::uint64_t before = fnv1a(control);
+    control[2] = std::byte{1};
+    if (fnv1a(control) == before) {
+        std::fprintf(stderr, "svg_reader_tests: control: a changed byte keeps its digest\n");
+        return 1;
+    }
+    std::FILE* const file = std::fopen(path, record ? "wb" : "rb");
+    if (file == nullptr) {
+        std::fprintf(stderr, "svg_reader_tests: cannot open %s\n", path);
+        return 1;
+    }
+    int mismatches = 0;
+    for (std::size_t index = 0U; index < robustness_corpus.size(); ++index) {
+        const stx_svg::OwnedDrawing owned = read(robustness_corpus[index]);
+        const std::uint64_t digest = owned.succeeded() ? fnv1a(owned.drawing().bytes()) : 0U;
+        if (record) {
+            std::fprintf(file, "%zu %016llx\n", index, static_cast<unsigned long long>(digest));
+            continue;
+        }
+        std::size_t recorded_index = 0U;
+        unsigned long long recorded = 0U;
+        if (std::fscanf(file, "%zu %llx", &recorded_index, &recorded) != 2 || recorded_index != index) {
+            std::fprintf(stderr, "svg_reader_tests: %s has no digest for file %zu\n", path, index);
+            ++mismatches;
+            break;
+        }
+        if (recorded != static_cast<unsigned long long>(digest)) {
+            std::fprintf(stderr, "svg_reader_tests: file %zu reads to %016llx, recorded %016llx\n", index,
+                         static_cast<unsigned long long>(digest), recorded);
+            ++mismatches;
+        }
+    }
+    std::fclose(file);
+    if (mismatches != 0) return 1;
+    std::printf("svg_reader_tests: corpus digests %s\n", record ? "recorded" : "match");
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 3) return corpus_digests(argv[1], argv[2]);
     test_move_leaves_source_empty();
     test_text_and_selection();
     test_text_layout();
