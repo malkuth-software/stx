@@ -82,7 +82,7 @@ jobs:
           {"runner": "ubuntu-24.04-arm", "shell": "bash"},
           {"runner": "windows-2022", "shell": "bash"}]') }}
     runs-on: ${{ matrix.runner == 'ubuntu-24.04' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_X64_RUNNER || matrix.runner }}
-    timeout-minutes: 20
+    timeout-minutes: 35
     defaults:
       run:
         shell: ${{ matrix.shell }}
@@ -166,6 +166,18 @@ jobs:
           cmake --build .build/stx-rtf2md --parallel 4
           ctest --test-dir .build/stx-rtf2md --output-on-failure
           cmake --install .build/stx-rtf2md
+      # The packages over STXlib (stx_svg, stx_json, stx_map, stx_fontpack,
+      # stx_raster3d) have tests that no other job runs; built here through
+      # the root, which fetches STXlib at stxlib.lock. stx_skia and stx_vorbis
+      # have their own workflows.
+      - name: Build and test the packages over STXlib
+        run: |
+          set -eu
+          common="-G Ninja -DCMAKE_C_COMPILER=${CC:-clang} -DCMAKE_CXX_COMPILER=${CXX:-clang++} -DCMAKE_BUILD_TYPE=Release"
+          cmake -S . -B .build/stx-root-tests $common -DSTX_BUILD_TESTS=ON -DSTX_WITH_SKIA=OFF -DSTX_WITH_VORBIS=OFF
+          cmake --build .build/stx-root-tests --parallel 4
+          ctest --test-dir .build/stx-root-tests --output-on-failure --timeout 300 \
+            -R '^stx_(svg|json|map|fontpack|raster3d)'
       - name: Consume the relocated installation
         run: |
           set -eu

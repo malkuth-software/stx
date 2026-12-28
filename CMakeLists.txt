@@ -65,6 +65,20 @@ if(STX_WITH_STXLIB)
     include(cmake/Stxlib.cmake)
 endif()
 
+# Address and undefined-behaviour sanitizers on every stx package and test
+# this root adds (not on STXlib, added above with its own runtime). The
+# packages' own tests are only a gate for memory errors when they run
+# instrumented: stx_svg's read_drawing use after free (d38d040) was found by
+# a sanitized GUI.Forms program although any sanitized run of stx_svg_tests
+# would have shown it. The Integrator's NUC run builds this tree with it on.
+option(STX_SANITIZE "Build every stx package and test with ASan and UBSan" OFF)
+if(STX_SANITIZE AND CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize=address,undefined>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-fno-sanitize-recover=undefined>
+        $<$<COMPILE_LANGUAGE:C,CXX>:-fno-omit-frame-pointer>)
+    add_link_options(-fsanitize=address,undefined)
+endif()
+
 # stx_png finds stx_zlib's target when it already exists, so zlib comes first.
 add_subdirectory(stx_zlib)
 add_subdirectory(stx_png)
