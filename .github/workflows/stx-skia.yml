@@ -243,8 +243,28 @@ jobs:
           test -f "$prefix/share/licenses/stx_skia/LICENSE-Skia"
           cmake -S stx_skia/tests/installed -B .build/root-installed-skia -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-clang++}"             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix"
           cmake --build .build/root-installed-skia
-          .build/root-installed-skia/consumer
-          .build/root-installed-skia/swizzle_only
+          # A program that does not start prints nothing and exits 127 in
+          # Git Bash: on a failure, its imports and cmd's own exit status.
+          for program in consumer swizzle_only; do
+            status=0
+            ".build/root-installed-skia/$program" || status=$?
+            if [ "$status" != 0 ]; then
+              echo "$program exited $status"
+              objdump="$(dirname "$(command -v "${CXX:-clang++}")")/llvm-objdump"
+              "$objdump" --private-headers .build/root-installed-skia/"$program"* | grep -E "DLL Name|^ +[0-9]+ +[A-Za-z_]" || true
+              if [ "$RUNNER_OS" = Windows ]; then
+                cmd //c "$(cygpath -w ".build/root-installed-skia/$program.exe")" || echo "cmd exit status: $?"
+              fi
+              exit "$status"
+            fi
+          done
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: stx-skia-root-consumer-${{ matrix.runner }}
+          path: .build/root-installed-skia/*.exe
+          if-no-files-found: ignore
+          retention-days: 7
       - name: Instrumented suite
         # Owner ruling (2026-11-03): sanitizers do not run remotely unless
         # requested by hand (dispatch with run_sanitizers); the local
