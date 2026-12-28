@@ -56,12 +56,22 @@ No fast-math or contraction is enabled. Scalar and SIMD operation order matches.
 The tests require `1e-12` absolute scalar/SIMD transform agreement and `1e-9`
 absolute agreement with the direct definition for their bounded test spectra.
 
-The generated libvorbis differential acceptance bound is
-`2e-6 + 2e-6 * abs(reference_sample)` for float32 output, with exact sample counts.
-Historical floor-0 material is separately reported because libvorbis/FFmpeg use
-float approximations where this implementation retains doubles. int16 conversion
-has an explicit saturation/rounding contract; Tremor is an independent fixed-point
-comparison, not a bit-exact specification of that rounding.
+The explicit scalar synthesis's float32 output is exact: every checked-in input
+decodes to the sample count and SHA-256 recorded in `tests/expected_pcm.json`,
+on every OS and architecture (`tools/expected_pcm.py`). The automatic synthesis
+is within `2e-6 + 2e-6 |scalar|` of it (`bench/shifted_fft/check_pcm.py`). The
+scalar path's identity does not depend on the host libm: its tables and
+curves (the MDCT twiddles and window, the floor-0 bark map and curve, the
+floor-1 dB table) use STXlib's owned functions (`stxlib/math.hpp`: `sinpi`
+and `cospi` for angles written as fractions of pi, `cos`, `atan`, `exp`,
+`log`), whose bits are the same on every architecture and compiler;
+`std::sqrt` is correctly rounded everywhere. The host-transcendental rule of
+`tools/std_rules.toml` keeps every other `<cmath>` transcendental out of
+`src` and `include`. One rule of those functions reaches the decoder: an
+angle past 2^32 radians gives NaN, so a floor-0 stream whose LSP values are
+that large is refused as `invalid_packet`. Historical floor-0 material is separately reported
+because other decoders use float approximations where this implementation
+retains doubles. int16 conversion has an explicit saturation/rounding contract.
 
 ## House-style review scope
 

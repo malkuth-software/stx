@@ -1,8 +1,8 @@
 # stx_vorbis
 
-Independent C++20 Ogg/Vorbis I decoder. It does not call or link stb_vorbis,
-libvorbis, Tremor, miniaudio, GUI.Forms, or platform audio APIs. Those decoders
-are test oracles only. GUI.Forms audio defaults to this decoder when audio is
+Independent C++20 Ogg/Vorbis I decoder. It does not call or link any other
+Vorbis decoder, miniaudio, GUI.Forms, or platform audio APIs; stb_vorbis is an
+opt-in benchmark comparison only. GUI.Forms audio defaults to this decoder when audio is
 enabled. Its automatic synthesis path runs on STXlib's shifted FFT
 (`stxlib::fft`), its one dependency.
 
@@ -190,16 +190,18 @@ cmake -S stx_vorbis -B build/stx-asan -DCMAKE_CXX_COMPILER=clang++ \
   -DSTX_VORBIS_SANITIZERS=ON -DSTX_VORBIS_FUZZ=ON
 cmake --build build/stx-asan --parallel
 ctest --test-dir build/stx-asan --output-on-failure
-python3 stx_vorbis/tools/seed_fuzz.py build/seeds stx_vorbis/tests/corpus/*.ogg
+python3 stx_vorbis/tools/seed_fuzz.py build/seeds stx_vorbis/tests/corpus/*.ogg stx_vorbis/bench/corpus/*.ogg
 build/stx-asan/stx_fuzz_packet build/seeds/packet -max_total_time=60
 ```
 
 Six fuzz executables cover bits, Ogg, Huffman, setup, packet, and full streaming
 paths. The tiny checked-in corpus is generated from original test signals by
-`tools/make_synthetic_corpus.py`. With libvorbis development packages installed,
-configure `-DSTX_VORBIS_REFERENCE=ON` and run `tools/differential.py --build <build>
---work <scratch>` for the broader generated and chained corpus. External reference
-code and historical audio samples remain outside this repository.
+`tools/make_synthetic_corpus.py`. `tools/expected_pcm.py check --build <build>
+--work <scratch>` decodes it, the two ten-second streams in `bench/corpus` and
+their chain with the explicit scalar synthesis, and compares each output's
+sample count and SHA-256 with `tests/expected_pcm.json`;
+`bench/shifted_fft/check_pcm.py` checks the automatic synthesis against scalar
+within rounding over the same inputs. Historical audio samples remain outside this repository.
 
 ## Specification and provenance
 

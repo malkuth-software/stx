@@ -1,4 +1,4 @@
-// One source, separate executables: oracle symbols never enter the production library.
+// One source, separate executables: a comparison decoder's symbols never enter the production library.
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -12,11 +12,7 @@
 #include <stdexcept>
 #include <string>
 #include <vector>
-#if defined(STX_BENCH_LIBVORBIS)
-#include <vorbis/vorbisfile.h>
-#elif defined(STX_BENCH_TREMOR)
-#include <ivorbisfile.h>
-#elif defined(STX_BENCH_STB)
+#if defined(STX_BENCH_STB)
 #include "stx_vorbis/stb_compatible.h"
 #else
 #include "stx_vorbis/source.hpp"
@@ -55,62 +51,7 @@ std::vector<std::uint8_t> read_input(const char* const path) {
     if (!file) throw std::runtime_error("cannot read input");
     return bytes;
 }
-#if defined(STX_BENCH_LIBVORBIS) || defined(STX_BENCH_TREMOR)
-struct Input final { const std::vector<std::uint8_t>& bytes; std::size_t position{0}; };
-std::size_t read_memory(void* const output, const std::size_t size, const std::size_t count, void* const context) {
-    Input& input = *static_cast<Input*>(context);
-    if (size == 0) return 0;
-    const std::size_t available = (input.bytes.size() - input.position) / size;
-    const std::size_t items = std::min(available, count);
-    const std::size_t copied = items * size;
-    std::memcpy(output, input.bytes.data() + input.position, copied);
-    input.position += copied;
-    return items;
-}
-struct VorbisOwner final {
-    OggVorbis_File file{};
-    bool open{false};
-    ~VorbisOwner() { if (open) ov_clear(&file); }
-};
-Measurement run(const std::vector<std::uint8_t>& bytes, const std::string&) {
-    Measurement result{};
-    Input input{bytes};
-    VorbisOwner owner{};
-    const ov_callbacks callbacks{read_memory, nullptr, nullptr, nullptr};
-    if (ov_open_callbacks(&input, &owner.file, nullptr, 0, callbacks) != 0) throw std::runtime_error("oracle setup failed");
-    owner.open = true;
-    int section = 0;
-#if defined(STX_BENCH_TREMOR)
-    std::array<std::int16_t, 16384> output{};
-    for (;;) {
-        const long count = ov_read(&owner.file, reinterpret_cast<char*>(output.data()), static_cast<int>(sizeof(output)), &section);
-        if (count < 0) throw std::runtime_error("Tremor decode failed");
-        if (count == 0) break;
-        const vorbis_info& info = *ov_info(&owner.file, -1);
-        const std::size_t samples = static_cast<std::size_t>(count) / sizeof(std::int16_t);
-        if (info.channels <= 0 || samples % static_cast<unsigned int>(info.channels) != 0) throw std::runtime_error("invalid output shape");
-        result.block(static_cast<std::uint32_t>(samples / static_cast<unsigned int>(info.channels)), static_cast<std::uint32_t>(info.channels));
-        result.probe += static_cast<double>(output[0]) / 32768.0;
-        result.probe += static_cast<double>(output[samples - 1]) / 32768.0;
-    }
-#else
-    for (;;) {
-        float** output = nullptr;
-        const long count = ov_read_float(&owner.file, &output, 4096, &section);
-        if (count < 0) throw std::runtime_error("libvorbis decode failed");
-        if (count == 0) break;
-        const vorbis_info& info = *ov_info(&owner.file, -1);
-        result.block(static_cast<std::uint32_t>(count), static_cast<std::uint32_t>(info.channels));
-        for (int channel = 0; channel < info.channels; ++channel) {
-            result.probe += output[channel][0];
-            result.probe += output[channel][count - 1];
-        }
-    }
-#endif
-    result.finish();
-    return result;
-}
-#elif defined(STX_BENCH_STB)
+#if defined(STX_BENCH_STB)
 struct StbOwner final {
     stb_vorbis* decoder{nullptr};
     ~StbOwner() { if (decoder != nullptr) stb_vorbis_close(decoder); }

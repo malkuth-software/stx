@@ -83,6 +83,9 @@ int main(const int argc, char** const argv) {
     check(argc > 1, "fixture arguments required");
     std::vector<std::uint8_t> chain;
     std::vector<float> expected_chain;
+    // An input may itself be a chain (expected_pcm.py's chained.ogg), so the
+    // joined chain holds every input's own streams, not one per argument.
+    std::size_t expected_streams = 0;
     for (int index = 1; index < argc; ++index) {
         const std::vector<std::uint8_t> bytes = read_file(argv[index]);
         const Decoded reference = decode(bytes, bytes.size(), stx_vorbis::Synthesis::scalar);
@@ -102,10 +105,11 @@ int main(const int argc, char** const argv) {
         seek_tests(bytes, reference);
         chain.insert(chain.end(), bytes.begin(), bytes.end());
         expected_chain.insert(expected_chain.end(), reference.samples.begin(), reference.samples.end());
+        expected_streams += reference.streams.size();
     }
     const Decoded chained = decode(chain, 17, stx_vorbis::Synthesis::automatic);
     check(chained.samples == expected_chain, "chain PCM");
-    check(chained.streams.size() == static_cast<std::size_t>(argc - 1), "chain events");
+    check(chained.streams.size() == expected_streams, "chain events");
     seek_tests(chain, chained);
     std::puts("streaming, backpressure, chaining, format-change and seeking tests passed");
 }

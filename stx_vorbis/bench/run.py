@@ -44,7 +44,7 @@ def main() -> None:
         executables.append(('stx-' + mode, build / 'bench' / ('stx_bench' + suffix), mode))
     name: str = ''
     missing: list[str] = []
-    for name in ('libvorbis', 'tremor', 'stb'):
+    for name in ('stb',):
         executable: pathlib.Path = build / 'bench' / ('stx_bench_' + name + suffix)
         if executable.exists():
             executables.append((name, executable, 'automatic'))
@@ -89,12 +89,12 @@ def main() -> None:
                     raise RuntimeError('wrong number of timing rows: ' + stem)
                 collected.setdefault(name, []).extend(rows)
         reference_samples: int = 0
-        if 'libvorbis' in collected:
-            reference_samples = int(collected['libvorbis'][0]['samples'])
+        if 'stx-automatic' in collected:
+            reference_samples = int(collected['stx-automatic'][0]['samples'])
         for name in collected:
             rows = collected[name]
             result: dict = {'runs': len(rows), 'frames': int(rows[0]['frames']), 'samples': int(rows[0]['samples'])}
-            result['sample_count_matches_libvorbis'] = None if reference_samples == 0 else result['samples'] == reference_samples
+            result['sample_count_matches_stx'] = None if reference_samples == 0 else result['samples'] == reference_samples
             for field in ('first_pcm_ms', 'remaining_ms', 'total_ms'):
                 values: list[float] = []
                 row: dict[str, str]

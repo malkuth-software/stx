@@ -189,10 +189,10 @@ Shadow prepend `C:/Users/Shadow/file_manager/.build/toolchain/msys64/clang64/bin
 to PATH. Exact compiler/configuration output is retained with evidence.
 
 ```powershell
-cmake -S stx_vorbis -B .build/stx-perf -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DSTX_VORBIS_REFERENCE=ON -DSTX_VORBIS_BENCHMARKS=ON
+cmake -S stx_vorbis -B .build/stx-perf -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ -DSTX_VORBIS_BENCHMARKS=ON
 cmake --build .build/stx-perf --parallel 2
 ctest --test-dir .build/stx-perf --output-on-failure
-python stx_vorbis/tools/differential.py --build .build/stx-perf --work .build/stx-differential-final
+python stx_vorbis/tools/expected_pcm.py check --build .build/stx-perf --work .build/stx-expected-pcm-final
 python stx_vorbis/bench/run.py --build .build/stx-perf --input stx_vorbis/bench/corpus/stereo-10s.ogg stx_vorbis/bench/corpus/surround-10s.ogg --output .build/stx-repeat --modes scalar sse2 avx2 --label shadow-repeat
 clang++ -std=c++20 -O3 -DNDEBUG -Wall -Wextra -Wconversion -Wshadow -Istx_vorbis/include stx_vorbis/bench/tools/memory_report.cpp .build/stx-perf/libstx_vorbis.a -o .build/stx-shadow/memory-perf.exe
 .build/stx-shadow/memory-perf.exe stx_vorbis/bench/corpus/stereo-10s.ogg

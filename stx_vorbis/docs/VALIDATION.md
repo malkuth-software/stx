@@ -22,12 +22,15 @@ adapter source compile without warnings under `-Wall -Wextra -Wpedantic
   package, linked its public C++/C targets, and ran successfully.
 - x86_64 executable under Rosetta: scalar/SSE2/AVX2 transform comparisons passed.
   This is x86 execution evidence, not a substitute for native Windows/Linux CI.
-- Generated libvorbis comparison: six ordinary cases (8–96 kHz, 1/2/6/8 channels,
-  17–96,017 frames), all six floor/residue combinations, negative-start trim,
-  positive-start offset, and a 14-link format-changing chain. Exact sample counts.
-  Ordinary-audio maximum float error: `2.384185791015625e-7`. Synthetic high-amplitude
-  stress maximum: `1.9073486328125e-6`. Chain: 741,000 interleaved float values.
-  The reproducible acceptance bound is `2e-6 + 2e-6 * abs(reference)` per sample.
+- Expected output (`tools/expected_pcm.py`): the eight synthetic fixtures (all six
+  floor/residue combinations, negative-start trim, positive-start offset), the
+  stereo and six-channel ten-second streams of `bench/corpus`, and their chain
+  (format and channel changes) decode with the explicit scalar synthesis to
+  exactly the sample counts and SHA-256 of `tests/expected_pcm.json`, every
+  sample finite, on every OS and architecture; the check fails a copy of the
+  expectation with one hash changed. The automatic synthesis (AVX2, NEON or
+  wasm128 by CPU) is checked against scalar within `2e-6 + 2e-6 |scalar|` over
+  the same inputs (`bench/shifted_fft/check_pcm.py`).
 - First six-stage ASan/UBSan libFuzzer campaign, approximately 46 seconds per target:
 
 | Target | Executions | Sanitizer finding |
@@ -98,11 +101,11 @@ change.
 
 ## Cross-platform status
 
-The focused workflow `.github/workflows/stx-vorbis.yml` runs the same
-tests/differential corpus on macOS arm64, ubuntu-24.04 x64, ubuntu-24.04-arm and
+The focused workflow `.github/workflows/stx-vorbis.yml` runs the same tests and
+expected-output check on macOS arm64, ubuntu-24.04 x64, ubuntu-24.04-arm and
 windows-2022. The macOS arm64 build is cross-compiled on the Linux build host for
-macOS 14.0 (STXlib's `cmake/macos-from-linux.cmake`), with the libvorbis oracle built
-from xiph.org's releases, and a hosted macos-15 runner runs it without compiling. Linux jobs also run sanitizer tests and
+macOS 14.0 (STXlib's `cmake/macos-from-linux.cmake`), and a hosted macos-15 runner
+runs it without compiling. Linux jobs also run sanitizer tests and
 all six fuzz entry points. Actual CI results are recorded in the pull request;
 workflow presence alone is not a passing-platform claim. The first complete focused
 matrix passed on all four platforms at revision `65e2674`:

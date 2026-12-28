@@ -137,15 +137,16 @@ These are median total decoder times on this Windows host, including decoder
 setup. This is a production-path sanity measurement, not a cross-platform speed
 claim or a replacement for the earlier alternating-round benchmark evidence.
 Raw observations are in the same results directory. Commands use
-`stx_bench input.ogg 21 3 automatic`, `stx_bench input.ogg 21 3 avx2`, and
-`stx_bench_libvorbis input.ogg 21 3` from `.build/stx-production/bench/`.
+`stx_bench input.ogg 21 3 automatic` and `stx_bench input.ogg 21 3 avx2` from
+`.build/stx-production/bench/`; the third column's comparison decoder is no
+longer built.
 
 Reproduction build commands are:
 
 ```sh
 cmake -S stx_vorbis -B .build/stx-production -G Ninja \
   -DCMAKE_CXX_COMPILER=clang++ -DCMAKE_C_COMPILER=clang \
-  -DCMAKE_BUILD_TYPE=Release -DSTX_VORBIS_REFERENCE=ON -DSTX_VORBIS_BENCHMARKS=ON
+  -DCMAKE_BUILD_TYPE=Release -DSTX_VORBIS_BENCHMARKS=ON
 cmake --build .build/stx-production --parallel 2
 ctest --test-dir .build/stx-production --output-on-failure
 cmake --install .build/stx-production --prefix /absolute/path/to/sdk

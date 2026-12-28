@@ -10,7 +10,6 @@ option(STX_VORBIS_TESTS "Build standalone codec tests" ON)
 option(STX_VORBIS_SANITIZERS "Enable address and undefined behavior sanitizers" OFF)
 option(STX_VORBIS_FUZZ "Build Clang libFuzzer entry points" OFF)
 option(STX_VORBIS_BENCHMARKS "Build opt-in comparative measurement tools" OFF)
-option(STX_VORBIS_REFERENCE "Build test-only libvorbis oracle and generator" OFF)
 # stx_vorbis's one dependency: STXlib's stxlib::algorithms, for the shifted
 # real FFT of Synthesis::automatic (stxlib::fft, include/stxlib/fft.hpp) and
 # the CPU detection the explicit AVX2 synthesis is offered on
@@ -111,15 +110,6 @@ if(STX_VORBIS_TESTS)
   target_link_libraries(stx_vorbis_hostile PRIVATE stx_vorbis)
   stx_warnings(stx_vorbis_hostile)
   add_test(NAME stx_vorbis_hostile COMMAND stx_vorbis_hostile ${CMAKE_CURRENT_SOURCE_DIR}/tests/corpus/floor1-residue2.ogg)
-endif()
-
-if(STX_VORBIS_REFERENCE)
-  find_package(PkgConfig REQUIRED)
-  pkg_check_modules(VORBIS REQUIRED IMPORTED_TARGET vorbisfile vorbisenc vorbis ogg)
-  add_executable(stx_vorbis_reference tools/reference.cpp)
-  target_compile_features(stx_vorbis_reference PRIVATE cxx_std_20)
-  target_link_libraries(stx_vorbis_reference PRIVATE PkgConfig::VORBIS)
-  stx_warnings(stx_vorbis_reference)
 endif()
 
 if(STX_VORBIS_BENCHMARKS)

@@ -1,15 +1,11 @@
 # Original benchmark input
 
-These are original generated test signals, not recordings or third-party media.
-`tools/reference.cpp` generates sine waves, seeded noise and impulses; libvorbis
-1.3.7 encodes them. Files are checked in so different platforms decode identical
-bytes even if their encoder/math-library output differs. They are not installed
-or linked into the shipping library.
-
-```sh
-stx_vorbis_reference encode stereo-10s.ogg 2 48000 480017 0.5
-stx_vorbis_reference encode surround-10s.ogg 6 48000 480017 0.4
-```
+These are original generated test signals (sine waves, seeded noise and
+impulses), not recordings or third-party media, encoded once by an external
+Vorbis encoder at quality 0.5 (stereo) and 0.4 (six channels). The bytes are
+the fixture: stx has no encoder, and every platform decodes the same bytes.
+They are not installed or linked into the shipping library. Their expected
+decoded PCM is in `../../tests/expected_pcm.json` (`tools/expected_pcm.py`).
 
 Each contains 480,017 PCM frames at 48 kHz (10.000354 seconds). SHA-256:
 

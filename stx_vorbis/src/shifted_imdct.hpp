@@ -3,6 +3,7 @@
 #include "memory.hpp"
 #include "restrict.hpp"
 #include <stxlib/fft.hpp>
+#include <stxlib/math.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -187,8 +188,9 @@ public:
             offsets_[index] = offset;
             const std::uint32_t quarter = block / 4;
             for (std::uint32_t bin = 0; bin < quarter; ++bin) {
-                const double angle = std::numbers::pi * (static_cast<double>(bin) + 0.5) / block;
-                rotations_[offset + bin] = Complex{static_cast<Real>(std::cos(angle)), static_cast<Real>(std::sin(angle))};
+                const double turns = (static_cast<double>(bin) + 0.5) / block;
+                rotations_[offset + bin] =
+                    Complex{static_cast<Real>(stxlib::math::cospi(turns)), static_cast<Real>(stxlib::math::sinpi(turns))};
             }
             offset += quarter;
         }

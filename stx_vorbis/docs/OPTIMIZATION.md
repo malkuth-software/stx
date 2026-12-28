@@ -17,7 +17,7 @@ and six-channel q0.4. The exact Ogg bytes, generator provenance and SHA-256 are 
 [bench/corpus](../bench/corpus/README.md). Their duration is 10.000354 seconds.
 This is a bounded synthetic workload, not a representative music-corpus claim.
 
-`bench/decode.cpp` builds separate executables for stx, libvorbis, Tremor and stb.
+`bench/decode.cpp` builds separate executables for stx and, given its pinned source, stb. The measurements below were taken when it also built the two Xiph decoders, which stx no longer builds.
 Input is read into memory before the clock. Every iteration creates a new decoder,
 decodes through EOF and probes output. Timings exclude file I/O, process startup,
 result-vector allocation, CSV writing and decoder destruction. First-PCM time
