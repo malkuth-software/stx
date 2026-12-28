@@ -181,6 +181,7 @@
 # stx_minmallocpp regions on wasm32, zeroed only where written, a 1 MiB default Thread stack
 # on wasm32, and the IC records over the wasm32 layout.
 # dc45f6f is STXlib's 2026-12-26 fold (stxlib#54): a794f4b with 43538d93 (the wasm32 regions and stacks) and stxlib#53 (libc++ under the msvc target takes -std=c++26); state layout 22.
+# d16370b5 is dc45f6f with the macOS-from-Linux sysroot's SDKSettings.json naming the targets it serves (clang 23's -Wincompatible-sysroot failed every arm64 compile).
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "dc45f6f88399d7cf78005924a7a89f0210fd3f73"
+commit = "d16370b566f14631ca8eba8f7fd211541341f4d9"
