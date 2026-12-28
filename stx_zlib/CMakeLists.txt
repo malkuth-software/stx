@@ -50,11 +50,33 @@ if(STX_ZLIB_TESTS)
     target_link_libraries(stx_zlib_inflate_fuzz_tests PRIVATE stx_zlib::stx_zlib)
     target_compile_definitions(stx_zlib_inflate_fuzz_tests PRIVATE STX_ZLIB_FUZZ_STANDALONE=1)
     add_test(NAME stx_zlib_inflate_fuzz_tests COMMAND stx_zlib_inflate_fuzz_tests)
+    # The deflate contract fuzzer's deterministic smoke set (ported from
+    # gui_forms_tests fuzz/deflate_fuzz.cpp).
+    add_executable(stx_zlib_deflate_fuzz_tests fuzz/deflate_fuzz.cpp)
+    target_link_libraries(stx_zlib_deflate_fuzz_tests PRIVATE stx_zlib::stx_zlib)
+    target_compile_definitions(stx_zlib_deflate_fuzz_tests PRIVATE STX_ZLIB_FUZZ_STANDALONE=1)
+    add_test(NAME stx_zlib_deflate_fuzz_tests COMMAND stx_zlib_deflate_fuzz_tests)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
         add_test(NAME stx_zlib_deflate_oracle COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/tests/oracle.py $<TARGET_FILE:stx_zlib_deflate_tests>)
     endif()
+endif()
+
+# libFuzzer builds of both entries (Clang): -DSTX_ZLIB_FUZZ=ON, then
+# stx_zlib_inflate_fuzz fuzz/corpus/inflate or stx_zlib_deflate_fuzz.
+option(STX_ZLIB_FUZZ "Build stx_zlib_inflate_fuzz and stx_zlib_deflate_fuzz under libFuzzer (Clang)" OFF)
+if(STX_ZLIB_FUZZ)
+    # The library is instrumented for coverage too, so the fuzzer is guided
+    # by the codec's branches and not only the harness's.
+    target_compile_options(stx_zlib PRIVATE -fsanitize=fuzzer-no-link,address,undefined)
+    target_link_options(stx_zlib INTERFACE -fsanitize=address,undefined)
+    foreach(_stx_zlib_fuzz IN ITEMS inflate deflate)
+        add_executable(stx_zlib_${_stx_zlib_fuzz}_fuzz fuzz/${_stx_zlib_fuzz}_fuzz.cpp)
+        target_link_libraries(stx_zlib_${_stx_zlib_fuzz}_fuzz PRIVATE stx_zlib::stx_zlib)
+        target_compile_options(stx_zlib_${_stx_zlib_fuzz}_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+        target_link_options(stx_zlib_${_stx_zlib_fuzz}_fuzz PRIVATE -fsanitize=fuzzer,address,undefined)
+    endforeach()
 endif()
 
 install(TARGETS stx_zlib EXPORT stx_zlibTargets
