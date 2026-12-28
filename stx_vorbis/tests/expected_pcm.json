@@ -1,0 +1,46 @@
+{
+  "chained.ogg": {
+    "samples": 3840730,
+    "sha256": "94af81fc0a426b71a777ffae14e11d24b6bf7808ab5f105748b6350ac453fff8"
+  },
+  "floor0-residue0.ogg": {
+    "samples": 61,
+    "sha256": "c76f2e7ac38b0912fff8b785bfe8ca6b13405b70e91a3f0bfad50ae5467459ec"
+  },
+  "floor0-residue1.ogg": {
+    "samples": 61,
+    "sha256": "bb8a5f2c640f3d88ec697c710619992b3cfa84f4caaef9b21fe4c42ac7907527"
+  },
+  "floor0-residue2.ogg": {
+    "samples": 122,
+    "sha256": "50752ebaa8d21128b6cd2a1f8f6cd3e3d197eccf8471734e91b7966a6eb86503"
+  },
+  "floor1-residue0.ogg": {
+    "samples": 61,
+    "sha256": "6a22a9fe95da5c515b1c330f3ea0539f48b9f397eb1458b6bc437f5db76e0b26"
+  },
+  "floor1-residue1.ogg": {
+    "samples": 61,
+    "sha256": "92e083a59ffde84647378924b5a5a4841135bb399e7ffa13739a94b4b50387b7"
+  },
+  "floor1-residue2.ogg": {
+    "samples": 122,
+    "sha256": "f3fe50a784dbd5bd8bb07f643c3aab58ba81c8b2cd49360a8b6548f165aa6b02"
+  },
+  "leading-trim.ogg": {
+    "samples": 45,
+    "sha256": "87a6868c205b6d1a7343419b5792d2c1a131aaea0619e8ffdc416f8594ca5986"
+  },
+  "positive-start.ogg": {
+    "samples": 61,
+    "sha256": "92e083a59ffde84647378924b5a5a4841135bb399e7ffa13739a94b4b50387b7"
+  },
+  "stereo-10s.ogg": {
+    "samples": 960034,
+    "sha256": "083e9ac1337c64bb7d26cf6005a9c4aa3c937dc00cbe5f1fb07bdbf303c3314d"
+  },
+  "surround-10s.ogg": {
+    "samples": 2880102,
+    "sha256": "4956c48caec6cdc0842f21468f4dfbece62324a8571451d67a103fb13abb5c8a"
+  }
+}
