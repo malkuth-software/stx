@@ -23,6 +23,14 @@
 //                          same draws must leave records; a run that left
 //                          none would mean the draws fill no process state
 //                          and the hooked run proves nothing.
+//   process_scope concurrent  hooked, with four workers released together
+//                          by a barrier, so every process singleton and
+//                          cache is first touched by several threads at
+//                          once (68479bd: a guarded static's publication
+//                          that ThreadSanitizer could not see, reported in
+//                          GUI.Forms' macOS TSan run). Under TSan a race on
+//                          a first touch is a failure; in any build the
+//                          scope property must still hold.
 //
 // Both modes run in fresh processes (two CTest entries), since a process
 // singleton is made once.
@@ -46,11 +54,13 @@
 
 #include <array>
 #include <atomic>
+#include <barrier>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <memory>
 #include <new>
 #include <thread>
@@ -212,6 +222,18 @@ void worker() {
     recording = false;
 }
 
+constexpr std::ptrdiff_t concurrent_workers = 4;
+
+// Releases the concurrent workers together.
+struct Start final {
+    std::barrier<> gate{concurrent_workers};
+};
+
+void concurrent_worker(Start& start) {
+    start.gate.arrive_and_wait();
+    worker();
+}
+
 } // namespace
 
 void* operator new(std::size_t size) { return allocate(size); }
@@ -228,26 +250,38 @@ void operator delete[](void* storage, const std::nothrow_t&) noexcept { release(
 int main(int argc, char** argv) {
     const bool hooked = argc == 2 && std::strcmp(argv[1], "hooked") == 0;
     const bool control = argc == 2 && std::strcmp(argv[1], "control") == 0;
-    if (!hooked && !control) {
-        std::fprintf(stderr, "usage: process_scope hooked|control\n");
+    const bool concurrent = argc == 2 && std::strcmp(argv[1], "concurrent") == 0;
+    if (!hooked && !control && !concurrent) {
+        std::fprintf(stderr, "usage: process_scope hooked|control|concurrent\n");
         return 2;
     }
-    if (hooked) {
+    if (hooked || concurrent) {
         stx_skia::ProcessScopeHooks hooks{};
         hooks.open = open_scope;
         hooks.close = close_scope;
         stx_skia::set_process_scope_hooks(hooks);
     }
-    std::thread drawing(worker);
-    drawing.join();
+    if (concurrent) {
+        // Made before the workers start, so its allocations are not recorded.
+        std::unique_ptr<Start> start = std::make_unique<Start>();
+        std::vector<std::thread> workers;
+        workers.reserve(static_cast<std::size_t>(concurrent_workers));
+        for (std::ptrdiff_t index = 0; index < concurrent_workers; ++index) {
+            workers.emplace_back(concurrent_worker, std::ref(*start));
+        }
+        for (std::thread& drawing : workers) drawing.join();
+    } else {
+        std::thread drawing(worker);
+        drawing.join();
+    }
     const std::size_t left = live_records();
     if (records_overflowed()) {
         std::fprintf(stderr, "process_scope: the record table filled\n");
         return 1;
     }
-    std::printf("process_scope %s: %zu allocations outside a scope outlived the worker\n",
-                hooked ? "hooked" : "control", left);
-    if (hooked && left != 0U) {
+    const char* const mode = hooked ? "hooked" : (control ? "control" : "concurrent");
+    std::printf("process_scope %s: %zu allocations outside a scope outlived the workers\n", mode, left);
+    if (!control && left != 0U) {
         std::fprintf(stderr, "process_scope: Skia kept process state filled outside the process scope\n");
         return 1;
     }
