@@ -113,7 +113,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build pkg-config libvorbis-dev libogg-dev
+          sudo apt-get install -y cmake ninja-build pkg-config
           python3 template_harness/harness/linux_llvm.py install
           echo /usr/lib/llvm-23/bin >> "$GITHUB_PATH"
       - uses: actions/cache/save@v4
@@ -127,10 +127,10 @@ jobs:
       # targets windows-msvc with STXlib's CRT and Windows API headers and a
       # static libc++, with no Visual C++ tools, no Windows SDK and no MinGW
       # (owner ruling, 2026-12-07). CMAKE_TOOLCHAIN_FILE then names STXlib's
-      # cmake/windows-msvc-own.cmake for every build tree below. Windows has no
-      # libvorbis or pkgconf here, so it builds without the libvorbis oracle
-      # (STX_VORBIS_REFERENCE) and skips the two oracle comparisons; macOS (vorbis-macos-build) and
-      # both Linux runners still run them.
+      # cmake/windows-msvc-own.cmake for every build tree below. Every runner
+      # then runs the same steps: no outside decoder is built anywhere; the
+      # decoded PCM is checked against stx_vorbis's own checked-in expected
+      # output (stx_vorbis/tools/expected_pcm.py).
       - uses: actions/setup-python@v5
         if: runner.os == 'Windows'
         with:
@@ -156,21 +156,15 @@ jobs:
         run: |
           clang++ --version
           python template_harness/harness/check_house_style.py stx_vorbis
-          reference=ON
-          if [ "$RUNNER_OS" = Windows ]; then reference=OFF; fi
-          cmake -S stx_vorbis -B .build/stx-vorbis -G Ninja -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" -DCMAKE_BUILD_TYPE=Release -DSTX_VORBIS_REFERENCE=$reference -DSTX_VORBIS_BENCHMARKS=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
+          cmake -S stx_vorbis -B .build/stx-vorbis -G Ninja -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" -DCMAKE_BUILD_TYPE=Release -DSTX_VORBIS_BENCHMARKS=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
           cmake --build .build/stx-vorbis --parallel 4
           ctest --test-dir .build/stx-vorbis --output-on-failure
-          if [ "$reference" = ON ]; then
-            python stx_vorbis/tools/differential.py --build .build/stx-vorbis --work .build/stx-differential
-          fi
+          python stx_vorbis/tools/expected_pcm.py check --build .build/stx-vorbis --work .build/stx-expected-pcm
       - name: Validate production PCM and relocated installed consumer
         run: |
           decoder=.build/stx-vorbis/stx_vorbis_decode
           if [ "$RUNNER_OS" = Windows ]; then decoder="$decoder.exe"; fi
-          if [ "$RUNNER_OS" != Windows ]; then
-            python stx_vorbis/bench/shifted_fft/check_pcm.py --build .build/stx-vorbis --baseline "$decoder" --baseline-scalar --input stx_vorbis/bench/corpus/stereo-10s.ogg stx_vorbis/bench/corpus/surround-10s.ogg --output .build/stx-production-pcm
-          fi
+          python stx_vorbis/bench/shifted_fft/check_pcm.py --build .build/stx-vorbis --baseline "$decoder" --baseline-scalar --input stx_vorbis/bench/corpus/stereo-10s.ogg stx_vorbis/bench/corpus/surround-10s.ogg --output .build/stx-production-pcm
           cmake --install .build/stx-vorbis --prefix "$GITHUB_WORKSPACE/.build/stx-sdk-original"
           # STXlib beside it in the one prefix, as the stx root installs both.
           cmake --install .build/stxlib --prefix "$GITHUB_WORKSPACE/.build/stx-sdk-original"
@@ -189,7 +183,7 @@ jobs:
           cmake -S stx_vorbis -B .build/stx-sanitize -G Ninja -DCMAKE_C_COMPILER="${CC:-clang}" -DCMAKE_CXX_COMPILER="${CXX:-clang++}" -DCMAKE_BUILD_TYPE=RelWithDebInfo -DSTX_VORBIS_SANITIZERS=ON -DSTX_VORBIS_FUZZ=ON -DCMAKE_PREFIX_PATH="$GITHUB_WORKSPACE/.build/stxlib-sdk"
           cmake --build .build/stx-sanitize --parallel 4
           ctest --test-dir .build/stx-sanitize --output-on-failure
-          python stx_vorbis/tools/seed_fuzz.py .build/stx-seeds stx_vorbis/tests/corpus/*.ogg .build/stx-differential/*.ogg
+          python stx_vorbis/tools/seed_fuzz.py .build/stx-seeds stx_vorbis/tests/corpus/*.ogg stx_vorbis/bench/corpus/*.ogg
           for stage in bits ogg huffman setup packet decoder; do
             .build/stx-sanitize/stx_fuzz_$stage .build/stx-seeds/$stage -max_total_time=15 -timeout=5 -rss_limit_mb=1024 -print_final_stats=1
           done
@@ -198,7 +192,7 @@ jobs:
         with:
           name: stx-vorbis-${{ matrix.runner }}
           path: |
-            .build/stx-differential/differential-results.json
+            .build/stx-expected-pcm/expected-pcm-results.json
             .build/stx-vorbis/Testing/Temporary/LastTest.log
             .build/stx-sanitize/Testing/Temporary/LastTest.log
             .build/stx-installed-test/Testing/Temporary/LastTest.log
@@ -209,12 +203,10 @@ jobs:
   # runner (the NUC, or GitHub's ubuntu-24.04 for a fork's pull request, as
   # the Linux jobs) for arm64-apple-macos14.0 through STXlib's
   # macos-from-linux toolchain (.github/actions/macos-cross): STXlib's
-  # package, stx_vorbis with the libvorbis oracle (tools/macos_vorbis_oracle.sh
-  # builds libogg and libvorbis from xiph.org's releases in place of
-  # Homebrew's) and its benchmarks, and the installed consumer against the
-  # relocated install. vorbis (macos-15) downloads those trees and runs what
-  # the macOS leg ran: the tests, the differential and production PCM checks
-  # and the installed consumer's tests; it compiles nothing
+  # package, stx_vorbis and its benchmarks, and the installed consumer
+  # against the relocated install. vorbis (macos-15) downloads those trees
+  # and runs what every other runner runs: the tests, the expected-output
+  # and production PCM checks and the installed consumer's tests; it compiles nothing
   # (.github/actions/macos-run). Sanitizers stay on Linux, as before.
   vorbis-macos-build:
     name: vorbis-build (nuc, macos-arm64)
@@ -254,14 +246,6 @@ jobs:
           key: ${{ steps.linux-llvm-key.outputs.key }}
       - name: Set up the macOS cross build
         uses: ./.github/actions/macos-cross
-      - uses: actions/cache@v4
-        id: oracle
-        with:
-          path: .build/macos-vorbis-oracle
-          key: stx-macos-vorbis-oracle-v1-${{ env.STXMAC_ARCH }}-${{ hashFiles('tools/macos_vorbis_oracle.sh', '.build/stxlib-macos-source/cmake/macos-from-linux*.cmake', '.build/stxlib-macos-source/tools/macos_api/link_by_name.py', '.build/macos-runtimes-arm64/lib/*.a') }}
-      - name: Build the libvorbis oracle's libraries for macOS
-        if: steps.oracle.outputs.cache-hit != 'true'
-        run: sh tools/macos_vorbis_oracle.sh "$GITHUB_WORKSPACE/.build/macos-vorbis-oracle" "$RUNNER_TEMP/vorbis-oracle"
       # Every tree through the fixed root, so the Mac finds what CTest recorded.
       - name: Build and install STXlib
         run: |
@@ -269,17 +253,15 @@ jobs:
           cmake -S "$MACOS_ROOT/cmake/stxlib-package" -B "$MACOS_ROOT/.build/stxlib" -G Ninja -DCMAKE_BUILD_TYPE=Release -DSTXLIB_STATE_SHARED=OFF
           cmake --build "$MACOS_ROOT/.build/stxlib" --parallel 4
           cmake --install "$MACOS_ROOT/.build/stxlib" --prefix "$MACOS_ROOT/.build/stxlib-sdk"
-      - name: Compile the independent library, its oracle and benchmarks
+      - name: Compile the independent library and benchmarks
         run: |
           set -eu
           clang++ --version
           python3 template_harness/harness/check_house_style.py stx_vorbis
-          oracle="$MACOS_ROOT/.build/macos-vorbis-oracle"
-          PKG_CONFIG_LIBDIR="$oracle/lib/pkgconfig" PKG_CONFIG_PATH="" \
-            cmake -S "$MACOS_ROOT/stx_vorbis" -B "$MACOS_ROOT/.build/stx-vorbis" -G Ninja -DCMAKE_BUILD_TYPE=Release \
-              -DSTX_VORBIS_REFERENCE=ON -DSTX_VORBIS_BENCHMARKS=ON \
-              -DCMAKE_PREFIX_PATH="$MACOS_ROOT/.build/stxlib-sdk" \
-              -DSTXMAC_FIND_ROOTS="$MACOS_ROOT/.build/stxlib-sdk;$oracle"
+          cmake -S "$MACOS_ROOT/stx_vorbis" -B "$MACOS_ROOT/.build/stx-vorbis" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DSTX_VORBIS_BENCHMARKS=ON \
+            -DCMAKE_PREFIX_PATH="$MACOS_ROOT/.build/stxlib-sdk" \
+            -DSTXMAC_FIND_ROOTS="$MACOS_ROOT/.build/stxlib-sdk"
           cmake --build "$MACOS_ROOT/.build/stx-vorbis" --parallel 4
       - name: Install, relocate and build the installed consumer
         run: |
@@ -322,11 +304,11 @@ jobs:
       - uses: ./.github/actions/macos-run
         with:
           artifact: stx-vorbis-macos-arm64-build
-      - name: Test the independent library and compare with the oracle
+      - name: Test the independent library and check its expected output
         run: |
           set -eu
           ctest --test-dir "$MACOS_ROOT/.build/stx-vorbis" --output-on-failure
-          python3 stx_vorbis/tools/differential.py --build "$MACOS_ROOT/.build/stx-vorbis" --work .build/stx-differential
+          python3 stx_vorbis/tools/expected_pcm.py check --build "$MACOS_ROOT/.build/stx-vorbis" --work .build/stx-expected-pcm
       - name: Validate production PCM and the relocated installed consumer
         run: |
           set -eu
@@ -339,7 +321,7 @@ jobs:
         with:
           name: stx-vorbis-macos-15
           path: |
-            .build/stx-differential/differential-results.json
+            .build/stx-expected-pcm/expected-pcm-results.json
             .build/stx-vorbis/Testing/Temporary/LastTest.log
             .build/stx-installed-test/Testing/Temporary/LastTest.log
             .build/stx-production-pcm/pcm.json
