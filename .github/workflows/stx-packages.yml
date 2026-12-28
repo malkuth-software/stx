@@ -101,6 +101,13 @@ jobs:
         run: |
           python3 -B -m unittest discover -s tools -p test_check_stxc_smells.py
           python3 -B tools/check_stxc_smells.py
+      # Every package's tests are run by some job (tools/check_ci_test_coverage.py):
+      # a package or a ctest step added or dropped later cannot leave tests unrun.
+      - name: Every package's tests run in CI
+        if: matrix.runner == 'ubuntu-24.04'
+        run: |
+          python3 -B -m unittest discover -s tools -p test_check_ci_test_coverage.py
+          python3 -B tools/check_ci_test_coverage.py
       # The pinned LLVM (template_harness harness/linux_llvm.py): our llvm-23.1.7-gf1
       # package for this host once published (pinned_toolchain.py), until then LLVM's own
       # sha256-pinned release archive, trimmed; from actions/cache keyed on its sha256.
