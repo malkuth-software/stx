@@ -70,6 +70,11 @@ cmake --install build/candidate --prefix /your/install/prefix
 ```cmake
 find_package(stx_skia CONFIG REQUIRED)
 target_link_libraries(your_private_renderer PRIVATE stx_skia::stx_skia)
+# The package's shared libraries (STXlib's state, a DLL on Windows) beside the
+# program; empty where there are none.
+add_custom_command(TARGET your_program POST_BUILD
+  COMMAND "$<$<BOOL:$<TARGET_RUNTIME_DLLS:your_program>>:${CMAKE_COMMAND};-E;copy_if_different;$<TARGET_RUNTIME_DLLS:your_program>;$<TARGET_FILE_DIR:your_program>>"
+  COMMAND_EXPAND_LISTS)
 ```
 
 The exported target requires C++20. Skia classes do not supply RTTI; translation
