@@ -1,0 +1,259 @@
+// The process-scope class (include/stx_skia/process_scope.hpp): everything
+// Skia keeps for the process (the resource cache's records and what the
+// bitmap, mipmap and mask caches add to it, the invalidation registry, the
+// shared empty data, every SkOnce result) is allocated while the host's
+// process scope is open on the filling thread. A host that reclaims a
+// thread's memory with the thread (STXlib's ManagedThread) otherwise leaves
+// the process pointing at freed memory; 3053854 fixed that class, and
+// until now only gui_forms_tests' gui_forms_managed_thread_skia_tests,
+// three repositories down, could see it.
+//
+// How it is seen here, with no host: this program replaces the global
+// operator new and delete. On a worker thread that has not touched Skia
+// before, every allocation made while no process scope is open is
+// recorded, and every release removes its record. The worker draws what
+// fills each process cache (a blurred rounded rectangle: the mask cache; a
+// lazy image: the bitmap cache; a downscaled raster image with mipmaps: the
+// mipmap cache; sRGB and the empty data: SkOnce results), then destroys
+// every object it made and ends. A record left after it ends is memory the
+// worker allocated outside a scope that the process still holds.
+//
+//   process_scope hooked   installs counting hooks; requires no such record.
+//   process_scope control  the negative control: installs no hooks, so the
+//                          same draws must leave records; a run that left
+//                          none would mean the draws fill no process state
+//                          and the hooked run proves nothing.
+//
+// Both modes run in fresh processes (two CTest entries), since a process
+// singleton is made once.
+#include "include/core/SkBlurTypes.h"
+#include "include/core/SkCanvas.h"
+#include "include/core/SkColor.h"
+#include "include/core/SkColorSpace.h"
+#include "include/core/SkData.h"
+#include "include/core/SkImage.h"
+#include "include/core/SkImageGenerator.h"
+#include "include/core/SkImageInfo.h"
+#include "include/core/SkMaskFilter.h"
+#include "include/core/SkPaint.h"
+#include "include/core/SkPixmap.h"
+#include "include/core/SkRRect.h"
+#include "include/core/SkRect.h"
+#include "include/core/SkRefCnt.h"
+#include "include/core/SkSamplingOptions.h"
+#include "include/core/SkSurface.h"
+#include "stx_skia/process_scope.hpp"
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <memory>
+#include <new>
+#include <thread>
+#include <vector>
+
+namespace {
+
+// The open scopes on this thread; the hooks count them.
+thread_local int scope_depth = 0;
+// Set on the worker while it draws: only its allocations are recorded.
+thread_local bool recording = false;
+
+void open_scope(void* storage) noexcept {
+    static_cast<void>(storage);
+    ++scope_depth;
+}
+
+void close_scope(void* storage) noexcept {
+    static_cast<void>(storage);
+    --scope_depth;
+}
+
+// The records: a fixed open-addressing table of addresses, so recording
+// never allocates. A slot holds an address, or empty, or a tombstone.
+constexpr std::size_t table_slots = std::size_t{1} << 16U;
+constexpr std::uintptr_t empty_slot = 0U;
+constexpr std::uintptr_t removed_slot = 1U;
+
+struct Records final {
+    std::atomic_flag lock{};
+    std::array<std::uintptr_t, table_slots> slots{};
+    std::size_t live = 0U;
+    // Set if the table filled: the run cannot conclude.
+    bool overflowed = false;
+};
+
+constinit Records records{};
+
+// Holds the records' lock for a scope.
+class RecordsLock final {
+public:
+    RecordsLock() noexcept {
+        while (records.lock.test_and_set(std::memory_order_acquire)) std::this_thread::yield();
+    }
+    ~RecordsLock() { records.lock.clear(std::memory_order_release); }
+    RecordsLock(const RecordsLock&) = delete;
+    RecordsLock& operator=(const RecordsLock&) = delete;
+};
+
+std::size_t slot_of(std::uintptr_t address) noexcept {
+    const std::size_t mixed = static_cast<std::size_t>((address >> 4U) * 0x9E3779B97F4A7C15ULL);
+    const std::size_t slot = mixed & (table_slots - 1U);
+    return slot;
+}
+
+void record(void* storage) noexcept {
+    const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(storage);
+    const RecordsLock held{};
+    std::size_t slot = slot_of(address);
+    for (std::size_t probe = 0U; probe < table_slots; ++probe) {
+        const std::uintptr_t value = records.slots[slot];
+        if (value == empty_slot || value == removed_slot) {
+            records.slots[slot] = address;
+            ++records.live;
+            return;
+        }
+        slot = (slot + 1U) & (table_slots - 1U);
+    }
+    records.overflowed = true;
+}
+
+void forget(void* storage) noexcept {
+    const std::uintptr_t address = reinterpret_cast<std::uintptr_t>(storage);
+    const RecordsLock held{};
+    std::size_t slot = slot_of(address);
+    for (std::size_t probe = 0U; probe < table_slots; ++probe) {
+        const std::uintptr_t value = records.slots[slot];
+        if (value == empty_slot) return;
+        if (value == address) {
+            records.slots[slot] = removed_slot;
+            --records.live;
+            return;
+        }
+        slot = (slot + 1U) & (table_slots - 1U);
+    }
+}
+
+std::size_t live_records() noexcept {
+    const RecordsLock held{};
+    const std::size_t live = records.live;
+    return live;
+}
+
+bool records_overflowed() noexcept {
+    const RecordsLock held{};
+    const bool overflowed = records.overflowed;
+    return overflowed;
+}
+
+void* allocate(std::size_t size) noexcept {
+    void* storage = std::malloc(size == 0U ? 1U : size);
+    if (storage == nullptr) std::abort();
+    if (recording && scope_depth == 0) record(storage);
+    return storage;
+}
+
+void release(void* storage) noexcept {
+    if (storage == nullptr) return;
+    forget(storage);
+    std::free(storage);
+}
+
+// A lazy image's pixels, made on request: drawing it fills the bitmap cache.
+class FilledGenerator final : public SkImageGenerator {
+public:
+    explicit FilledGenerator(const SkImageInfo& info) : SkImageGenerator(info) {}
+
+protected:
+    bool onGetPixels(const SkImageInfo& info, void* pixels, size_t rowBytes, const Options&) override {
+        const SkPixmap destination(info, pixels, rowBytes);
+        const bool filled = destination.erase(SK_ColorBLUE);
+        return filled;
+    }
+};
+
+// Everything here is destroyed before draw_caches returns.
+void draw_caches() {
+    const SkImageInfo target = SkImageInfo::MakeN32Premul(64, 64);
+    sk_sp<SkSurface> surface = SkSurfaces::Raster(target);
+    if (!surface) std::abort();
+    SkCanvas& canvas = *(*surface).getCanvas();
+    // SkOnce results.
+    sk_sp<SkColorSpace> srgb = SkColorSpace::MakeSRGB();
+    sk_sp<const SkData> empty = SkData::MakeEmpty();
+    // The mask cache: a blurred rounded rectangle.
+    SkPaint blurred{};
+    blurred.setColor(SK_ColorBLACK);
+    const SkBlurMaskFilterResult blur = SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 3.0F);
+    blurred.setMaskFilter(blur.filter);
+    canvas.drawRRect(SkRRect::MakeRectXY(SkRect::MakeXYWH(8.0F, 8.0F, 40.0F, 30.0F), 6.0F, 6.0F), blurred);
+    // The bitmap cache: a lazy image.
+    std::unique_ptr<SkImageGenerator> generator =
+        std::make_unique<FilledGenerator>(SkImageInfo::MakeN32Premul(16, 16));
+    sk_sp<SkImage> lazy = SkImages::DeferredFromGenerator(std::move(generator));
+    if (!lazy) std::abort();
+    canvas.drawImage(lazy.get(), 2.0F, 2.0F);
+    // The mipmap cache: a raster image drawn at an eighth of its size.
+    std::vector<std::uint32_t> pixels(128U * 128U, 0xFF336699U);
+    const SkPixmap source(SkImageInfo::MakeN32Premul(128, 128), pixels.data(), 128U * 4U);
+    sk_sp<SkImage> raster = SkImages::RasterFromPixmapCopy(source);
+    if (!raster) std::abort();
+    const SkSamplingOptions mipmapped(SkFilterMode::kLinear, SkMipmapMode::kLinear);
+    canvas.drawImageRect(raster, SkRect::MakeXYWH(40.0F, 40.0F, 16.0F, 16.0F), mipmapped);
+}
+
+void worker() {
+    recording = true;
+    draw_caches();
+    recording = false;
+}
+
+} // namespace
+
+void* operator new(std::size_t size) { return allocate(size); }
+void* operator new[](std::size_t size) { return allocate(size); }
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept { return allocate(size); }
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept { return allocate(size); }
+void operator delete(void* storage) noexcept { release(storage); }
+void operator delete[](void* storage) noexcept { release(storage); }
+void operator delete(void* storage, std::size_t) noexcept { release(storage); }
+void operator delete[](void* storage, std::size_t) noexcept { release(storage); }
+void operator delete(void* storage, const std::nothrow_t&) noexcept { release(storage); }
+void operator delete[](void* storage, const std::nothrow_t&) noexcept { release(storage); }
+
+int main(int argc, char** argv) {
+    const bool hooked = argc == 2 && std::strcmp(argv[1], "hooked") == 0;
+    const bool control = argc == 2 && std::strcmp(argv[1], "control") == 0;
+    if (!hooked && !control) {
+        std::fprintf(stderr, "usage: process_scope hooked|control\n");
+        return 2;
+    }
+    if (hooked) {
+        stx_skia::ProcessScopeHooks hooks{};
+        hooks.open = open_scope;
+        hooks.close = close_scope;
+        stx_skia::set_process_scope_hooks(hooks);
+    }
+    std::thread drawing(worker);
+    drawing.join();
+    const std::size_t left = live_records();
+    if (records_overflowed()) {
+        std::fprintf(stderr, "process_scope: the record table filled\n");
+        return 1;
+    }
+    std::printf("process_scope %s: %zu allocations outside a scope outlived the worker\n",
+                hooked ? "hooked" : "control", left);
+    if (hooked && left != 0U) {
+        std::fprintf(stderr, "process_scope: Skia kept process state filled outside the process scope\n");
+        return 1;
+    }
+    if (control && left == 0U) {
+        std::fprintf(stderr, "process_scope: the draws filled no process state; the hooked run proves nothing\n");
+        return 1;
+    }
+    return 0;
+}
