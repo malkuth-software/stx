@@ -28,17 +28,16 @@ back for integration; never force-push the shared PR branch.
 Use native Windows MSYS2 **CLANG64**, LLVM **22.1.x**, explicitly `clang`/`clang++`.
 Record `clang++ --version`, CPU model/features, Windows version, power mode, runner
 or desktop, and whether anything else is compiling. Do not call Rosetta/Wine runs
-native Windows results. Install CLANG64 CMake, Ninja, pkgconf, libogg and libvorbis
-if not present. In a CLANG64 shell at provider root:
+native Windows results. Install CLANG64 CMake and Ninja if not present. In a CLANG64 shell at provider root:
 
 ```sh
 cmake -S stx_vorbis -B .build/stx-perf -G Ninja \
   -DCMAKE_BUILD_TYPE=Release -DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++ \
-  -DSTX_VORBIS_REFERENCE=ON -DSTX_VORBIS_BENCHMARKS=ON
+  -DSTX_VORBIS_BENCHMARKS=ON
 cmake --build .build/stx-perf --parallel 4
 ctest --test-dir .build/stx-perf --output-on-failure
 python tools/check_house_style.py stx_vorbis
-python stx_vorbis/tools/differential.py --build .build/stx-perf --work .build/stx-differential
+python stx_vorbis/tools/expected_pcm.py check --build .build/stx-perf --work .build/stx-expected-pcm
 python stx_vorbis/bench/run.py --build .build/stx-perf \
   --input stx_vorbis/bench/corpus/stereo-10s.ogg stx_vorbis/bench/corpus/surround-10s.ogg \
   --output .build/stx-performance-before --modes scalar sse2 avx2 --label shadow-before
@@ -50,12 +49,11 @@ Its source, parameters and hashes are recorded in `bench/corpus/README.md`.
 The M4 baseline, raw measurements and hot assembly are in `docs/OPTIMIZATION.md`
 and `bench/results/2026-10-07-m4/`.
 
-For external stb and Tremor comparisons configure these optional paths:
+For the external stb comparison configure this optional path:
 
 ```sh
 cmake -S stx_vorbis -B .build/stx-perf \
-  -DSTX_BENCH_STB_SOURCE=/absolute/external/stb_vorbis.c \
-  -DSTX_BENCH_TREMOR_ROOT=/absolute/external/tremor
+  -DSTX_BENCH_STB_SOURCE=/absolute/external/stb_vorbis.c
 cmake --build .build/stx-perf --parallel 4
 ```
 
@@ -64,18 +62,15 @@ Sources stay external and never enter the shipping library. Pinned references:
 - stb v1.22 from miniaudio commit `f40cf03f80cdb7e741d43e53b7e706e8c1394bcf`,
   `https://raw.githubusercontent.com/mackron/miniaudio/f40cf03f80cdb7e741d43e53b7e706e8c1394bcf/extras/stb_vorbis.c`
 
-- Tremor `https://gitlab.xiph.org/xiph/tremor.git`, commit `820fb3237ea81af44c9cc468c8b4e20128e3e5ad`.
-- libvorbis 1.3.7 / libogg 1.3.6 here; record actual Windows package versions.
 
 The native harness measures memory-fed decoding, constructor through EOF,
 excluding destruction. First-PCM time includes setup, transport and initial audio
 work; remaining time is the rest of that stream, not setup alone. Input loading,
 process startup, CSV output and result-vector allocation are outside timing.
 It does sparse output probes, not a complete PCM comparison. Correctness comes
-from the separate differential tests. Tremor emits int16, the others planar float;
-report that conversion/precision difference rather than pretending equal work.
-Do not rank unsupported or numerically incorrect oracle cases as performance wins.
-`docs/VALIDATION.md` records existing stb/Tremor disagreements.
+from the separate expected-output check (`tools/expected_pcm.py`). Do not rank
+unsupported or numerically incorrect stb cases as performance wins.
+`docs/VALIDATION.md` records existing stb disagreements.
 
 ## Profile, inspect, optimize
 
@@ -104,10 +99,11 @@ meaningful change at a time. Keep native Windows findings distinct from CI.
 
 ## Gates and return packet
 
-- All four CTest tests, differential corpus including floor0, residues0/1/2,
-  multichannel/chains/format changes, malformed input/resource tests.
+- All CTest tests, the expected-output check (`tools/expected_pcm.py`: floor0,
+  residues0/1/2, multichannel, chains and format changes), malformed
+  input/resource tests.
 - Direct IMDCT definition error <1e-9 absolute; scalar vs SIMD <1e-12 double.
-  PCM vs libvorbis <= `2e-6 + 2e-6*abs(reference)`; exact counts required.
+  PCM exactly the expected hashes, with exact counts.
 - ASan/UBSan + targeted bits/Huffman/setup/packet/decoder fuzzing where supported;
   report Windows sanitizer limitations, and carry the change through Linux CI.
 - Source review of every authored implementation/test/tool against house style.

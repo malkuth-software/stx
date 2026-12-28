@@ -10,13 +10,12 @@ the bin, sign and scale mapping from the BFFT BODFT it replaced on
 ## PCM check
 
 `check_pcm.py` decodes each input with the candidate decoder
-(`<build>/stx_vorbis_decode`, automatic synthesis), a baseline decoder
-(`--baseline`, with `--scalar` when `--baseline-scalar`) and the libvorbis
-oracle (`<build>/stx_vorbis_reference`, so the build needs
-`-DSTX_VORBIS_REFERENCE=ON`). Every sample must be finite, and within
-`2e-6 + 2e-6 |reference|` of the oracle and of the baseline. It writes
-`pcm.json` (largest errors, values changed, byte identity with the
-baseline). The stx-vorbis workflow runs it against the same build's
+(`<build>/stx_vorbis_decode`, automatic synthesis) and a baseline decoder
+(`--baseline`, with `--scalar` when `--baseline-scalar`). Every sample must
+be finite, and within `2e-6 + 2e-6 |baseline|` of the baseline. It writes
+`pcm.json` (largest error, values changed, byte identity with the baseline).
+The exact output is checked by `tools/expected_pcm.py` against checked-in
+hashes. The stx-vorbis workflow runs it against the same build's
 explicit scalar decoder:
 
 ```sh

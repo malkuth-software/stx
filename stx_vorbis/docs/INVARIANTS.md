@@ -56,12 +56,11 @@ No fast-math or contraction is enabled. Scalar and SIMD operation order matches.
 The tests require `1e-12` absolute scalar/SIMD transform agreement and `1e-9`
 absolute agreement with the direct definition for their bounded test spectra.
 
-The generated libvorbis differential acceptance bound is
-`2e-6 + 2e-6 * abs(reference_sample)` for float32 output, with exact sample counts.
-Historical floor-0 material is separately reported because libvorbis/FFmpeg use
-float approximations where this implementation retains doubles. int16 conversion
-has an explicit saturation/rounding contract; Tremor is an independent fixed-point
-comparison, not a bit-exact specification of that rounding.
+The float32 output is exact: every checked-in input decodes to the sample count
+and SHA-256 recorded in `tests/expected_pcm.json`, on every OS and architecture
+(`tools/expected_pcm.py`). Historical floor-0 material is separately reported
+because other decoders use float approximations where this implementation
+retains doubles. int16 conversion has an explicit saturation/rounding contract.
 
 ## House-style review scope
 

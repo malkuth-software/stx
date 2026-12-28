@@ -162,14 +162,14 @@ evidence. Existing shipping-code fuzz stages remain enabled.
 
 ## Reproduce
 
-From GUI.Forms root, with the toolchain and libvorbis oracle dependencies in
-`docs/SHADOW_X86_HANDOFF.md` available:
+From GUI.Forms root, with the toolchain in `docs/SHADOW_X86_HANDOFF.md`
+available:
 
 ```text
 cmake -S stx_vorbis/bench/bfft -B .build/stx-bfft -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_COMPILER=clang++ -DBFFT_SOURCE=/absolute/path/to/pinned/bfft
 cmake --build .build/stx-bfft --parallel 4
 ctest --test-dir .build/stx-bfft --output-on-failure
-python stx_vorbis/tools/differential.py --build .build/stx-bfft --work .build/stx-bfft-differential
+python stx_vorbis/tools/expected_pcm.py check --build .build/stx-bfft --work .build/stx-bfft-expected-pcm
 python stx_vorbis/bench/run.py --build .build/stx-bfft --input stx_vorbis/bench/corpus/stereo-10s.ogg stx_vorbis/bench/corpus/surround-10s.ogg --output .build/stx-bfft-timings --modes automatic --iterations 21 --warmups 3 --rounds 3 --compiler clang++ --label bodft
 ```
 
