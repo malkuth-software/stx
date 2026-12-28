@@ -1,5 +1,6 @@
 #include "synthesis.hpp"
 #include "restrict.hpp"
+#include <stxlib/math.hpp>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -55,20 +56,22 @@ void prepare_transform(Transform& transform, const std::uint32_t block) {
     for (std::uint32_t width = 2; width <= size; width *= 2) {
         const std::uint32_t half = width / 2;
         for (std::uint32_t index = 0; index < half; ++index) {
-            const double angle = 2 * std::numbers::pi * index / width;
-            transform.cosine[half - 1 + index] = std::cos(angle);
-            transform.sine[half - 1 + index] = std::sin(angle);
+            // The angle 2 pi index / width as a fraction of pi, exact (width is
+            // a power of two), through STXlib's half-turn kernels.
+            const double turns = 2.0 * index / width;
+            transform.cosine[half - 1 + index] = stxlib::math::cospi(turns);
+            transform.sine[half - 1 + index] = stxlib::math::sinpi(turns);
         }
     }
     transform.pre_cosine.resize(block / 2); transform.pre_sine.resize(block / 2);
     transform.post_cosine.resize(block); transform.post_sine.resize(block);
     for (std::uint32_t index = 0; index < block / 2; ++index) {
-        const double angle = std::numbers::pi * index / block;
-        transform.pre_cosine[index] = std::cos(angle); transform.pre_sine[index] = std::sin(angle);
+        const double turns = static_cast<double>(index) / block;
+        transform.pre_cosine[index] = stxlib::math::cospi(turns); transform.pre_sine[index] = stxlib::math::sinpi(turns);
     }
     for (std::uint32_t index = 0; index < block; ++index) {
-        const double angle = std::numbers::pi * (index + block / 4 + 0.5) / block;
-        transform.post_cosine[index] = std::cos(angle); transform.post_sine[index] = std::sin(angle);
+        const double turns = (index + block / 4 + 0.5) / block;
+        transform.post_cosine[index] = stxlib::math::cospi(turns); transform.post_sine[index] = stxlib::math::sinpi(turns);
     }
     prepare_window(transform, block);
 }
@@ -76,8 +79,9 @@ void prepare_window(Transform& transform, const std::uint32_t block) {
     transform.block = block;
     transform.window.resize(block / 2);
     for (std::uint32_t index = 0; index < block / 2; ++index) {
-        const double inner = std::sin(std::numbers::pi * (static_cast<double>(index) + 0.5) / block);
-        transform.window[index] = std::sin(0.5 * std::numbers::pi * inner * inner);
+        // sin(pi/2 sin^2(pi (index + 1/2) / block)), both as fractions of pi.
+        const double inner = stxlib::math::sinpi((static_cast<double>(index) + 0.5) / block);
+        transform.window[index] = stxlib::math::sinpi(0.5 * inner * inner);
     }
 }
 namespace {

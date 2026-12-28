@@ -1,4 +1,5 @@
 #include "setup.hpp"
+#include <stxlib/math.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -98,8 +99,8 @@ void parse_book(Codebook& book, BitReader& reader, const Limits& limits,
     }
 }
 double bark(const double frequency) noexcept {
-    const double result = 13.1 * std::atan(0.00074 * frequency)
-        + 2.24 * std::atan(1.85e-8 * frequency * frequency) + 0.0001 * frequency;
+    const double result = 13.1 * stxlib::math::atan(0.00074 * frequency)
+        + 2.24 * stxlib::math::atan(1.85e-8 * frequency * frequency) + 0.0001 * frequency;
     return result;
 }
 void prepare_bark(std::pmr::vector<double>& destination, const Floor& floor, const std::uint32_t block) {
@@ -110,7 +111,7 @@ void prepare_bark(std::pmr::vector<double>& destination, const Floor& floor, con
         const double frequency = static_cast<double>(floor.rate) * index / (2 * count);
         const double mapped = std::floor(bark(frequency) * scale);
         const double bin = std::min(mapped, static_cast<double>(floor.bark_size - 1));
-        destination[index] = 2 * std::cos(std::numbers::pi * bin / floor.bark_size);
+        destination[index] = 2 * stxlib::math::cospi(bin / floor.bark_size);
     }
 }
 void parse_floor(Floor& floor, BitReader& reader, const Setup& setup) {
@@ -371,6 +372,7 @@ void parse_setup(Setup& setup, const std::span<const std::uint8_t> packet, const
         }
     }
     for (std::uint32_t index = 0; index < 256; ++index)
-        setup.inverse_db[index] = std::exp((static_cast<double>(index) - 255) * (140.0 / 256.0) * (std::log(10.0) / 20.0));
+        setup.inverse_db[index] =
+            stxlib::math::exp((static_cast<double>(index) - 255) * (140.0 / 256.0) * (stxlib::math::log(10.0) / 20.0));
 }
 } // namespace stx_vorbis::detail

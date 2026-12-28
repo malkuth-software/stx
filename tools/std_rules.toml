@@ -18,3 +18,19 @@ disable = ["regex", "rand", "strtok", "strerror", "broken-down-time", "clock", "
 # (TypeIndex in tools/check_stxc_smells.py) does not read as an integer or
 # an enum: a floating value, or one whose type it cannot tell; the replacement is stxlib/numeric_text.hpp, and
 # each display site needs the format a person should see.
+
+# host-transcendental (stx_vorbis, 2026-12-28): the decoder's tables and
+# curves come from STXlib's owned functions, whose bits are the same on every
+# architecture and C library, so its scalar output is the same bits
+# everywhere (stx_vorbis/tools/expected_pcm.py checks that exactly). A
+# <cmath> transcendental there would bring back the host libm's rounding.
+# std::sqrt is correctly rounded everywhere and stays allowed.
+# tools/test_std_rules_host_transcendental.py is its negative control.
+[[rules]]
+id = "host-transcendental"
+what = "a <cmath> transcendental: its result differs between C libraries"
+instead = "stxlib::math (include/stxlib/math.hpp; sinpi/cospi for a fraction of pi)"
+calls = ["sin", "cos", "tan", "asin", "acos", "atan", "atan2", "sinh", "cosh", "tanh", "asinh", "acosh", "atanh", "exp", "exp2", "expm1", "log", "log2", "log10", "log1p", "pow", "cbrt", "hypot", "erf", "erfc", "tgamma", "lgamma", "sinf", "cosf", "tanf", "asinf", "acosf", "atanf", "atan2f", "sinhf", "coshf", "tanhf", "asinhf", "acoshf", "atanhf", "expf", "exp2f", "expm1f", "logf", "log2f", "log10f", "log1pf", "powf", "cbrtf", "hypotf", "erff", "erfcf", "tgammaf", "lgammaf", "sinl", "cosl", "tanl", "expl", "logl", "powl", "atanl"]
+
+[rule_paths]
+"host-transcendental" = ["stx_vorbis/src/*", "stx_vorbis/include/*"]
