@@ -243,6 +243,9 @@ jobs:
           test -f "$prefix/share/licenses/stx_skia/LICENSE-Skia"
           cmake -S stx_skia/tests/installed -B .build/root-installed-skia -G Ninja -DCMAKE_CXX_COMPILER="${CXX:-clang++}"             -DCMAKE_BUILD_TYPE=Release -DCMAKE_PREFIX_PATH="$prefix"
           cmake --build .build/root-installed-skia
+          # The installed programs load the prefix's shared libraries
+          # (stxlib_state's, on Windows a DLL found on PATH, not beside them).
+          export PATH="$prefix/bin:$PATH"
           # A program that does not start prints nothing and exits 127 in
           # Git Bash: on a failure, its imports and cmd's own exit status.
           for program in consumer swizzle_only; do
