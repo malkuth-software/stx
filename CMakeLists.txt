@@ -65,6 +65,16 @@ if(STX_WITH_STXLIB)
     include(cmake/Stxlib.cmake)
 endif()
 
+# The web build's test programs (cmake/emscripten.cmake, tools/web_ci.sh) run
+# under Node: Node's file system in place of Emscripten's (the corpus tests
+# read their files), memory that grows, an exit code at exit, and STXlib's
+# thread stack size on the main thread (Emscripten's default is 64 KiB, with
+# no guard). stx_skia sets the first three itself as well.
+if(EMSCRIPTEN AND STX_BUILD_TESTS)
+    add_link_options("SHELL:-s NODERAWFS=1" "SHELL:-s ALLOW_MEMORY_GROWTH=1" "SHELL:-s EXIT_RUNTIME=1"
+                     "SHELL:-s STACK_SIZE=4194304")
+endif()
+
 # Address and undefined-behaviour sanitizers on every stx package and test
 # this root adds (not on STXlib, added above with its own runtime). The
 # packages' own tests are only a gate for memory errors when they run

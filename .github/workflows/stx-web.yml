@@ -1,0 +1,45 @@
+name: stx web (wasm32)
+# stx for wasm32, as GUI.Forms' browser host builds it (gui_forms web.yml and
+# cmake/emscripten.cmake, mirrored in cmake/emscripten.cmake here): emsdk at
+# the pinned release, the root with STXlib at stxlib.lock and every package
+# but stx_vorbis, built, and every test run under Node. A wasm32 break
+# (1cf6fb8: stx_skia stopped compiling for the browser host, seen first by
+# GUI.Forms) now fails stx's own CI. The steps are tools/web_ci.sh.
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: stx-web-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+env:
+  BUILD_JOBS: '4'
+jobs:
+  web:
+    name: stx web (Emscripten, Node)
+    # The self-hosted NUC (org variable LINUX_X64_RUNNER) for a same-repository
+    # event, GitHub's ubuntu-24.04 for a fork's pull request.
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.LINUX_X64_RUNNER || 'ubuntu-24.04' }}
+    timeout-minutes: 60
+    env:
+      EMSDK_PYTHON: /usr/bin/python3
+    steps:
+      - uses: actions/checkout@v4
+      - name: Read the pinned emsdk release
+        id: emsdk
+        run: echo "version=$(sed -n 's/^set(STX_EMSDK_VERSION "\([0-9.]*\)".*$/\1/p' cmake/emscripten.cmake)" >> "$GITHUB_OUTPUT"
+      # The key GUI.Forms' web.yml uses, so either repository's run fills it.
+      - uses: actions/cache@v4
+        with:
+          path: emsdk
+          key: emsdk-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.emsdk.outputs.version }}
+      - name: Install Ninja
+        run: sudo apt-get install -y --no-install-recommends ninja-build
+      - name: Install emsdk
+        run: sh tools/web_ci.sh emsdk "$GITHUB_WORKSPACE/emsdk"
+      - name: Build and test stx for wasm32
+        run: sh tools/web_ci.sh test "$GITHUB_WORKSPACE/emsdk" "$GITHUB_WORKSPACE/.build/web"
