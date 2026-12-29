@@ -1772,6 +1772,25 @@ bool check_device_limits() {
                            kernels::GeneratorStatus::invalid;
     passed = passed && kernels::drrect_coverage(doubled, outer, SkRRect(), area, roomy) ==
                            kernels::GeneratorStatus::invalid;
+    // A rounded rectangle, a stroked line and a hairline past the limit, and
+    // each just inside it (the controls: taken).
+    for (std::size_t index = 0U; index < reaches.size(); ++index) {
+        const SkRRect tall = SkRRect::MakeRectXY(SkRect::MakeLTRB(0.0F, 0.0F, 30.0F, reaches[index]), 4.0F, 4.0F);
+        const kernels::GeneratorStatus rounded =
+            kernels::rrect_coverage(doubled, tall, kernels::Edges::antialiased, area, roomy);
+        passed = passed && (index == 0U ? rounded == kernels::GeneratorStatus::invalid
+                                        : rounded != kernels::GeneratorStatus::invalid);
+        const SkPoint from = SkPoint::Make(0.0F, 0.0F);
+        const SkPoint to = SkPoint::Make(0.0F, reaches[index]);
+        const kernels::GeneratorStatus stroked =
+            kernels::line_coverage(doubled, from, to, 2.0F, SkPaint::kButt_Cap, area, roomy);
+        passed = passed && (index == 0U ? stroked == kernels::GeneratorStatus::invalid
+                                        : stroked != kernels::GeneratorStatus::invalid);
+        const kernels::GeneratorStatus hairline =
+            kernels::line_coverage(doubled, from, to, 0.0F, SkPaint::kButt_Cap, area, roomy);
+        passed = passed && (index == 0U ? hairline == kernels::GeneratorStatus::invalid
+                                        : hairline != kernels::GeneratorStatus::invalid);
+    }
     if (!passed) std::puts("device limits: a converter was handed a point past the device limit");
     return passed;
 }

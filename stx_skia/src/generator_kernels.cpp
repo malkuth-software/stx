@@ -361,10 +361,12 @@ private:
     blit::CoverageStream& stream_;
 };
 
-// Scan converts `raw` into the scratch over `area` (checked by the caller).
-// With a stream, into it.
-GeneratorStatus fill_raw(const SkPathRaw& raw, const Edges edges, const SkIRect& area, CoverageScratch& scratch,
+// Scan converts `path` into the scratch over `area` (checked by the caller).
+// With a stream, into it. The converters take only an admitted DevicePath,
+// so no point past device_coordinate_limit reaches their fixed-point casts.
+GeneratorStatus fill_raw(const DevicePath& path, const Edges edges, const SkIRect& area, CoverageScratch& scratch,
                          blit::CoverageStream* const stream = nullptr) {
+    const SkPathRaw raw = GeneratorAccess::raw(path);
     if (!raw.isInverseFillType()) {
         const SkIRect reach = raw.bounds().roundOut().makeOutset(1, 1);
         if (!SkIRect::Intersects(reach, area)) {
@@ -518,8 +520,9 @@ StraightKind straight_kind(const WholeRows& outer, const WholeRows* const inner,
 
 // Rows [top, bottom) of `area` cleared and scan converted, the converter
 // clipped to them.
-void convert_band(const SkPathRaw& raw, const Edges edges, const SkIRect& area, std::uint8_t* const rows,
+void convert_band(const DevicePath& path, const Edges edges, const SkIRect& area, std::uint8_t* const rows,
                   const std::int64_t top, const std::int64_t bottom, CoverageScratch& scratch) {
+    const SkPathRaw raw = GeneratorAccess::raw(path);
     const SkIRect band = SkIRect::MakeLTRB(area.fLeft, static_cast<std::int32_t>(top), area.fRight,
                                            static_cast<std::int32_t>(bottom));
     SkRasterClip clip;
@@ -535,12 +538,12 @@ void convert_band(const SkPathRaw& raw, const Edges edges, const SkIRect& area, 
     }
 }
 
-// `raw` (`outer` less `inner`, inner inside outer or none) over `area`:
+// `path` (`outer` less `inner`, inner inside outer or none) over `area`:
 // straight rows as runs, each band of corner rows scan converted.
-GeneratorStatus fill_whole_rows(const SkPathRaw& raw, const Edges edges, const WholeRows& outer,
+GeneratorStatus fill_whole_rows(const DevicePath& path, const Edges edges, const WholeRows& outer,
                                 const WholeRows* const inner, const SkIRect& area, CoverageScratch& scratch,
                                 blit::CoverageStream* const stream = nullptr) {
-    const SkIRect reach = raw.bounds().roundOut().makeOutset(1, 1);
+    const SkIRect reach = path.bounds().roundOut().makeOutset(1, 1);
     if (!SkIRect::Intersects(reach, area)) {
         clear_view(scratch);
         return GeneratorStatus::nothing;
@@ -549,7 +552,7 @@ GeneratorStatus fill_whole_rows(const SkPathRaw& raw, const Edges edges, const W
     // them: one conversion of the whole shape costs less than the rows
     // written apart and the corner bands converted each on its own (every
     // band builds and walks the shape's edges again).
-    if (stream != nullptr) return fill_raw(raw, edges, area, scratch, stream);
+    if (stream != nullptr) return fill_raw(path, edges, area, scratch, stream);
     std::uint8_t* const rows = begin_coverage_rows(scratch, area);
     const std::size_t row_bytes = static_cast<std::size_t>(area_width(area));
     const std::int64_t first = area.fTop;
@@ -563,7 +566,7 @@ GeneratorStatus fill_whole_rows(const SkPathRaw& raw, const Edges edges, const W
             band_top = std::min(band_top, y);
             continue;
         }
-        if (band_top < y) convert_band(raw, edges, area, rows, band_top, y, scratch);
+        if (band_top < y) convert_band(path, edges, area, rows, band_top, y, scratch);
         band_top = end;
         std::uint8_t* const row = rows + static_cast<std::size_t>(y - first) * row_bytes;
         const std::size_t kind = static_cast<std::size_t>(straight_kind(outer, inner, y));
@@ -575,7 +578,7 @@ GeneratorStatus fill_whole_rows(const SkPathRaw& raw, const Edges edges, const W
         write_straight_row(row, area, outer, inner, y);
         made[kind] = row;
     }
-    if (band_top < end) convert_band(raw, edges, area, rows, band_top, end, scratch);
+    if (band_top < end) convert_band(path, edges, area, rows, band_top, end, scratch);
     GeneratorAccess::order_spans(scratch);
     return GeneratorStatus::written;
 }
@@ -1065,15 +1068,20 @@ GeneratorStatus rrect_coverage(const DeviceMap& map, const SkRRect& rrect, const
         clear_view(scratch);
         return GeneratorStatus::nothing;
     }
-    const SkPathRawShapes::RRect raw(*device);
+    const SkPathRawShapes::RRect outline(*device);
+    // The device outline passes the converters' admission like any path, so
+    // a map that sends the rectangle past device_coordinate_limit is refused.
+    const std::optional<DevicePath> admitted = GeneratorAccess::admit(outline);
+    if (!admitted.has_value()) return GeneratorStatus::invalid;
+    const DevicePath& device_outline = *admitted;
     // Hard edges take the runs on a rectangle only: the aliased converter
     // clipped to a band builds a corner's edges another way (it chops the
     // conic against the clip), so its corner rows may differ by a pixel.
     const std::optional<WholeRows> rows = whole_rows(*device);
     if (rows.has_value() && (edges == Edges::antialiased || (*device).isRect())) {
-        return fill_whole_rows(raw, edges, *rows, nullptr, area, scratch, stream);
+        return fill_whole_rows(device_outline, edges, *rows, nullptr, area, scratch, stream);
     }
-    const GeneratorStatus status = fill_raw(raw, edges, area, scratch, stream);
+    const GeneratorStatus status = fill_raw(device_outline, edges, area, scratch, stream);
     return status;
 }
 
@@ -1105,11 +1113,11 @@ GeneratorStatus drrect_coverage(const DeviceMap& map, const SkRRect& outer, cons
         const SkPathRawShapes::RRect outline(*device_outer);
         const std::optional<DevicePath> admitted = GeneratorAccess::admit(outline);
         if (!admitted.has_value()) return GeneratorStatus::invalid;
-        const SkPathRaw raw = GeneratorAccess::raw(*admitted);
+        const DevicePath& device_outline = *admitted;
         if (outer_rows.has_value()) {
-            return fill_whole_rows(raw, Edges::antialiased, *outer_rows, nullptr, area, scratch, stream);
+            return fill_whole_rows(device_outline, Edges::antialiased, *outer_rows, nullptr, area, scratch, stream);
         }
-        const GeneratorStatus status = fill_raw(raw, Edges::antialiased, area, scratch, stream);
+        const GeneratorStatus status = fill_raw(device_outline, Edges::antialiased, area, scratch, stream);
         return status;
     }
     const SkPathRawShapes::RRect outer_raw(*device_outer, SkPathDirection::kCW);
@@ -1127,12 +1135,12 @@ GeneratorStatus drrect_coverage(const DeviceMap& map, const SkRRect& outer, cons
     };
     const std::optional<DevicePath> admitted = GeneratorAccess::admit(pair);
     if (!admitted.has_value()) return GeneratorStatus::invalid;
-    const SkPathRaw raw = GeneratorAccess::raw(*admitted);
+    const DevicePath& device_pair = *admitted;
     const std::optional<WholeRows> inner_rows = whole_rows(*device_inner);
     if (outer_rows.has_value() && inner_rows.has_value() && rows_within(*inner_rows, *outer_rows)) {
-        return fill_whole_rows(raw, Edges::antialiased, *outer_rows, &*inner_rows, area, scratch, stream);
+        return fill_whole_rows(device_pair, Edges::antialiased, *outer_rows, &*inner_rows, area, scratch, stream);
     }
-    const GeneratorStatus status = fill_raw(raw, Edges::antialiased, area, scratch, stream);
+    const GeneratorStatus status = fill_raw(device_pair, Edges::antialiased, area, scratch, stream);
     return status;
 }
 
@@ -1161,8 +1169,13 @@ GeneratorStatus line_coverage(const DeviceMap& map, const SkPoint from, const Sk
         return GeneratorStatus::invalid;
     }
     if (width == 0.0F) {
-        // The device hairline.
+        // The device hairline; its ends are admitted as an outline's points
+        // are, so the hairline's fixed-point steps never meet a coordinate
+        // past device_coordinate_limit.
         const std::array<SkPoint, 2> ends{mapped_point(map, from), mapped_point(map, to)};
+        for (const SkPoint& end : ends) {
+            if (!admitted_coordinate(end.fX) || !admitted_coordinate(end.fY)) return GeneratorStatus::invalid;
+        }
         const SkIRect reach = SkRect::BoundsOrEmpty(SkSpan<const SkPoint>(ends.data(), ends.size()))
                                   .roundOut()
                                   .makeOutset(2, 2);
@@ -1200,10 +1213,9 @@ GeneratorStatus line_coverage(const DeviceMap& map, const SkPoint from, const Sk
         clear_view(scratch);
         return GeneratorStatus::nothing;
     }
-    for (const SkPoint& point : (*raw).points()) {
-        if (!point.isFinite()) return GeneratorStatus::invalid;
-    }
-    const GeneratorStatus status = fill_raw(*raw, Edges::antialiased, area, scratch, into);
+    const std::optional<DevicePath> admitted = GeneratorAccess::admit(*raw);
+    if (!admitted.has_value()) return GeneratorStatus::invalid;
+    const GeneratorStatus status = fill_raw(*admitted, Edges::antialiased, area, scratch, into);
     return status;
 }
 
@@ -1252,7 +1264,7 @@ GeneratorStatus path_coverage(const DevicePath& path, const Edges edges, const S
         clear_view(scratch);
         return GeneratorStatus::nothing;
     }
-    const GeneratorStatus status = fill_raw(raw, edges, area, scratch, stream);
+    const GeneratorStatus status = fill_raw(path, edges, area, scratch, stream);
     return status;
 }
 
