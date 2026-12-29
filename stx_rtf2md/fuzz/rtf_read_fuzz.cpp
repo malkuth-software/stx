@@ -10,7 +10,9 @@
 #include "stx_rtf2md/markdown.hpp"
 #include "stx_rtf2md/rtf.hpp"
 
+#include <array>
 #include <cstddef>
+#include <cstdio>
 #include <cstdint>
 #include <cstdlib>
 #include <span>
@@ -75,7 +77,89 @@ extern "C" int LLVMFuzzerTestOneInput(const std::uint8_t* data, std::size_t size
 }
 
 #if defined(STX_RTF2MD_FUZZ_STANDALONE)
+namespace {
+
+// The forbidden-character class (3a1ade7: a control character in a
+// hyperlink's field instruction, found by GUI.Forms' RTF fuzzer, built a
+// link outside normal form). Every character normal form forbids, and its
+// neighbours, is put at every place the reader copies text from, in every
+// spelling RTF has for it: a raw byte, a \'xx escape and a \uN escape. Each
+// input goes through the fuzz entry, which aborts on invalid_document or a
+// document outside normal form.
+constexpr std::array<int, 12> forbidden_scalars{{0x00, 0x01, 0x08, 0x0B, 0x0C, 0x1A, 0x1F, 0x7F, 0x85, 0x2028,
+                                                 0x2029, 0xFEFF}};
+
+// The places the reader copies text from; '@' is where the character goes.
+constexpr std::array<const char*, 7> sites{{
+    "{\\rtf1 a@b\\par}",
+    "{\\rtf1 {\\field{\\*\\fldinst HYPERLINK \"https://e@x.org\"}{\\fldrslt link}}\\par}",
+    "{\\rtf1 {\\field{\\*\\fldinst HYPERLINK \"u\"}{\\fldrslt li@nk}}\\par}",
+    "{\\rtf1 {\\field{\\*\\fldinst HYPERLINK \\\\l \"an@chor\"}{\\fldrslt link}}\\par}",
+    "{\\rtf1{\\stylesheet{\\s1 heading 1;}}\\s1 H@\\par}",
+    "{\\rtf1{\\stylesheet{\\s2 Code;}}\\s2 co@de\\line x\\par}",
+    "{\\rtf1{\\*\\listtable{\\list{\\listlevel\\levelnfc23}\\listid1}}{\\*\\listoverridetable{\\listoverride"
+    "\\listid1\\ls1}}\\ls1 it@em\\par}",
+}};
+
+// The scalar spelled as RTF: `form` 0 a raw byte (scalars below 0x80 only),
+// 1 a \'xx escape (below 0x100), 2 a \uN escape with a '?' fallback.
+bool spelled(int scalar, int form, std::string& out) {
+    out.clear();
+    if (form == 0) {
+        if (scalar >= 0x80) return false;
+        out.push_back(static_cast<char>(scalar));
+        return true;
+    }
+    char buffer[24] = {};
+    if (form == 1) {
+        if (scalar >= 0x100) return false;
+        std::snprintf(buffer, sizeof(buffer), "\\'%02x", scalar);
+    } else {
+        const int signed16 = scalar > 32767 ? scalar - 65536 : scalar;
+        std::snprintf(buffer, sizeof(buffer), "\\u%d?", signed16);
+    }
+    out.assign(buffer);
+    return true;
+}
+
+void sweep_forbidden_characters() {
+    std::string spelling;
+    std::string input;
+    for (const char* const site : sites) {
+        const std::string text(site);
+        const std::size_t at = text.find('@');
+        if (at == std::string::npos) std::abort();
+        for (const int scalar : forbidden_scalars) {
+            for (int form = 0; form < 3; ++form) {
+                if (!spelled(scalar, form, spelling)) continue;
+                input = text.substr(0, at) + spelling + text.substr(at + 1U);
+                LLVMFuzzerTestOneInput(reinterpret_cast<const std::uint8_t*>(input.data()), input.size());
+            }
+        }
+    }
+}
+
+// Negative control: normal form sees a forbidden character put into run
+// text after the read, so the sweep's check is not vacuous.
+void forbidden_character_control() {
+    Limits limits{};
+    RtfReader reader{limits};
+    Document document{};
+    LossReport loss{};
+    const std::string input = "{\\rtf1 abc\\par}";
+    const std::span<const std::byte> rtf(reinterpret_cast<const std::byte*>(input.data()), input.size());
+    const Result result = reader.read(rtf, document, loss);
+    require(result.status == Status::ok && !document.text.empty());
+    require(check_normal_form(document).violation == NormalFormViolation::none);
+    document.text[0] = '\x01';
+    require(check_normal_form(document).violation == NormalFormViolation::forbidden_character);
+}
+
+} // namespace
+
 int main() {
+    forbidden_character_control();
+    sweep_forbidden_characters();
     // Fixed inputs exercising the subset, then every prefix of the longest.
     const char* const inputs[] = {
         "{\\rtf1\\ansi{\\fonttbl{\\f0 Arial;}{\\f1\\fmodern Courier New;}}{\\colortbl;\\red1\\green2\\blue3;}"

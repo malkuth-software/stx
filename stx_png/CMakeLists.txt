@@ -45,6 +45,12 @@ if(STX_PNG_TESTS)
     add_executable(stx_png_decoder_tests tests/png_decoder_tests.cpp)
     target_link_libraries(stx_png_decoder_tests PRIVATE stx_png::stx_png)
     add_test(NAME stx_png_decoder_tests COMMAND stx_png_decoder_tests)
+    # Every truncation, header, CRC and leading-data bit flip of seeds of every
+    # colour type, through all four entry points (ported from gui_forms_tests'
+    # PNG malformed sweep).
+    add_executable(stx_png_malformed_sweep_tests tests/malformed_sweep.cpp)
+    target_link_libraries(stx_png_malformed_sweep_tests PRIVATE stx_png::stx_png)
+    add_test(NAME stx_png_malformed_sweep_tests COMMAND stx_png_malformed_sweep_tests)
     add_executable(stx_png_decode_fuzz_tests fuzz/png_decode_fuzz.cpp)
     target_link_libraries(stx_png_decode_fuzz_tests PRIVATE stx_png::stx_png)
     target_compile_definitions(stx_png_decode_fuzz_tests PRIVATE STX_PNG_FUZZ_STANDALONE=1)

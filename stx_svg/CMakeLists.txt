@@ -68,6 +68,13 @@ if(STX_SVG_TESTS)
     target_link_libraries(stx_svg_tests PRIVATE stx_svg stxlib::algorithms)
     target_compile_options(stx_svg_tests PRIVATE ${_stx_svg_warnings})
     add_test(NAME stx_svg_tests COMMAND stx_svg_tests)
+    # The corpus's drawing bytes against digests recorded once and checked in:
+    # the same on every architecture. Until the file is recorded
+    # (stx_svg_tests --record tests/svg_corpus_digests.txt) there is no entry.
+    if(EXISTS ${CMAKE_CURRENT_SOURCE_DIR}/tests/svg_corpus_digests.txt)
+        add_test(NAME stx_svg_corpus_digests COMMAND stx_svg_tests --digests
+                 ${CMAKE_CURRENT_SOURCE_DIR}/tests/svg_corpus_digests.txt)
+    endif()
     add_executable(stx_svg_read_fuzz_tests fuzz/svg_read_fuzz.cpp)
     target_link_libraries(stx_svg_read_fuzz_tests PRIVATE stx_svg stxlib::algorithms)
     target_compile_definitions(stx_svg_read_fuzz_tests PRIVATE STX_SVG_FUZZ_STANDALONE=1)

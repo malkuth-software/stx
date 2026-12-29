@@ -9,10 +9,13 @@
 #include "stx_svg/reader.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -1129,7 +1132,202 @@ void test_text_selection_is_independent() {
     }
 }
 
-int main() {
+// The class: the reader's output depends on its input alone, and every
+// input either refuses by a name other than internal or gives a drawing
+// that Drawing::open accepts (the counting and writing walks agree, the
+// layout is canonical, every index in range). The robustness battery in
+// GUI.Forms (its stock icon generator under ASan) found a reader defect
+// that a read of any file shows to a sanitizer (d38d040); this sweep reads
+// a corpus that reaches every element family the reader writes, every
+// prefix of each file and each file with one byte deleted, so the
+// sanitized run of this program meets every exit of the reader. Each read
+// is made over a heap that was just filled with a pattern and given back,
+// so a block byte the reader leaves unwritten shows as a difference from
+// the first read. Negative controls: a changed byte is seen by the
+// comparison, a damaged drawing is refused by adopt.
+constexpr std::array<std::string_view, 7> robustness_corpus{{
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' width='48' height='48'>"
+    "<rect x='2' y='3' width='10' height='5' rx='1' fill='#ff0000'/>"
+    "<circle cx='12' cy='12' r='4' fill='none' stroke='blue' stroke-width='2' stroke-dasharray='1 2'/>"
+    "<ellipse cx='3' cy='4' rx='2' ry='1'/><path d='M0 0 L 10 0 Q 12 4 10 10 C 8 12 2 12 0 10 A 3 3 0 0 1 0 0 Z'"
+    " fill-rule='evenodd' fill='rgb(0, 128, 0)'/><line x1='0' y1='0' x2='5' y2='5' stroke='black'"
+    " stroke-linecap='round' stroke-linejoin='bevel'/><polyline points='0,0 4,0 4,4'/>"
+    "<polygon points='0,0 4,0 4,4'/></svg>",
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'>"
+    "<style>.a{fill:#00ff00} #b{fill:#0000ff} rect{fill:#111111} g > rect{fill:red} @media x{a{}}</style>"
+    "<g fill='#ffffff' transform='translate(1 2) rotate(30) scale(2)'><rect class='a' width='1' height='1'/>"
+    "<rect id='b' class='a' width='1' height='1'/><rect class='a' style='fill:#123456;opacity:.5' width='1'"
+    " height='1'/></g></svg>",
+    "<svg xmlns='http://www.w3.org/2000/svg' xmlns:xlink='http://www.w3.org/1999/xlink' viewBox='0 0 10 10'>"
+    "<defs><path id='p' d='M0 0 H 4 V 4 Z' fill='currentColor'/><symbol id='s' viewBox='0 0 2 2'>"
+    "<rect width='2' height='2'/></symbol></defs><use href='#p'/><use xlink:href='#p' x='5'"
+    " style='color:#ff0000'/><use href='#s' width='4' height='4'/>"
+    "<rect width='1' height='1' fill='var(--accent, #3366cc)'/></svg>",
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'>"
+    "<linearGradient id='base'><stop offset='0' stop-color='#ff0000'/><stop offset='100%' stop-color='#0000ff'"
+    " stop-opacity='0.5'/></linearGradient><linearGradient id='g' href='#base' x2='0' y2='1'"
+    " spreadMethod='repeat'/><radialGradient id='r' cx='.5' cy='.5' r='.5' href='#base'/>"
+    "<rect x='2' y='2' width='4' height='8' fill='url(#g)'/><circle r='3' fill='url(#r)'"
+    " stroke='url(#g)'/></svg>",
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'>"
+    "<clipPath id='c'><circle cx='5' cy='5' r='3'/><rect width='2' height='2'/></clipPath>"
+    "<g clip-path='url(#c)' opacity='0.5'><rect width='10' height='10'/></g>"
+    "<rect width='3' height='3' fill='red' stroke='blue' opacity='0.25'/>"
+    "<text x='1' y='2'>dropped</text><image href='a.png'/></svg>",
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'>"
+    "<mask id='m'><rect width='10' height='5' fill='white'/></mask>"
+    "<mask id='a' mask-type='alpha' maskUnits='userSpaceOnUse' x='1' y='1' width='8' height='8'>"
+    "<circle cx='5' cy='5' r='4' fill='black' mask='url(#m)'/></mask>"
+    "<rect width='10' height='10' fill='red' mask='url(#m)'/>"
+    "<g mask='url(#a)'><rect width='10' height='10' fill='blue'/></g></svg>",
+    "<svg xmlns='http://www.w3.org/2000/svg' viewBox='-1e30 0 1e39 10'><path d='M1e38 0 L 3e38 1 l 1e-45 0"
+    " h 1e400 z'/><rect width='-1' height='nan'/><circle r='1e39'/></svg>",
+}};
+
+// Fills and gives back blocks of the sizes a read of `text` takes, so the
+// next read is likely handed memory holding the pattern, not zeros.
+void dirty_heap(const std::size_t bytes, const std::byte pattern) {
+    std::vector<std::unique_ptr<std::byte[]>> blocks;
+    for (std::size_t size = 64U; size <= bytes * 8U + 4096U; size *= 2U) {
+        std::unique_ptr<std::byte[]> block(new std::byte[size]);
+        std::memset(block.get(), std::to_integer<int>(pattern), size);
+        blocks.push_back(std::move(block));
+    }
+}
+
+std::vector<std::byte> drawing_copy(const stx_svg::OwnedDrawing& owned) {
+    const std::span<const std::byte> bytes = owned.drawing().bytes();
+    return std::vector<std::byte>(bytes.begin(), bytes.end());
+}
+
+// One read's verdict: refused by name, or a drawing that reopens.
+bool refused_or_valid(const stx_svg::OwnedDrawing& owned) {
+    if (!owned.succeeded()) return owned.failure().error != stx_svg::ReadError::internal;
+    if (!owned.drawing().valid()) return false;
+    stx_svg::OpenError error = stx_svg::OpenError::none;
+    const stx_svg::OwnedDrawing reopened = stx_svg::OwnedDrawing::adopt(owned.drawing().bytes(), error);
+    const bool result = error == stx_svg::OpenError::none && reopened.drawing().valid();
+    return result;
+}
+
+// Reads `text` twice over differently dirtied heaps; the verdicts and the
+// drawing bytes must match, and the verdict must be refused-or-valid.
+bool read_is_stable(const std::string_view text, const stx_svg::Limits& limits) {
+    dirty_heap(text.size(), std::byte{0x00});
+    const stx_svg::OwnedDrawing first = read(text, limits);
+    const std::vector<std::byte> first_bytes = drawing_copy(first);
+    const stx_svg::ReadError first_error = first.failure().error;
+    const bool first_sound = refused_or_valid(first);
+    dirty_heap(text.size(), std::byte{0xCD});
+    const stx_svg::OwnedDrawing second = read(text, limits);
+    const bool same = second.failure().error == first_error && drawing_copy(second) == first_bytes;
+    const bool result = first_sound && refused_or_valid(second) && same;
+    return result;
+}
+
+void test_every_input_refused_or_valid() {
+    // Negative controls first.
+    const std::string_view control = robustness_corpus[0];
+    const stx_svg::OwnedDrawing owned = read(control);
+    CHECK(owned.succeeded() && refused_or_valid(owned));
+    std::vector<std::byte> changed = drawing_copy(owned);
+    CHECK(!changed.empty());
+    if (!changed.empty()) {
+        changed.back() ^= std::byte{1};
+        CHECK(changed != drawing_copy(owned));
+        stx_svg::DrawingHeader header{};
+        std::memcpy(&header, changed.data(), sizeof(header));
+        changed[header.tables[static_cast<std::size_t>(stx_svg::Table::verbs)].offset] = std::byte{9};
+        stx_svg::OpenError error = stx_svg::OpenError::none;
+        const stx_svg::OwnedDrawing damaged = stx_svg::OwnedDrawing::adopt(changed, error);
+        CHECK(error != stx_svg::OpenError::none && !damaged.drawing().valid());
+    }
+    const stx_svg::Limits defaults{};
+    const stx_svg::Limits icons = stx_svg::icon_limits();
+    std::string edited;
+    for (std::size_t index = 0U; index < robustness_corpus.size(); ++index) {
+        const std::string_view text = robustness_corpus[index];
+        // The last file holds values past float's range: refused or skipped,
+        // either is sound; the others must read.
+        if (index + 1U < robustness_corpus.size()) CHECK(read(text).succeeded());
+        CHECK(read_is_stable(text, defaults));
+        CHECK(read_is_stable(text, icons));
+        for (std::size_t length = 0U; length < text.size(); ++length) {
+            if (!read_is_stable(text.substr(0U, length), defaults)) {
+                std::fprintf(stderr, "svg_reader_tests: prefix of %zu bytes is unstable or unsound\n", length);
+                CHECK(false);
+            }
+        }
+        for (std::size_t at = 0U; at < text.size(); ++at) {
+            edited.assign(text.data(), at);
+            edited.append(text.data() + at + 1U, text.size() - at - 1U);
+            if (!read_is_stable(edited, defaults)) {
+                std::fprintf(stderr, "svg_reader_tests: deletion at %zu is unstable or unsound\n", at);
+                CHECK(false);
+            }
+        }
+    }
+}
+
+// The cross-architecture class: a drawing's bytes are the same on every
+// architecture and C library (owner rule: numerics bit-identical, the model
+// is stxlib::math). Number parsing, float narrowing, arc flattening and the
+// ramps all feed the bytes, so one FNV-1a digest per corpus file, recorded
+// once from this reader and checked in (tests/svg_corpus_digests.txt),
+// gates every other host. `--record FILE` writes the digests; `--digests
+// FILE` compares. Negative control: a digest differs for a changed byte.
+std::uint64_t fnv1a(const std::span<const std::byte> bytes) {
+    std::uint64_t hash = 14695981039346656037ULL;
+    for (const std::byte value : bytes) {
+        hash ^= std::to_integer<std::uint64_t>(value);
+        hash *= 1099511628211ULL;
+    }
+    return hash;
+}
+
+int corpus_digests(const char* const mode, const char* const path) {
+    const bool record = std::strcmp(mode, "--record") == 0;
+    std::vector<std::byte> control(4U, std::byte{0});
+    const std::uint64_t before = fnv1a(control);
+    control[2] = std::byte{1};
+    if (fnv1a(control) == before) {
+        std::fprintf(stderr, "svg_reader_tests: control: a changed byte keeps its digest\n");
+        return 1;
+    }
+    std::FILE* const file = std::fopen(path, record ? "wb" : "rb");
+    if (file == nullptr) {
+        std::fprintf(stderr, "svg_reader_tests: cannot open %s\n", path);
+        return 1;
+    }
+    int mismatches = 0;
+    for (std::size_t index = 0U; index < robustness_corpus.size(); ++index) {
+        const stx_svg::OwnedDrawing owned = read(robustness_corpus[index]);
+        const std::uint64_t digest = owned.succeeded() ? fnv1a(owned.drawing().bytes()) : 0U;
+        if (record) {
+            std::fprintf(file, "%zu %016llx\n", index, static_cast<unsigned long long>(digest));
+            continue;
+        }
+        std::size_t recorded_index = 0U;
+        unsigned long long recorded = 0U;
+        if (std::fscanf(file, "%zu %llx", &recorded_index, &recorded) != 2 || recorded_index != index) {
+            std::fprintf(stderr, "svg_reader_tests: %s has no digest for file %zu\n", path, index);
+            ++mismatches;
+            break;
+        }
+        if (recorded != static_cast<unsigned long long>(digest)) {
+            std::fprintf(stderr, "svg_reader_tests: file %zu reads to %016llx, recorded %016llx\n", index,
+                         static_cast<unsigned long long>(digest), recorded);
+            ++mismatches;
+        }
+    }
+    std::fclose(file);
+    if (mismatches != 0) return 1;
+    std::printf("svg_reader_tests: corpus digests %s\n", record ? "recorded" : "match");
+    return 0;
+}
+
+int main(int argc, char** argv) {
+    if (argc == 3) return corpus_digests(argv[1], argv[2]);
     test_move_leaves_source_empty();
     test_text_and_selection();
     test_text_layout();
@@ -1148,6 +1346,7 @@ int main() {
     test_path_errors();
     test_validation_and_pack();
     test_frame_map();
+    test_every_input_refused_or_valid();
     if (failures != 0) {
         std::fprintf(stderr, "svg_reader_tests: %d failures\n", failures);
         return 1;
