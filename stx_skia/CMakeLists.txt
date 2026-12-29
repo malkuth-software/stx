@@ -675,6 +675,14 @@ if(STX_SKIA_TESTS)
                          -DMODE=--${mode} -DTRAP=${stx_skia_release_trap} -DRUNNER=${stx_skia_runner}
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     endforeach()
+    # The process-scope class: Skia's process state is filled only inside the
+    # host's scope (tests/process_scope.cpp). Two fresh processes: hooked, and
+    # the negative control without hooks.
+    add_executable(stx_skia_process_scope_tests tests/process_scope.cpp)
+    target_link_libraries(stx_skia_process_scope_tests PRIVATE stx_skia Threads::Threads)
+    add_test(NAME stx_skia_process_scope_contract COMMAND stx_skia_process_scope_tests hooked)
+    add_test(NAME stx_skia_process_scope_control COMMAND stx_skia_process_scope_tests control)
+    add_test(NAME stx_skia_process_scope_concurrent COMMAND stx_skia_process_scope_tests concurrent)
     add_executable(stx_skia_graphics_shutdown_tests tests/graphics_shutdown.cpp)
     target_link_libraries(stx_skia_graphics_shutdown_tests PRIVATE stx_skia)
     add_test(NAME stx_skia_graphics_shutdown_contract COMMAND stx_skia_graphics_shutdown_tests)
