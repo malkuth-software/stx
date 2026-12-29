@@ -62,6 +62,12 @@ jobs:
         uses: ./.github/actions/windows-own-runtime
         with:
           arch: arm64
+      # The checks below each need only the tools above: each runs after an
+      # earlier check's red and still fails the job, so one round shows
+      # every red (owner ruling, 2026-12-29).
+      - name: The tools are ready
+        id: tools
+        run: echo ready
       - name: Build, test and install the packages
         run: |
           set -eu
@@ -85,6 +91,7 @@ jobs:
             ctest --test-dir .build/installed-$package --output-on-failure --timeout 60
           done
       - name: stx_skia candidate and scalar profiles
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         working-directory: stx_skia
         run: |
           set -eu

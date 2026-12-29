@@ -60,19 +60,30 @@ jobs:
         with:
           path: ${{ steps.linux-llvm-key.outputs.path }}
           key: ${{ steps.linux-llvm-key.outputs.key }}
+      # The checks below each need only the tools above: each runs after an
+      # earlier check's red and still fails the job, so one round shows
+      # every red (owner ruling, 2026-12-29).
+      - name: The tools are ready
+        id: tools
+        run: echo ready
       - name: Unit tests and text passes
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: |
           python3 -B -m unittest discover -s tools/stxc_passes -p test_stxc_passes.py
           python3 -B tools/stxc_passes/stxc_passes.py check --text-only
       # The std:: weak-spots S1 rules with their shrink-only allowance
       # (tools/std_rules.toml).
       - name: Check the standard-library rules
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: |
           python3 -B -m unittest discover -s tools -p test_std_rules_host_transcendental.py
           python3 -I tools/check_std_rules.py --config tools/std_rules.toml
       - name: Configure (compile_commands.json)
+        id: configure
+        if: ${{ !cancelled() && steps.tools.outcome == 'success' }}
         run: cmake -S . -B .build/stxc -G Ninja -DCMAKE_BUILD_TYPE=Debug -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
       - name: Clang passes
+        if: ${{ !cancelled() && steps.configure.outcome == 'success' }}
         run: |
           python3 -B tools/stxc_passes/stxc_passes.py build-tool --llvm-dir /usr/lib/llvm-23/lib/cmake/llvm
           changed=()
