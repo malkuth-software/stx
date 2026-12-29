@@ -55,8 +55,9 @@ float pick_coordinate(Sequence& sequence, bool allowSpecial) {
 }
 
 SkPoint pick_point(Sequence& sequence, bool allowSpecial) {
-    const SkPoint point = SkPoint::Make(pick_coordinate(sequence, allowSpecial),
-                                        pick_coordinate(sequence, allowSpecial));
+    const float x = pick_coordinate(sequence, allowSpecial);
+    const float y = pick_coordinate(sequence, allowSpecial);
+    const SkPoint point = SkPoint::Make(x, y);
     return point;
 }
 
@@ -164,28 +165,34 @@ void random_operation(SkPathBuilder& builder, Sequence& sequence, bool allowSpec
             builder.polylineTo(polyline);
             break;
         }
-        case 12:
-            builder.arcTo(rect, pick_coordinate(sequence, false) * 7.5f,
-                          pick_coordinate(sequence, false) * 7.5f, (sequence.next() & 1) != 0);
+        case 12: {
+            const float startAngle = pick_coordinate(sequence, false) * 7.5f;
+            const float sweepAngle = pick_coordinate(sequence, false) * 7.5f;
+            const bool forceMoveTo = (sequence.next() & 1) != 0;
+            builder.arcTo(rect, startAngle, sweepAngle, forceMoveTo);
             break;
+        }
         case 13: builder.arcTo(a, b, pick_coordinate(sequence, allowSpecial)); break;
-        case 14:
-            builder.arcTo(SkPoint::Make(c.fX * 0.5f, c.fY * 0.25f),
-                          pick_coordinate(sequence, false) * 3.75f,
-                          (sequence.next() & 1) ? SkPathBuilder::kLarge_ArcSize
-                                                : SkPathBuilder::kSmall_ArcSize,
-                          dir, b);
+        case 14: {
+            const float rotation = pick_coordinate(sequence, false) * 3.75f;
+            const SkPathBuilder::ArcSize size = (sequence.next() & 1) ? SkPathBuilder::kLarge_ArcSize
+                                                                      : SkPathBuilder::kSmall_ArcSize;
+            builder.arcTo(SkPoint::Make(c.fX * 0.5f, c.fY * 0.25f), rotation, size, dir, b);
             break;
-        case 15:
-            builder.rArcTo(SkPoint::Make(c.fX, c.fY * 0.5f), pick_coordinate(sequence, false),
-                           (sequence.next() & 1) ? SkPathBuilder::kLarge_ArcSize
-                                                 : SkPathBuilder::kSmall_ArcSize,
-                           dir, b);
+        }
+        case 15: {
+            const float rotation = pick_coordinate(sequence, false);
+            const SkPathBuilder::ArcSize size = (sequence.next() & 1) ? SkPathBuilder::kLarge_ArcSize
+                                                                      : SkPathBuilder::kSmall_ArcSize;
+            builder.rArcTo(SkPoint::Make(c.fX, c.fY * 0.5f), rotation, size, dir, b);
             break;
-        case 16:
-            builder.addArc(rect, pick_coordinate(sequence, false) * 7.5f,
-                           pick_coordinate(sequence, false) * 15.0f);
+        }
+        case 16: {
+            const float startAngle = pick_coordinate(sequence, false) * 7.5f;
+            const float sweepAngle = pick_coordinate(sequence, false) * 15.0f;
+            builder.addArc(rect, startAngle, sweepAngle);
             break;
+        }
         case 17: builder.addLine(a, b); break;
         case 18: builder.addRect(rect, dir, start); break;
         case 19: builder.addOval(rect, dir, start); break;
@@ -198,8 +205,9 @@ void random_operation(SkPathBuilder& builder, Sequence& sequence, bool allowSpec
         case 21: builder.addCircle(a, pick_coordinate(sequence, allowSpecial), dir); break;
         case 22: {
             const std::array<SkPoint, 4> polygon{a, b, c, pick_point(sequence, allowSpecial)};
-            builder.addPolygon(SkSpan<const SkPoint>(polygon.data(), sequence.pick(5)),
-                               (sequence.next() & 1) != 0);
+            const size_t count = sequence.pick(5);
+            const bool close = (sequence.next() & 1) != 0;
+            builder.addPolygon(SkSpan<const SkPoint>(polygon.data(), count), close);
             break;
         }
         case 23: builder.offset(a.fX, a.fY); break;
@@ -220,10 +228,13 @@ void random_operation(SkPathBuilder& builder, Sequence& sequence, bool allowSpec
                 builder.setPoint(sequence.pick(static_cast<size_t>(builder.countPoints())), b);
             }
             break;
-        case 28: builder.incReserve(static_cast<int>(sequence.next() % 5),
-                                    static_cast<int>(sequence.next() % 5),
-                                    static_cast<int>(sequence.next() % 3));
+        case 28: {
+            const int extraPoints = static_cast<int>(sequence.next() % 5);
+            const int extraVerbs = static_cast<int>(sequence.next() % 5);
+            const int extraConics = static_cast<int>(sequence.next() % 3);
+            builder.incReserve(extraPoints, extraVerbs, extraConics);
             break;
+        }
         default: builder.setFillType(static_cast<SkPathFillType>(sequence.next() % 4)); break;
     }
 }
@@ -333,8 +344,9 @@ void query(Output& output, const SkPath& path, Sequence& sequence) {
         append_bool(output, path.contains(point));
         append_bool(output, path.contains(point.fX + 0.5f, point.fY - 0.5f));
     }
-    const SkRect probe = SkRect::MakeXYWH(pick_coordinate(sequence, false),
-                                          pick_coordinate(sequence, false), 3, 2);
+    const float probeX = pick_coordinate(sequence, false);
+    const float probeY = pick_coordinate(sequence, false);
+    const SkRect probe = SkRect::MakeXYWH(probeX, probeY, 3, 2);
     append_bool(output, path.conservativelyContainsRect(probe));
     append_bool(output, path.conservativelyContainsRect(path.getBounds().makeInset(1, 1)));
 }

@@ -128,21 +128,26 @@ Placement random_placement(corpus::Sequence& sequence, const std::size_t index) 
     const float limit_y = static_cast<float>(surface_height) / placement.scale;
     const float left = uniform(sequence, -2.0F, limit_x * 0.5F);
     const float top = uniform(sequence, -2.0F, limit_y * 0.5F);
-    placement.clip_rect = SkRect::MakeLTRB(left, top, left + uniform(sequence, 2.0F, limit_x),
-                                           top + uniform(sequence, 2.0F, limit_y));
+    const float clip_width = uniform(sequence, 2.0F, limit_x);
+    const float clip_height = uniform(sequence, 2.0F, limit_y);
+    placement.clip_rect = SkRect::MakeLTRB(left, top, left + clip_width, top + clip_height);
     const float radius = uniform(sequence, 0.0F, 12.0F);
-    const SkRect rounded = SkRect::MakeXYWH(uniform(sequence, -1.0F, limit_x * 0.3F),
-                                            uniform(sequence, -1.0F, limit_y * 0.3F),
-                                            uniform(sequence, 4.0F, limit_x), uniform(sequence, 4.0F, limit_y));
+    const float rounded_x = uniform(sequence, -1.0F, limit_x * 0.3F);
+    const float rounded_y = uniform(sequence, -1.0F, limit_y * 0.3F);
+    const float rounded_width = uniform(sequence, 4.0F, limit_x);
+    const float rounded_height = uniform(sequence, 4.0F, limit_y);
+    const SkRect rounded = SkRect::MakeXYWH(rounded_x, rounded_y, rounded_width, rounded_height);
     placement.clip_rounded = SkRRect::MakeRectXY(rounded, radius, radius);
-    const SkIRect first = SkIRect::MakeXYWH(static_cast<std::int32_t>(sequence.pick(20U)),
-                                            static_cast<std::int32_t>(sequence.pick(20U)),
-                                            static_cast<std::int32_t>(10U + sequence.pick(40U)),
-                                            static_cast<std::int32_t>(6U + sequence.pick(30U)));
-    const SkIRect second = SkIRect::MakeXYWH(static_cast<std::int32_t>(20U + sequence.pick(40U)),
-                                             static_cast<std::int32_t>(10U + sequence.pick(40U)),
-                                             static_cast<std::int32_t>(8U + sequence.pick(30U)),
-                                             static_cast<std::int32_t>(8U + sequence.pick(20U)));
+    const std::int32_t first_x = static_cast<std::int32_t>(sequence.pick(20U));
+    const std::int32_t first_y = static_cast<std::int32_t>(sequence.pick(20U));
+    const std::int32_t first_width = static_cast<std::int32_t>(10U + sequence.pick(40U));
+    const std::int32_t first_height = static_cast<std::int32_t>(6U + sequence.pick(30U));
+    const SkIRect first = SkIRect::MakeXYWH(first_x, first_y, first_width, first_height);
+    const std::int32_t second_x = static_cast<std::int32_t>(20U + sequence.pick(40U));
+    const std::int32_t second_y = static_cast<std::int32_t>(10U + sequence.pick(40U));
+    const std::int32_t second_width = static_cast<std::int32_t>(8U + sequence.pick(30U));
+    const std::int32_t second_height = static_cast<std::int32_t>(8U + sequence.pick(20U));
+    const SkIRect second = SkIRect::MakeXYWH(second_x, second_y, second_width, second_height);
     placement.region.setRect(first);
     placement.region.op(second, SkRegion::kUnion_Op);
     return placement;
@@ -359,9 +364,12 @@ bool check_fill_drrect(Scene& scene, corpus::Sequence& sequence) {
         SkRect inner_rect = outer_rect.makeInset(inset, inset);
         if (sequence.pick(8U) == 0U || inner_rect.isEmpty()) inner_rect = SkRect::MakeEmpty();
         const SkRRect outer = random_rrect(sequence, outer_rect);
-        const SkRRect inner =
-            inner_rect.isEmpty() ? SkRRect() : SkRRect::MakeRectXY(inner_rect, uniform(sequence, 0.0F, 4.0F),
-                                                                   uniform(sequence, 0.0F, 4.0F));
+        SkRRect inner{};
+        if (!inner_rect.isEmpty()) {
+            const float radius_x = uniform(sequence, 0.0F, 4.0F);
+            const float radius_y = uniform(sequence, 0.0F, 4.0F);
+            inner = SkRRect::MakeRectXY(inner_rect, radius_x, radius_y);
+        }
         const SkColor color = random_color(sequence);
         Sides sides = make_sides(scene);
         SkCanvas& canvas = *(*sides.surface).getCanvas();
@@ -599,10 +607,11 @@ bool check_shaded(Scene& scene, corpus::Sequence& sequence) {
 bool check_clear(Scene& scene, corpus::Sequence& sequence) {
     for (std::size_t index = 0U; index < cases_per_kernel / 8U; ++index) {
         fill_background(scene, sequence);
-        const SkIRect device = SkIRect::MakeXYWH(static_cast<std::int32_t>(sequence.pick(80U)) - 8,
-                                                 static_cast<std::int32_t>(sequence.pick(60U)) - 8,
-                                                 static_cast<std::int32_t>(sequence.pick(80U)),
-                                                 static_cast<std::int32_t>(sequence.pick(60U)));
+        const std::int32_t device_x = static_cast<std::int32_t>(sequence.pick(80U)) - 8;
+        const std::int32_t device_y = static_cast<std::int32_t>(sequence.pick(60U)) - 8;
+        const std::int32_t device_width = static_cast<std::int32_t>(sequence.pick(80U));
+        const std::int32_t device_height = static_cast<std::int32_t>(sequence.pick(60U));
+        const SkIRect device = SkIRect::MakeXYWH(device_x, device_y, device_width, device_height);
         Sides sides = make_sides(scene);
         SkCanvas& canvas = *(*sides.surface).getCanvas();
         canvas.clipRect(SkRect::Make(device), SkClipOp::kIntersect, false);
@@ -789,8 +798,9 @@ bool check_mask_blit(Scene& scene, corpus::Sequence& sequence) {
         const SkPixmap mask(SkImageInfo::MakeA8(width, height), coverage.data(), row_bytes);
         const sk_sp<SkImage> image = SkImages::RasterFromPixmapCopy(mask);
         if (!image) return false;
-        const SkIPoint origin = SkIPoint::Make(static_cast<std::int32_t>(sequence.pick(90U)) - 20,
-                                               static_cast<std::int32_t>(sequence.pick(70U)) - 20);
+        const std::int32_t origin_x = static_cast<std::int32_t>(sequence.pick(90U)) - 20;
+        const std::int32_t origin_y = static_cast<std::int32_t>(sequence.pick(70U)) - 20;
+        const SkIPoint origin = SkIPoint::Make(origin_x, origin_y);
         const SkColor color = random_color(sequence);
         const SkMatrix placement_matrix = SkMatrix::Translate(static_cast<float>(origin.x()),
                                                               static_cast<float>(origin.y()));
@@ -852,9 +862,10 @@ bool check_image_rect(Scene& scene, corpus::Sequence& sequence) {
         if (region) {
             const float left = static_cast<float>(sequence.pick(static_cast<std::size_t>(width - 1)));
             const float top = static_cast<float>(sequence.pick(static_cast<std::size_t>(height - 1)));
-            src = SkRect::MakeLTRB(left + (sequence.pick(2U) == 0U ? 0.0F : 0.5F), top,
-                                   uniform(sequence, left + 1.0F, static_cast<float>(width)),
-                                   uniform(sequence, top + 1.0F, static_cast<float>(height)));
+            const float nudge = sequence.pick(2U) == 0U ? 0.0F : 0.5F;
+            const float right = uniform(sequence, left + 1.0F, static_cast<float>(width));
+            const float bottom = uniform(sequence, top + 1.0F, static_cast<float>(height));
+            src = SkRect::MakeLTRB(left + nudge, top, right, bottom);
         }
         SkRect dst = random_rect(sequence, placement);
         if (sequence.pick(3U) == 0U) {

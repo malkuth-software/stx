@@ -919,8 +919,10 @@ bool check_store(Scene& scene, corpus::Sequence& sequence) {
         if (!scaled) continue;
         fill_background(scene, sequence);
         const double scale = sequence.pick(2U) == 0U ? 1.0 : 2.0;
-        const double shift_x = static_cast<double>(sequence.pick(8U)) + static_cast<double>(sequence.pick(4U)) / 4.0;
-        const double shift_y = static_cast<double>(sequence.pick(8U)) + static_cast<double>(sequence.pick(4U)) / 4.0;
+        const double whole_x = static_cast<double>(sequence.pick(8U));
+        const double shift_x = whole_x + static_cast<double>(sequence.pick(4U)) / 4.0;
+        const double whole_y = static_cast<double>(sequence.pick(8U));
+        const double shift_y = whole_y + static_cast<double>(sequence.pick(4U)) / 4.0;
         const blit::FixedRect& fixed = scaled_rows[0].rect;
         blit::AffineStoreRow affine{};
         affine.rect = blit::ClipArea{static_cast<double>(fixed.left) / 256.0 / scale - shift_x / scale,
@@ -1117,8 +1119,9 @@ bool check_coverage(Scene& scene, corpus::Sequence& sequence) {
         const std::size_t count = 1U + sequence.pick(3U);
         std::array<blit::CoverageRow, 3> rows{};
         for (std::size_t row = 0U; row < count; ++row) {
-            rows[row].coverage = random_coverage(scene.sources[row], sequence, 1U + static_cast<std::uint32_t>(sequence.pick(150U)),
-                                                 1U + static_cast<std::uint32_t>(sequence.pick(50U)));
+            const std::uint32_t width = 1U + static_cast<std::uint32_t>(sequence.pick(150U));
+            const std::uint32_t height = 1U + static_cast<std::uint32_t>(sequence.pick(50U));
+            rows[row].coverage = random_coverage(scene.sources[row], sequence, width, height);
             rows[row].colour = random_colour(sequence);
             rows[row].mode = sequence.pick(3U) == 0U ? blit::CoverageMode::source : blit::CoverageMode::source_over;
         }

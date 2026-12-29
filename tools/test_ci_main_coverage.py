@@ -312,10 +312,30 @@ def first_line(step: str) -> str:
 STX_WORKFLOWS: tuple[tuple[str, str], ...] = (('stx-packages', 'packages'), ('stx-skia', 'skia'),
                                               ('stx-vorbis', 'vorbis'))
 SKIP: str = "if: ${{ !cancelled() && needs.coverage.outputs.covered != 'true' }}"
+# A job that also waits for another job (a macOS leg for its NUC build)
+# keeps the decision first: its condition starts with the skip's and adds
+# its own after it.
+SKIP_AND: str = "if: ${{ !cancelled() && needs.coverage.outputs.covered != 'true' && "
+NEEDS: re.Pattern[str] = re.compile(r'^    needs: (?:coverage|\[coverage(?:, [A-Za-z0-9_-]+)+\])$', re.MULTILINE)
+JOB_NAME: re.Pattern[str] = re.compile(r'^    name: (.+)$', re.MULTILINE)
 # The full row list of a matrix the CI freeze (org variable CI_FREEZE=1)
 # switches: the || branch of
 # include: ${{ fromJSON(vars.CI_FREEZE == '1' && '[...]' || '[...]') }}.
 FREEZE_ROWS: re.Pattern[str] = re.compile(r"fromJSON\(vars\.CI_FREEZE == '1'.*?\|\| '(\[.*?\])'\) \}\}", re.DOTALL)
+
+
+def single_legs(workflow: str, prefix: str) -> list[str]:
+    """The legs outside the matrix: jobs named `<prefix> (<runner>)` outright, as a macOS leg that runs its NUC build."""
+    legs: list[str] = []
+    name: str
+    for name in job_names(workflow)[1:]:
+        named: re.Match[str] | None = JOB_NAME.search(job_text(workflow, name))
+        if named is None:
+            continue
+        title: str = named.group(1).strip()
+        if title.startswith(prefix + ' (') and '${{' not in title:
+            legs.append(title)
+    return legs
 
 
 def matrix_runners(workflow: str) -> list[str]:
@@ -338,8 +358,9 @@ class WorkflowTests(unittest.TestCase):
             name: str
             for name in names[1:]:
                 job: str = job_text(workflow, name)
-                self.assertIn('    needs: coverage\n', job, kind + ' ' + name)
-                self.assertIn('    ' + SKIP + '\n', job, kind + ' ' + name)
+                self.assertIsNotNone(NEEDS.search(job), kind + ' ' + name)
+                behind: bool = ('    ' + SKIP + '\n') in job or ('    ' + SKIP_AND) in job
+                self.assertTrue(behind, kind + ' ' + name)
 
     def test_only_a_push_to_main_looks_up_and_only_its_own_workflow(self) -> None:
         kind: str
@@ -361,10 +382,12 @@ class WorkflowTests(unittest.TestCase):
             coverage: str = job_text(workflow, 'coverage')
             runners: list[str] = matrix_runners(workflow)
             self.assertGreater(len(runners), 2, kind)
-            runner: str
-            for runner in runners:
-                self.assertIn('--job "' + prefix + ' (' + runner + ')"', coverage, kind)
-            self.assertEqual(coverage.count('--job '), len(runners), kind)
+            legs: list[str] = [prefix + ' (' + runner + ')' for runner in runners] + single_legs(workflow, prefix)
+            self.assertEqual(len(set(legs)), len(legs), kind)
+            leg: str
+            for leg in legs:
+                self.assertIn('--job "' + leg + '"', coverage, kind)
+            self.assertEqual(coverage.count('--job '), len(legs), kind)
 
     def test_the_differential_backstop_is_untouched(self) -> None:
         workflow: str = (WORKFLOWS / 'codec-differential.yml').read_text(encoding='utf-8')

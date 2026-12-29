@@ -564,7 +564,9 @@ void over_bytes(const std::uint8_t* __restrict added, const std::uint8_t* __rest
 // `added` holds colour * alpha + 128 and `remaining` 255 - alpha, made once
 // per row (fill_full_alphas), so a byte costs one product and the quotient's
 // high half: target[i] = (added[i] + target[i] * remaining[i]) * 257 >> 16,
-// which is coverage_bytes' value by the identities above.
+// which is coverage_bytes' value by the identities above. Only the scalar
+// profile takes it (constant_pixels).
+#if defined(SKVX_DISABLE_SIMD)
 void constant_bytes(const std::uint16_t* __restrict added, const std::uint8_t* __restrict remaining,
                     std::uint8_t* __restrict target, const std::size_t bytes) noexcept {
     for (std::size_t index = 0U; index < bytes; ++index) {
@@ -573,6 +575,7 @@ void constant_bytes(const std::uint16_t* __restrict added, const std::uint8_t* _
         target[index] = static_cast<std::uint8_t>((static_cast<std::uint16_t>(value) * 257U) >> 16U);
     }
 }
+#endif
 
 // A block's AND and OR of its alphas.
 struct BlockAlpha final {
@@ -721,7 +724,7 @@ void fill_full_alphas(CoverageBlockScratch& scratch, const std::uint8_t colour_a
 // constant_bytes over their bytes. The operands repeat every pixel, so four
 // pixels' worth (16 lanes) are held as values and each four target pixels
 // take one widening, one product, one sum and the quotient's high half; the
-// pixels past the last four take constant_bytes. Under the scalar profile
+// last one to three take the same step on a copy. Under the scalar profile
 // (SKVX_DISABLE_SIMD, no vectors) every byte takes constant_bytes; the bytes
 // are the same.
 #if defined(SKVX_DISABLE_SIMD)
@@ -2829,8 +2832,10 @@ void CoverageStream::runs(const std::int64_t y, std::int64_t left, const std::ui
         } else if (coverage != 0U && from < to) {
             const std::uint32_t inside =
                 coverage_alpha(coverage, state.blend.colour_alpha, static_cast<std::uint64_t>(unit));
-            std::uint8_t* pixel = target_pixel(state.target, from, y);
-            for (std::int64_t x = from; x < to; ++x, pixel += 4) {
+            std::uint8_t* next = target_pixel(state.target, from, y);
+            for (std::int64_t x = from; x < to; ++x) {
+                std::uint8_t* const pixel = next;
+                next += 4;
                 std::uint32_t alpha = inside;
                 if (x < span.from || x >= span.to) {
                     const std::uint64_t clipped = static_cast<std::uint64_t>(prepared_clip_coverage(state.clip, x, y));
@@ -2859,8 +2864,10 @@ void CoverageStream::column(const std::int64_t x, std::int64_t top, std::int64_t
     // The weight made once; the clip's coverage read only outside its
     // interior.
     const std::uint32_t inside = coverage_alpha(coverage, state.blend.colour_alpha, static_cast<std::uint64_t>(unit));
-    std::uint8_t* pixel = top < bottom ? target_pixel(state.target, x, top) : nullptr;
-    for (std::int64_t y = top; y < bottom; ++y, pixel += state.target.row_bytes) {
+    std::uint8_t* next = top < bottom ? target_pixel(state.target, x, top) : nullptr;
+    for (std::int64_t y = top; y < bottom; ++y) {
+        std::uint8_t* const pixel = next;
+        next += state.target.row_bytes;
         std::uint32_t alpha = inside;
         const ColumnSpan span = state.masked ? ColumnSpan{} : interior_span(state.interior, y);
         if (x < span.from || x >= span.to) {

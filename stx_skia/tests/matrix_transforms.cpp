@@ -134,22 +134,44 @@ SkMatrix random_matrix(Sequence& sequence) {
     const uint32_t shape = sequence.next() % 6;
     SkMatrix matrix{};
     if (shape == 0) {
-        matrix = SkMatrix::Translate(pick_ordinary(sequence), pick_ordinary(sequence));
+        const float dx = pick_ordinary(sequence);
+        const float dy = pick_ordinary(sequence);
+        matrix = SkMatrix::Translate(dx, dy);
     } else if (shape == 1) {
-        matrix = SkMatrix::ScaleTranslate(pick_ordinary(sequence), pick_ordinary(sequence),
-                                          pick_ordinary(sequence), pick_ordinary(sequence));
+        const float sx = pick_ordinary(sequence);
+        const float sy = pick_ordinary(sequence);
+        const float tx = pick_ordinary(sequence);
+        const float ty = pick_ordinary(sequence);
+        matrix = SkMatrix::ScaleTranslate(sx, sy, tx, ty);
     } else if (shape == 2 || shape == 3) {
-        matrix.setAll(pick_ordinary(sequence), pick_ordinary(sequence), pick_ordinary(sequence),
-                      pick_ordinary(sequence), pick_ordinary(sequence), pick_ordinary(sequence),
-                      0, 0, 1);
+        const float scaleX = pick_ordinary(sequence);
+        const float skewX = pick_ordinary(sequence);
+        const float transX = pick_ordinary(sequence);
+        const float skewY = pick_ordinary(sequence);
+        const float scaleY = pick_ordinary(sequence);
+        const float transY = pick_ordinary(sequence);
+        matrix.setAll(scaleX, skewX, transX, skewY, scaleY, transY, 0, 0, 1);
     } else if (shape == 4) {
-        matrix.setAll(pick_ordinary(sequence), pick_ordinary(sequence), pick_ordinary(sequence),
-                      pick_ordinary(sequence), pick_ordinary(sequence), pick_ordinary(sequence),
-                      pick_small(sequence), pick_small(sequence), 1);
+        const float scaleX = pick_ordinary(sequence);
+        const float skewX = pick_ordinary(sequence);
+        const float transX = pick_ordinary(sequence);
+        const float skewY = pick_ordinary(sequence);
+        const float scaleY = pick_ordinary(sequence);
+        const float transY = pick_ordinary(sequence);
+        const float persp0 = pick_small(sequence);
+        const float persp1 = pick_small(sequence);
+        matrix.setAll(scaleX, skewX, transX, skewY, scaleY, transY, persp0, persp1, 1);
     } else {
-        matrix.setAll(pick_special(sequence), pick_ordinary(sequence), pick_special(sequence),
-                      pick_ordinary(sequence), pick_special(sequence), pick_ordinary(sequence),
-                      pick_small(sequence), pick_small(sequence), pick_ordinary(sequence));
+        const float scaleX = pick_special(sequence);
+        const float skewX = pick_ordinary(sequence);
+        const float transX = pick_special(sequence);
+        const float skewY = pick_ordinary(sequence);
+        const float scaleY = pick_special(sequence);
+        const float transY = pick_ordinary(sequence);
+        const float persp0 = pick_small(sequence);
+        const float persp1 = pick_small(sequence);
+        const float persp2 = pick_ordinary(sequence);
+        matrix.setAll(scaleX, skewX, transX, skewY, scaleY, transY, persp0, persp1, persp2);
     }
     return matrix;
 }
@@ -211,7 +233,9 @@ void classify(Output& output, const SkMatrix& source) {
 void map(Output& output, const SkMatrix& m, Sequence& sequence) {
     std::array<SkPoint, 9> points{};
     for (SkPoint& point : points) {
-        point = SkPoint::Make(pick_ordinary(sequence), pick_ordinary(sequence));
+        const float x = pick_ordinary(sequence);
+        const float y = pick_ordinary(sequence);
+        point = SkPoint::Make(x, y);
     }
     for (size_t count = 0; count <= points.size(); ++count) {
         std::array<SkPoint, 9> mapped{};
@@ -365,8 +389,9 @@ void combine(Output& output, const SkMatrix& a, const SkMatrix& b, Sequence& seq
     edits.postSkew(x, y, px, py);
     append_matrix(output, edits);
     edits = a;
-    append_bool(output, SkMatrixPriv::PostIDiv(&edits, static_cast<int>(sequence.next() % 9) - 4,
-                                               static_cast<int>(sequence.next() % 9) - 4));
+    const int divideX = static_cast<int>(sequence.next() % 9) - 4;
+    const int divideY = static_cast<int>(sequence.next() % 9) - 4;
+    append_bool(output, SkMatrixPriv::PostIDiv(&edits, divideX, divideY));
     append_matrix(output, edits);
     edits = a;
     edits[SkMatrix::kMSkewX] = x;
@@ -392,10 +417,16 @@ void combine(Output& output, const SkMatrix& a, const SkMatrix& b, Sequence& seq
 
 void fit(Output& output, Sequence& sequence) {
     for (int trial = 0; trial < 1500; ++trial) {
-        const SkRect src = SkRect::MakeLTRB(pick_ordinary(sequence), pick_ordinary(sequence),
-                                            pick_ordinary(sequence), pick_ordinary(sequence));
-        const SkRect dst = SkRect::MakeLTRB(pick_ordinary(sequence), pick_ordinary(sequence),
-                                            pick_ordinary(sequence), pick_ordinary(sequence));
+        const float srcLeft = pick_ordinary(sequence);
+        const float srcTop = pick_ordinary(sequence);
+        const float srcRight = pick_ordinary(sequence);
+        const float srcBottom = pick_ordinary(sequence);
+        const SkRect src = SkRect::MakeLTRB(srcLeft, srcTop, srcRight, srcBottom);
+        const float dstLeft = pick_ordinary(sequence);
+        const float dstTop = pick_ordinary(sequence);
+        const float dstRight = pick_ordinary(sequence);
+        const float dstBottom = pick_ordinary(sequence);
+        const SkRect dst = SkRect::MakeLTRB(dstLeft, dstTop, dstRight, dstBottom);
         for (int mode = 0; mode < 4; ++mode) {
             const SkMatrix::ScaleToFit stf = static_cast<SkMatrix::ScaleToFit>(mode);
             const std::optional<SkMatrix> fitted = SkMatrix::Rect2Rect(src, dst, stf);
@@ -412,8 +443,12 @@ void fit(Output& output, Sequence& sequence) {
         std::array<SkPoint, 4> from{};
         std::array<SkPoint, 4> to{};
         for (int i = 0; i < 4; ++i) {
-            from[i] = SkPoint::Make(pick_ordinary(sequence), pick_ordinary(sequence));
-            to[i] = SkPoint::Make(pick_ordinary(sequence), pick_ordinary(sequence));
+            const float fromX = pick_ordinary(sequence);
+            const float fromY = pick_ordinary(sequence);
+            from[i] = SkPoint::Make(fromX, fromY);
+            const float toX = pick_ordinary(sequence);
+            const float toY = pick_ordinary(sequence);
+            to[i] = SkPoint::Make(toX, toY);
         }
         if (trial % 7 == 0) {
             // A square to a quadrilateral, the common perspective case.

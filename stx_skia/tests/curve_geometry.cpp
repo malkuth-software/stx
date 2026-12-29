@@ -104,8 +104,9 @@ void fill_points(Sequence& sequence, SkPoint* points, int count, bool allowSpeci
         if (i > 0 && sequence.next() % 7 == 0) {
             points[i] = points[i - 1];
         } else {
-            points[i] = SkPoint::Make(pick_coordinate(sequence, allowSpecial),
-                                      pick_coordinate(sequence, allowSpecial));
+            const float x = pick_coordinate(sequence, allowSpecial);
+            const float y = pick_coordinate(sequence, allowSpecial);
+            points[i] = SkPoint::Make(x, y);
         }
     }
 }

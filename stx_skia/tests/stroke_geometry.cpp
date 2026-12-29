@@ -373,9 +373,10 @@ void stroke_rec_corpus(Output& output, Sequence& sequence) {
         } else {
             edited.setStrokeStyle(kWidths[sequence.pick(kWidths.size() - 1)], edit == 3);
         }
-        edited.setStrokeParams(static_cast<SkPaint::Cap>(sequence.next() % SkPaint::kCapCount),
-                               static_cast<SkPaint::Join>(sequence.next() % SkPaint::kJoinCount),
-                               kMiterLimits[sequence.pick(kMiterLimits.size())]);
+        const SkPaint::Cap cap = static_cast<SkPaint::Cap>(sequence.next() % SkPaint::kCapCount);
+        const SkPaint::Join join = static_cast<SkPaint::Join>(sequence.next() % SkPaint::kJoinCount);
+        const float miter = kMiterLimits[sequence.pick(kMiterLimits.size())];
+        edited.setStrokeParams(cap, join, miter);
         edited.setResScale(kResScales[sequence.pick(kResScales.size())]);
         append_rec(output, edited);
 

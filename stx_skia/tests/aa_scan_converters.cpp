@@ -213,13 +213,15 @@ SkPath random_path(Sequence& sequence) {
     if (shape == 0) {
         const float l = pick_coordinate(sequence, origin, span);
         const float t = pick_coordinate(sequence, origin, span);
-        builder.addRect(SkRect::MakeLTRB(l, t, l + pick_coordinate(sequence, 0, span),
-                                         t + pick_coordinate(sequence, 0, span)));
+        const float w = pick_coordinate(sequence, 0, span);
+        const float h = pick_coordinate(sequence, 0, span);
+        builder.addRect(SkRect::MakeLTRB(l, t, l + w, t + h));
     } else if (shape == 1) {
         const float cx = pick_coordinate(sequence, origin, span);
         const float cy = pick_coordinate(sequence, origin, span);
-        builder.addOval(SkRect::MakeLTRB(cx, cy, cx + pick_coordinate(sequence, 1, span),
-                                         cy + pick_coordinate(sequence, 1, span)));
+        const float w = pick_coordinate(sequence, 1, span);
+        const float h = pick_coordinate(sequence, 1, span);
+        builder.addOval(SkRect::MakeLTRB(cx, cy, cx + w, cy + h));
     } else {
         const int contours = 1 + static_cast<int>(sequence.next() % 2);
         for (int contour = 0; contour < contours; ++contour) {
@@ -352,10 +354,11 @@ void rect_and_hairline_corpus(Output& stable, Output& clipCuts, Sequence& sequen
                               const std::vector<SkRasterClip>& clips) {
     for (int i = 0; i < 2500; ++i) {
         const SkRasterClip& clip = clips[sequence.pick(clips.size())];
-        const SkRect rect = SkRect::MakeLTRB(pick_coordinate(sequence, -20, 140),
-                                             pick_coordinate(sequence, -20, 140),
-                                             pick_coordinate(sequence, -20, 140),
-                                             pick_coordinate(sequence, -20, 140));
+        const float left = pick_coordinate(sequence, -20, 140);
+        const float top = pick_coordinate(sequence, -20, 140);
+        const float right = pick_coordinate(sequence, -20, 140);
+        const float bottom = pick_coordinate(sequence, -20, 140);
+        const SkRect rect = SkRect::MakeLTRB(left, top, right, bottom);
         const std::array<float, 6> strokes{0.0f, 0.25f, 0.5f, 1.0f, 2.5f, 7.0f};
         const SkPoint stroke{strokes[sequence.pick(strokes.size())],
                              strokes[sequence.pick(strokes.size())]};

@@ -462,10 +462,12 @@ struct TestMask {
 TestMask make_mask(Sequence& sequence, const SkIRect& clip, SkMask::Format format) {
     TestMask mask;
     mask.fFormat = format;
-    mask.fBounds = SkIRect::MakeLTRB(clip.fLeft - pick_int(sequence, 0, 4),
-                                     clip.fTop - pick_int(sequence, 0, 4),
-                                     clip.fRight + pick_int(sequence, 0, 4),
-                                     clip.fBottom + pick_int(sequence, 0, 4));
+    const int growLeft = pick_int(sequence, 0, 4);
+    const int growTop = pick_int(sequence, 0, 4);
+    const int growRight = pick_int(sequence, 0, 4);
+    const int growBottom = pick_int(sequence, 0, 4);
+    mask.fBounds = SkIRect::MakeLTRB(clip.fLeft - growLeft, clip.fTop - growTop, clip.fRight + growRight,
+                                     clip.fBottom + growBottom);
     const int width = mask.fBounds.width();
     size_t planes = 1;
     if (format == SkMask::kBW_Format) {
@@ -527,11 +529,9 @@ void blit_through_aaclip(Output& output, Sequence& sequence, const SkAAClip& cli
     for (const SkMask::Format format : formats) {
         const int left = pick_int(sequence, bounds.fLeft, bounds.width());
         const int top = pick_int(sequence, bounds.fTop, bounds.height());
-        const SkIRect maskClip = SkIRect::MakeLTRB(left, top,
-                                                   left + pick_int(sequence, 1,
-                                                                   bounds.fRight - left),
-                                                   top + pick_int(sequence, 1,
-                                                                  bounds.fBottom - top));
+        const int width = pick_int(sequence, 1, bounds.fRight - left);
+        const int height = pick_int(sequence, 1, bounds.fBottom - top);
+        const SkIRect maskClip = SkIRect::MakeLTRB(left, top, left + width, top + height);
         const TestMask mask = make_mask(sequence, maskClip, format);
         const SkMask view(mask.fImage.data(), mask.fBounds, mask.fRowBytes, mask.fFormat);
         (*blitter).blitMask(view, maskClip);
@@ -612,14 +612,17 @@ void raster_clip_corpus(Output& output, Sequence& sequence) {
             const uint32_t kind = sequence.next() % 6;
             bool nonEmpty = false;
             if (kind == 0) {
-                nonEmpty = clip.op(random_rect(sequence, -10, 80), random_matrix(sequence), op, aa);
+                const SkRect rect = random_rect(sequence, -10, 80);
+                const SkMatrix matrix = random_matrix(sequence);
+                nonEmpty = clip.op(rect, matrix, op, aa);
             } else if (kind == 1) {
                 const SkRRect rrect = SkRRect::MakeRectXY(random_rect(sequence, -10, 80), 3.5f,
                                                           2.0f);
                 nonEmpty = clip.op(rrect, random_matrix(sequence), op, aa);
             } else if (kind == 2) {
-                nonEmpty = clip.op(random_path(sequence, -10, 80), random_matrix(sequence), op,
-                                   aa);
+                const SkPath path = random_path(sequence, -10, 80);
+                const SkMatrix matrix = random_matrix(sequence);
+                nonEmpty = clip.op(path, matrix, op, aa);
             } else if (kind == 3) {
                 nonEmpty = clip.op(random_region(sequence), op);
             } else if (kind == 4) {
@@ -685,13 +688,17 @@ void raster_clip_stack_corpus(Output& output, Sequence& sequence) {
                 stack.restore();
                 depth -= 1;
             } else if (kind == 2) {
-                stack.clipRect(random_matrix(sequence), random_rect(sequence, -10, 90), op, aa);
+                const SkMatrix matrix = random_matrix(sequence);
+                const SkRect rect = random_rect(sequence, -10, 90);
+                stack.clipRect(matrix, rect, op, aa);
             } else if (kind == 3) {
                 const SkRRect rrect = SkRRect::MakeRectXY(random_rect(sequence, -10, 90), 4.0f,
                                                           4.0f);
                 stack.clipRRect(random_matrix(sequence), rrect, op, aa);
             } else if (kind == 4) {
-                stack.clipPath(random_matrix(sequence), random_path(sequence, -10, 90), op, aa);
+                const SkMatrix matrix = random_matrix(sequence);
+                const SkPath path = random_path(sequence, -10, 90);
+                stack.clipPath(matrix, path, op, aa);
             } else if (kind == 5) {
                 stack.clipRegion(random_region(sequence), op);
             } else {

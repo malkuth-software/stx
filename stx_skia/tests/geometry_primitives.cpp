@@ -150,22 +150,29 @@ float pick_ordinary(Sequence& sequence) {
 }
 
 SkRect pick_rect(Sequence& sequence) {
-    const SkRect rect = SkRect::MakeLTRB(pick_ordinary(sequence), pick_ordinary(sequence),
-                                         pick_ordinary(sequence), pick_ordinary(sequence));
+    const float left = pick_ordinary(sequence);
+    const float top = pick_ordinary(sequence);
+    const float right = pick_ordinary(sequence);
+    const float bottom = pick_ordinary(sequence);
+    const SkRect rect = SkRect::MakeLTRB(left, top, right, bottom);
     return rect;
 }
 
 SkIRect pick_irect(Sequence& sequence, bool safe) {
     SkIRect rect{};
     if (safe) {
-        rect = SkIRect::MakeLTRB(kSafeInts[sequence.pick(kSafeInts.size())],
-                                 kSafeInts[sequence.pick(kSafeInts.size())],
-                                 kSafeInts[sequence.pick(kSafeInts.size())],
-                                 kSafeInts[sequence.pick(kSafeInts.size())]);
+        const int32_t left = kSafeInts[sequence.pick(kSafeInts.size())];
+        const int32_t top = kSafeInts[sequence.pick(kSafeInts.size())];
+        const int32_t right = kSafeInts[sequence.pick(kSafeInts.size())];
+        const int32_t bottom = kSafeInts[sequence.pick(kSafeInts.size())];
+        rect = SkIRect::MakeLTRB(left, top, right, bottom);
         return rect;
     }
-    rect = SkIRect::MakeLTRB(kInts[sequence.pick(kInts.size())], kInts[sequence.pick(kInts.size())],
-                             kInts[sequence.pick(kInts.size())], kInts[sequence.pick(kInts.size())]);
+    const int32_t left = kInts[sequence.pick(kInts.size())];
+    const int32_t top = kInts[sequence.pick(kInts.size())];
+    const int32_t right = kInts[sequence.pick(kInts.size())];
+    const int32_t bottom = kInts[sequence.pick(kInts.size())];
+    rect = SkIRect::MakeLTRB(left, top, right, bottom);
     return rect;
 }
 
@@ -367,7 +374,9 @@ void rect_corpus(Output& output) {
         const size_t count = sequence.pick(10);
         std::array<SkPoint, 9> storage{};
         for (size_t i = 0; i < count; ++i) {
-            storage[i] = SkPoint::Make(pick_ordinary(sequence), pick_ordinary(sequence));
+            const float x = pick_ordinary(sequence);
+            const float y = pick_ordinary(sequence);
+            storage[i] = SkPoint::Make(x, y);
         }
         const SkSpan<const SkPoint> points(storage.data(), count);
         const std::optional<SkRect> bounds = SkRect::Bounds(points);
@@ -398,8 +407,12 @@ void point_corpus(Output& output) {
     for (const float x : kFloats) {
         for (const float y : kFloats) {
             const SkPoint p = SkPoint::Make(x, y);
-            const SkPoint q = SkPoint::Make(pick_float(sequence), pick_ordinary(sequence));
-            const SkPoint r = SkPoint::Make(pick_ordinary(sequence), pick_float(sequence));
+            const float qx = pick_float(sequence);
+            const float qy = pick_ordinary(sequence);
+            const SkPoint q = SkPoint::Make(qx, qy);
+            const float rx = pick_ordinary(sequence);
+            const float ry = pick_float(sequence);
+            const SkPoint r = SkPoint::Make(rx, ry);
             const float length = pick_float(sequence);
             append_point(output, p);
             append(output, SkPoint::Length(x, y));
@@ -536,14 +549,21 @@ void rrect_corpus(Output& output) {
         SkRRect rrect{};
         const uint32_t shape = sequence.next() % 5;
         if (shape == 0) {
-            rrect.setRectXY(rect, pick_ordinary(sequence), pick_ordinary(sequence));
+            const float radiusX = pick_ordinary(sequence);
+            const float radiusY = pick_ordinary(sequence);
+            rrect.setRectXY(rect, radiusX, radiusY);
         } else if (shape == 1) {
-            rrect.setNinePatch(rect, pick_ordinary(sequence), pick_ordinary(sequence),
-                               pick_ordinary(sequence), pick_ordinary(sequence));
+            const float leftRadius = pick_ordinary(sequence);
+            const float topRadius = pick_ordinary(sequence);
+            const float rightRadius = pick_ordinary(sequence);
+            const float bottomRadius = pick_ordinary(sequence);
+            rrect.setNinePatch(rect, leftRadius, topRadius, rightRadius, bottomRadius);
         } else if (shape == 2) {
             SkVector radii[4] = {{0, 0}, {0, 0}, {0, 0}, {0, 0}};
             for (int i = 0; i < 4; ++i) {
-                radii[i] = SkVector::Make(pick_ordinary(sequence), pick_ordinary(sequence));
+                const float radiusX = pick_ordinary(sequence);
+                const float radiusY = pick_ordinary(sequence);
+                radii[i] = SkVector::Make(radiusX, radiusY);
             }
             rrect.setRectRadii(rect, radii);
         } else if (shape == 3) {
@@ -556,7 +576,9 @@ void rrect_corpus(Output& output) {
         append(output, rrect.height());
         append_point(output, rrect.getSimpleRadii());
         for (int sample = 0; sample < 6; ++sample) {
-            const SkPoint point = SkPoint::Make(pick_ordinary(sequence), pick_ordinary(sequence));
+            const float x = pick_ordinary(sequence);
+            const float y = pick_ordinary(sequence);
+            const SkPoint point = SkPoint::Make(x, y);
             append_bool(output, rrect.contains(point));
         }
         const SkRect probe = pick_rect(sequence).makeSorted();
@@ -629,8 +651,10 @@ void rrect_corpus(Output& output) {
     }
     Sequence dumps{};
     for (int trial = 0; trial < 32; ++trial) {
-        const SkRRect rrect = SkRRect::MakeRectXY(pick_rect(dumps), pick_ordinary(dumps),
-                                                  pick_ordinary(dumps));
+        const SkRect rect = pick_rect(dumps);
+        const float radiusX = pick_ordinary(dumps);
+        const float radiusY = pick_ordinary(dumps);
+        const SkRRect rrect = SkRRect::MakeRectXY(rect, radiusX, radiusY);
         append_string(output, rrect.dumpToString(false));
         append_string(output, rrect.dumpToString(true));
         output.cases += 1;
