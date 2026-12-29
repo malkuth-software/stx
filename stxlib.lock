@@ -189,4 +189,5 @@
 # 32280d8e is STXlib main: the checkpoint-2 fold (#60), with both of the above (d16370b5 and b0e35e76), fixed-idle-retry, own-tests, run-after-red, the ABI-encoded exception type, region retirement (layout 24), GrowableBlock (layout 25) and the full-unwind ESBMC harnesses.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "32280d8e95b8eb0deafb74ca5030516facba7f32"
+# 6940db1b (claude/fold-audit, stxlib#64) is STXlib main with the audit's held items, S3 fixes and caller survival; it moves to #64's merge.
+commit = "6940db1bc6692dbd4758b06476204fba19b315d1"
