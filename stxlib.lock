@@ -186,7 +186,7 @@
 # 60e093fb (claude/web-threads-off-tests) is 6b841a94 (claude/checkpoint-2, after 41990fe8) with cmake/StxlibWebMemory.cmake, stxlib_web_fixed_memory: a one-thread web program's memory fixed at link time, used by STXlib's one-thread tests and GUI.Forms' static web host; state layout 22.
 # d56f91d2 (claude/web-our-malloc) is 60e093fb with claude/web-off-test-fixes (fixed-memory test contracts, a free list that cannot lose a range, wasm32 huge mappings at their own alignment) and the web programs' malloc, runtime heap and operator new from stx_minmallocpp (-sMALLOC=none, web_memory_usage); state layout 22.
 # b0e35e76 (claude/fixed-free-list-2) is d56f91d2 with the exception-flag gate naming the C++ runtime's allocation functions, the fixed region's free space as a bitmap, abandon() never dropping a child (ProcessState layout 23) and the page bitmap proof by induction; state layout 23.
-# 0369a6c2 (claude/fold-cp2) is STXlib main (bf98abd5) with both of the above (d16370b5 and b0e35e76), fixed-idle-retry, own-tests, run-after-red, the ABI-encoded exception type, region retirement (layout 24), GrowableBlock (layout 25) and the full-unwind ESBMC harnesses.
+# 32280d8e is STXlib main: the checkpoint-2 fold (#60), with both of the above (d16370b5 and b0e35e76), fixed-idle-retry, own-tests, run-after-red, the ABI-encoded exception type, region retirement (layout 24), GrowableBlock (layout 25) and the full-unwind ESBMC harnesses.
 [stxlib]
 repository = "malkuth-software/stxlib"
-commit = "0369a6c2947375ee50dc3a9ecf4b51772d26ac12"
+commit = "32280d8e95b8eb0deafb74ca5030516facba7f32"
