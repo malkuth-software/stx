@@ -181,6 +181,18 @@ include(\"\${CMAKE_CURRENT_LIST_DIR}/StxlibManagedProfile.cmake\")
 else()
     set(_stx_stxlib_managed_include "")
 endif()
+# stxlib_web_fixed_memory(target scope ...): a one-thread web program's
+# memory, fixed when it is linked (STXlib cmake/StxlibWebMemory.cmake).
+# Installed beside the config, which includes it, as the managed profile
+# is: GUI.Forms' static web host and STXlib's own tests call the one helper.
+set(_stx_stxlib_web_memory "${_stx_stxlib_source}/cmake/StxlibWebMemory.cmake")
+if(EXISTS "${_stx_stxlib_web_memory}")
+    install(FILES "${_stx_stxlib_web_memory}" DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/stxlib)
+    string(APPEND _stx_stxlib_managed_include
+        "# stxlib_web_fixed_memory (STXlib cmake/StxlibWebMemory.cmake).
+include(\"\${CMAKE_CURRENT_LIST_DIR}/StxlibWebMemory.cmake\")
+")
+endif()
 # STXlib's licence files: source path and installed name, in pairs. The
 # required ones stop the configure when missing; the notices an older STXlib
 # predates (stx_minmallocpp-NOTICE, unicode-LICENSE, glyphs-NOTICE,
