@@ -36,8 +36,9 @@
 // reads select by the process-wide SIMD level and path. The fuzz targets
 // compare documents against the scalar reference. The
 // state machine, the kernels and the number reader are the core's; this
-// package adds the standard-typed queries and read(), whose blocks come from
-// new so its bounded-memory test can count them.
+// package adds the standard-typed queries and read(), whose two blocks come
+// from a BlockSource: STXlib's allocator by default, or the caller's (the
+// bounded-memory test counts them through one).
 //
 // The rules, beyond RFC 8259's grammar:
 // - the input is UTF-8; a byte order mark is refused (byte_order_mark), as
@@ -73,7 +74,6 @@
 
 #include <cstddef>
 #include <cstdint>
-#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -185,11 +185,59 @@ struct alignas(16) Chunk final {
 
 } // namespace detail
 
+// Where read() takes the two blocks a document then owns: the arena and the
+// node block. take() gives a block of `bytes` aligned to block_alignment
+// (16), or null when it cannot, and the read then fails with out_of_memory;
+// give() takes back a block take() gave, with the same byte count. A source
+// must outlive every document read from it. read() without a source takes
+// the blocks from STXlib's allocator (stxlib::memory).
+class BlockSource {
+public:
+    [[nodiscard]] virtual void* take(std::size_t bytes) noexcept = 0;
+    virtual void give(void* block, std::size_t bytes) noexcept = 0;
+
+protected:
+    BlockSource() noexcept = default;
+    BlockSource(const BlockSource&) noexcept = default;
+    BlockSource& operator=(const BlockSource&) noexcept = default;
+    ~BlockSource() = default;
+};
+
+namespace detail {
+
+// A block from a BlockSource, given back to it when this ends or is
+// assigned over.
+class OwnedBlock final {
+public:
+    OwnedBlock() noexcept = default;
+    OwnedBlock(BlockSource& source, void* block, std::size_t bytes) noexcept
+        : source_(&source), block_(block), bytes_(bytes) {}
+    OwnedBlock(OwnedBlock&& other) noexcept;
+    OwnedBlock& operator=(OwnedBlock&& other) noexcept;
+    OwnedBlock(const OwnedBlock&) = delete;
+    OwnedBlock& operator=(const OwnedBlock&) = delete;
+    ~OwnedBlock() { give_back(); }
+
+    [[nodiscard]] void* get() const noexcept { return block_; }
+
+private:
+    void give_back() noexcept;
+
+    BlockSource* source_{nullptr};
+    void* block_{nullptr};
+    std::size_t bytes_{0U};
+};
+
+} // namespace detail
+
 class Reader;
 class ReadResult;
 
-// Both steps of a Reader with allocated blocks, which the document then
+// Both steps of a Reader with blocks from `blocks`, which the document then
 // owns (defined in reader.cpp; declared here so Document can befriend it).
+[[nodiscard]] ReadResult read(std::string_view text, BlockSource& blocks, const Limits& limits = Limits{},
+                              const Options& options = Options{}) noexcept;
+// The same with the blocks from STXlib's allocator.
 [[nodiscard]] ReadResult read(std::string_view text, const Limits& limits = Limits{},
                               const Options& options = Options{}) noexcept;
 
@@ -257,17 +305,18 @@ public:
 private:
     friend class Reader;
     friend class ReadResult;
-    friend ReadResult read(std::string_view text, const Limits& limits, const Options& options) noexcept;
+    friend ReadResult read(std::string_view text, BlockSource& blocks, const Limits& limits,
+                           const Options& options) noexcept;
 
     [[nodiscard]] const detail::Node& node(ValueRef value) const noexcept;
 
     std::span<const detail::Node> nodes_;
     const char* arena_{nullptr};
     std::size_t bytes_held_{0U};
-    // Set when the document owns its blocks (read()); null when it borrows
+    // Set when the document owns its blocks (read()); empty when it borrows
     // a Reader's caller blocks.
-    std::unique_ptr<char[]> owned_arena_{};
-    std::unique_ptr<detail::Chunk[]> owned_nodes_{};
+    detail::OwnedBlock owned_arena_{};
+    detail::OwnedBlock owned_nodes_{};
 };
 
 // A read's outcome: its document, or why it failed. Never both.

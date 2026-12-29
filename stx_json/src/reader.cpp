@@ -2,15 +2,29 @@
 // JSON reader core (stxlib/json_tape.hpp). The state machine, the kernels
 // and the node bound are the core's; this file converts the limits and
 // failures, picks the kernels by STXlib's SIMD level and path, and gives read() its
-// blocks from new.
+// blocks from a BlockSource, STXlib's allocator by default.
 
 #include "stx_json/json.hpp"
 
-#include <new>
+#include "stxlib/memory.hpp"
+
+#include <utility>
 
 namespace stx_json {
 
 namespace {
+
+// read()'s default source: STXlib's allocator (the owner, 2026-12-15: every
+// allocation of STXlib, stx and GUI.Forms through it).
+class AllocatorSource final : public BlockSource {
+public:
+    [[nodiscard]] void* take(const std::size_t bytes) noexcept override {
+        return stxlib::memory::allocate(bytes, block_alignment);
+    }
+    void give(void* const block, std::size_t) noexcept override { stxlib::memory::release(block); }
+};
+
+constinit AllocatorSource allocator_source{};
 
 [[nodiscard]] stxlib::JsonLimits core_limits(const Limits& limits) noexcept {
     stxlib::JsonLimits converted{};
@@ -77,24 +91,55 @@ ReadFailure Reader::read(const std::span<std::byte> node_block, Document& docume
     return ReadFailure{};
 }
 
-ReadResult read(const std::string_view text, const Limits& limits, const Options& options) noexcept {
+namespace detail {
+
+OwnedBlock::OwnedBlock(OwnedBlock&& other) noexcept
+    : source_(std::exchange(other.source_, nullptr)), block_(std::exchange(other.block_, nullptr)),
+      bytes_(std::exchange(other.bytes_, 0U)) {}
+
+OwnedBlock& OwnedBlock::operator=(OwnedBlock&& other) noexcept {
+    if (this == &other) return *this;
+    give_back();
+    source_ = std::exchange(other.source_, nullptr);
+    block_ = std::exchange(other.block_, nullptr);
+    bytes_ = std::exchange(other.bytes_, 0U);
+    return *this;
+}
+
+void OwnedBlock::give_back() noexcept {
+    if (block_ != nullptr) (*source_).give(block_, bytes_);
+    source_ = nullptr;
+    block_ = nullptr;
+    bytes_ = 0U;
+}
+
+} // namespace detail
+
+ReadResult read(const std::string_view text, BlockSource& blocks, const Limits& limits,
+                const Options& options) noexcept {
     Reader reader{};
     // At least one byte, so an empty input still has an arena to point at.
     const std::size_t arena_bytes = text.empty() ? 1U : text.size();
-    std::unique_ptr<char[]> arena(new (std::nothrow) char[arena_bytes]);
-    if (!arena) return ReadResult::from_failure(failure_at(Error::out_of_memory));
-    const ReadFailure prepared = reader.prepare(text, limits, options, std::span<char>(arena.get(), arena_bytes));
+    detail::OwnedBlock arena(blocks, blocks.take(arena_bytes), arena_bytes);
+    if (arena.get() == nullptr) return ReadResult::from_failure(failure_at(Error::out_of_memory));
+    const ReadFailure prepared =
+        reader.prepare(text, limits, options, std::span<char>(static_cast<char*>(arena.get()), arena_bytes));
     if (prepared.error != Error::none) return ReadResult::from_failure(prepared);
     const std::size_t chunks = reader.node_block_bytes() / block_alignment;
-    std::unique_ptr<detail::Chunk[]> block(new (std::nothrow) detail::Chunk[chunks == 0U ? 1U : chunks]);
-    if (!block) return ReadResult::from_failure(failure_at(Error::out_of_memory));
+    const std::size_t node_bytes = (chunks == 0U ? 1U : chunks) * block_alignment;
+    detail::OwnedBlock block(blocks, blocks.take(node_bytes), node_bytes);
+    if (block.get() == nullptr) return ReadResult::from_failure(failure_at(Error::out_of_memory));
     Document document{};
-    const std::span<std::byte> node_block(reinterpret_cast<std::byte*>(block.get()), chunks * block_alignment);
+    const std::span<std::byte> node_block(static_cast<std::byte*>(block.get()), chunks * block_alignment);
     const ReadFailure read_failure = reader.read(node_block, document);
     if (read_failure.error != Error::none) return ReadResult::from_failure(read_failure);
     document.owned_arena_ = std::move(arena);
     document.owned_nodes_ = std::move(block);
     return ReadResult::from_document(std::move(document));
+}
+
+ReadResult read(const std::string_view text, const Limits& limits, const Options& options) noexcept {
+    return read(text, allocator_source, limits, options);
 }
 
 } // namespace stx_json
