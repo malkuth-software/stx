@@ -159,7 +159,9 @@ private:
 // the scratch's view is left empty. The scratch then needs no room for the
 // area (no reserve); a path still needs its points.
 
-// A rounded rectangle (its four elliptical radii), with no path built.
+// A rounded rectangle (its four elliptical radii), with no path built. Its
+// device outline is admitted as a DevicePath's points are, so a rectangle
+// the map sends past device_coordinate_limit is refused (invalid).
 GeneratorStatus rrect_coverage(const DeviceMap& map, const SkRRect& rrect, Edges edges, const SkIRect& area,
                                CoverageScratch& scratch, blit::CoverageStream* stream = nullptr);
 
@@ -190,8 +192,9 @@ GeneratorStatus stroke_rrect_coverage(const DeviceMap& map, const SkRRect& rrect
 // (SkScan::AntiHairLine). The outline is the one the canvas fills for a
 // stroked drawLine: Skia's stroker (skpathutils::FillPathWithPaint at the
 // map's resolution scale), mapped, its convexity found from its device
-// points. A butt line of no length covers nothing; a map that sends a point
-// past float's range is refused. A stream is taken for a width above 0 only:
+// points. A butt line of no length covers nothing; a map that sends an
+// outline point or a hairline end past device_coordinate_limit is refused
+// (invalid), as device_path refuses one. A stream is taken for a width above 0 only:
 // the hairline may reach a pixel twice, so it always takes the plane.
 GeneratorStatus line_coverage(const DeviceMap& map, SkPoint from, SkPoint to, float width, SkPaint::Cap cap,
                               const SkIRect& area, CoverageScratch& scratch, blit::CoverageStream* stream = nullptr);
