@@ -328,7 +328,8 @@ struct Census final {
     std::size_t kerns{};
     // The entries of the kerning pairs' u1, u2, g1 and g2 lists.
     std::size_t kern_entries{};
-    // Style memos, one a node, when a use or a mask revisits elements.
+    // Style memos, one a node a walk can visit more than once (inside an
+    // element with an id or a mask), when a use or a mask revisits elements.
     std::size_t styles{};
 };
 
