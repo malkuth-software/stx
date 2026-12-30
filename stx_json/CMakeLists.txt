@@ -90,9 +90,12 @@ if(STX_JSON_TESTS)
     target_link_libraries(stx_json_memory_tests PRIVATE stx_json stxlib::algorithms)
     target_compile_options(stx_json_memory_tests PRIVATE ${_stx_json_warnings})
     add_test(NAME stx_json_memory_within COMMAND stx_json_memory_tests within)
+    # A CMake script runs the program outside add_test's emulator handling, so
+    # the emulator (Emscripten: Node) is passed in, '|'-separated.
+    string(JOIN "|" _stx_json_emulator ${CMAKE_CROSSCOMPILING_EMULATOR})
     add_test(NAME stx_json_memory_below
         COMMAND ${CMAKE_COMMAND} -DPROGRAM=$<TARGET_FILE:stx_json_memory_tests> -DCASE=below
-                "-DEXPECT=allocation cap" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/death_check.cmake)
+                "-DEMULATOR=${_stx_json_emulator}" "-DEXPECT=allocation cap" -P ${CMAKE_CURRENT_SOURCE_DIR}/tests/death_check.cmake)
 
     add_executable(stx_json_read_fuzz_tests fuzz/json_read_fuzz.cpp)
     target_link_libraries(stx_json_read_fuzz_tests PRIVATE stx_json stxlib::algorithms)
