@@ -21,7 +21,7 @@ struct Allocator {
     void* context;
 };
 
-// std::malloc and std::free, for tools and tests. Thread safe.
+// STXlib's allocator (stxlib::memory::allocate and release). Thread safe.
 [[nodiscard]] Allocator standard_allocator() noexcept;
 
 // One fork-join step. run is called once for each worker in

@@ -411,6 +411,64 @@ void test_mask_uses_refused() {
     CHECK(reopened_with(drawing, stx_svg::Table::draws, first_fill, masked_fill) != stx_svg::OpenError::none);
 }
 
+// The work block parse() asks for `text`, or 0 when it is refused.
+struct Block16 final {
+    alignas(stx_svg::reader_block_alignment) std::byte bytes[stx_svg::reader_block_alignment];
+};
+
+std::size_t work_bytes_of(const std::string& text) {
+    const std::span<const char> svg(text.data(), text.size());
+    const stx_svg::Limits limits{};
+    const std::size_t xml_bytes = stx_svg::Reader::xml_block_bytes(svg, limits);
+    if (xml_bytes == 0U) return 0U;
+    const std::size_t chunks = (xml_bytes + stx_svg::reader_block_alignment - 1U) / stx_svg::reader_block_alignment;
+    const std::unique_ptr<Block16[]> block(new Block16[chunks]);
+    stx_svg::Reader reader{};
+    const std::span<std::byte> xml_block(reinterpret_cast<std::byte*>(block.get()), xml_bytes);
+    if (reader.parse(svg, limits, xml_block).error != stx_svg::ReadError::none) return 0U;
+    const std::size_t result = reader.work_bytes();
+    return result;
+}
+
+// `count` rectangles, after `head` and before `tail`.
+std::string rectangles(const std::size_t count, const std::string_view head, const std::string_view tail) {
+    std::string text = "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10'>";
+    text += head;
+    for (std::size_t index = 0U; index < count; ++index) text += "<rect width='1' height='1'/>";
+    text += tail;
+    text += "</svg>";
+    return text;
+}
+
+// The class: what the work block holds for revisits (a use or a mask)
+// grows with the nodes a walk can visit twice, never with the whole
+// document. A use of one small element beside many plain rectangles costs
+// at most a few bytes a node more than the same document without the use.
+// The negative control puts the rectangles inside the element the use
+// names: then every one of them is revisited, and the block must grow by
+// a style memo for each, so the measure sees a memo per node when there is
+// one.
+void test_work_block_follows_revisits() {
+    constexpr std::size_t few = 10U;
+    constexpr std::size_t many = 4000U;
+    const std::string_view used_head = "<defs><circle id='c' r='1'/></defs><use href='#c'/>";
+    const std::size_t plain_few = work_bytes_of(rectangles(few, "", ""));
+    const std::size_t plain_many = work_bytes_of(rectangles(many, "", ""));
+    const std::size_t used_few = work_bytes_of(rectangles(few, used_head, ""));
+    const std::size_t used_many = work_bytes_of(rectangles(many, used_head, ""));
+    const std::size_t grouped_few = work_bytes_of(rectangles(few, "<g id='g'>", "</g><use href='#g'/>"));
+    const std::size_t grouped_many = work_bytes_of(rectangles(many, "<g id='g'>", "</g><use href='#g'/>"));
+    CHECK(plain_few != 0U && plain_many != 0U && used_few != 0U && used_many != 0U && grouped_few != 0U &&
+          grouped_many != 0U);
+    const long long plain_growth = static_cast<long long>(plain_many) - static_cast<long long>(plain_few);
+    const long long used_growth = static_cast<long long>(used_many) - static_cast<long long>(used_few);
+    const long long grouped_growth = static_cast<long long>(grouped_many) - static_cast<long long>(grouped_few);
+    const long long added = static_cast<long long>(many - few);
+    CHECK(used_growth - plain_growth <= added * 16);
+    // The negative control: a memo for every revisited node.
+    CHECK(grouped_growth - plain_growth >= added * 256);
+}
+
 // Deterministic outlines separate SVG positioning from the host font.
 struct MeasureLetters final : stx_svg::TextSource {
     bool outline(std::string_view text, const stx_svg::TextStyle& style,
@@ -1337,6 +1395,7 @@ int main(int argc, char** argv) {
     test_selection_is_independent_of_the_rest();
     test_masks();
     test_mask_uses_refused();
+    test_work_block_follows_revisits();
     test_shapes();
     test_cascade();
     test_use_and_slots();

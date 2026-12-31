@@ -132,11 +132,6 @@ add_library(stx_skia STATIC ${stx_sources} ${stx_library_root}/src/pixel_storage
 target_sources(stx_skia PRIVATE src/simd.cpp src/draw_kernels.cpp src/generator_kernels.cpp
                                src/shadow_kernels.cpp)
 add_library(stx_skia::stx_skia ALIAS stx_skia)
-# Haiku declares malloc_usable_size (src/ports/SkMemory_malloc.cpp, every
-# Unix) only under _DEFAULT_SOURCE, which _GNU_SOURCE implies.
-if(CMAKE_SYSTEM_NAME STREQUAL "Haiku")
-    target_compile_definitions(stx_skia PRIVATE _GNU_SOURCE)
-endif()
 target_link_libraries(stx_skia PUBLIC stx_skia_swizzle stx_skia_blit stxlib::algorithms)
 target_compile_features(stx_skia PUBLIC cxx_std_20)
 target_include_directories(stx_skia PUBLIC
@@ -676,13 +671,20 @@ if(STX_SKIA_TESTS)
                          -P ${CMAKE_CURRENT_SOURCE_DIR}/cmake/expect_stop.cmake)
     endforeach()
     # The process-scope class: Skia's process state is filled only inside the
-    # host's scope (tests/process_scope.cpp). Two fresh processes: hooked, and
+    # host's scope (tests/process_scope.cpp). Fresh processes: hooked, and
     # the negative control without hooks.
     add_executable(stx_skia_process_scope_tests tests/process_scope.cpp)
     target_link_libraries(stx_skia_process_scope_tests PRIVATE stx_skia Threads::Threads)
     add_test(NAME stx_skia_process_scope_contract COMMAND stx_skia_process_scope_tests hooked)
     add_test(NAME stx_skia_process_scope_control COMMAND stx_skia_process_scope_tests control)
     add_test(NAME stx_skia_process_scope_concurrent COMMAND stx_skia_process_scope_tests concurrent)
+    # The same class seen through STXlib's allocator, which Skia's sk_malloc
+    # family uses: the worker as a ManagedThread, whose arena must lend
+    # nothing once it ends; and that half's negative control.
+    if(NOT EMSCRIPTEN)
+        add_test(NAME stx_skia_process_scope_managed COMMAND stx_skia_process_scope_tests managed)
+        add_test(NAME stx_skia_process_scope_managed_control COMMAND stx_skia_process_scope_tests managed-control)
+    endif()
     add_executable(stx_skia_graphics_shutdown_tests tests/graphics_shutdown.cpp)
     target_link_libraries(stx_skia_graphics_shutdown_tests PRIVATE stx_skia)
     add_test(NAME stx_skia_graphics_shutdown_contract COMMAND stx_skia_graphics_shutdown_tests)

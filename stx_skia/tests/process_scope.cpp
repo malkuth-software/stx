@@ -32,8 +32,24 @@
 //                          a first touch is a failure; in any build the
 //                          scope property must still hold.
 //
-// Both modes run in fresh processes (two CTest entries), since a process
-// singleton is made once.
+//   process_scope managed  hooked, with the worker run as an STXlib
+//                          ManagedThread and the hooks opening STXlib's own
+//                          process scope (as GUI.Forms installs them). The
+//                          records above see only operator new; Skia's
+//                          sk_malloc family goes to STXlib's allocator
+//                          (SkMemory_malloc.cpp), which on a run serves the
+//                          run's arena outside a scope. So here the reclaim
+//                          is the detector for that half: once the run has
+//                          ended, its arena must lend nothing out, or the
+//                          process kept an sk_ block filled outside a scope.
+//   process_scope managed-control  the negative control of that half: no
+//                          hooks, and the worker also keeps one sk_malloc
+//                          block for the process with no operator-new
+//                          companion; the run's arena must be seen lending
+//                          it, so a 0 above is Skia's, not a blind eye.
+//
+// Every mode runs in a fresh process (one CTest entry each), since a
+// process singleton is made once.
 #include "include/core/SkBlurTypes.h"
 #include "include/core/SkCanvas.h"
 #include "include/core/SkColor.h"
@@ -50,7 +66,9 @@
 #include "include/core/SkRefCnt.h"
 #include "include/core/SkSamplingOptions.h"
 #include "include/core/SkSurface.h"
+#include "include/private/SkMalloc.h"
 #include "stx_skia/process_scope.hpp"
+#include "stxlib/managed_thread.hpp"
 
 #include <array>
 #include <atomic>
@@ -222,6 +240,53 @@ void worker() {
     recording = false;
 }
 
+// STXlib's scopes for the managed modes, as GUI.Forms installs them
+// (skia_raster.cpp): the process heap, and Skia's lock as a foreign lock.
+struct ManagedScope final {
+    stxlib::ProcessHeapScope heap;
+    stxlib::ForeignLockScope foreign;
+};
+static_assert(sizeof(ManagedScope) <= 8U && alignof(ManagedScope) <= 8U, "stx_skia's scope storage holds it");
+
+void open_managed_scope(void* storage) noexcept {
+    ++scope_depth;
+    static_cast<void>(::new (storage) ManagedScope());
+}
+
+void close_managed_scope(void* storage) noexcept {
+    ManagedScope& held = *std::launder(static_cast<ManagedScope*>(storage));
+    held.~ManagedScope();
+    --scope_depth;
+}
+
+// The managed-control run's kept block: an sk_ block the process holds,
+// made outside any scope, with no operator-new companion.
+void* kept_sk_block = nullptr;
+
+struct ManagedRun final {
+    bool keep_sk_block{false};
+};
+
+void managed_worker(const stxlib::StopSignal& stop, void* context) noexcept {
+    static_cast<void>(stop);
+    const ManagedRun& run = *static_cast<const ManagedRun*>(context);
+    worker();
+    if (run.keep_sk_block) kept_sk_block = sk_malloc_throw(64U);
+}
+
+// Runs the worker as a ManagedThread to its end; answers the bytes its
+// arena still lends out, or -1 when the run could not be made.
+long long arena_left_by_managed_worker(const bool keep_sk_block) {
+    if (stxlib::instantiate_managed_threads(stxlib::default_managed_thread_configuration()).failed()) return -1;
+    ManagedRun run{.keep_sk_block = keep_sk_block};
+    stxlib::ManagedThread thread;
+    if (thread.start(&managed_worker, &run, stxlib::ManagedThreadBudget{}).failed()) return -1;
+    thread.await_end();
+    if (thread.state() != stxlib::ManagedThreadState::ended) return -1;
+    const long long left = static_cast<long long>(thread.diagnostics().arena_bytes_in_use);
+    return left;
+}
+
 constexpr std::ptrdiff_t concurrent_workers = 4;
 
 // Releases the concurrent workers together.
@@ -251,9 +316,42 @@ int main(int argc, char** argv) {
     const bool hooked = argc == 2 && std::strcmp(argv[1], "hooked") == 0;
     const bool control = argc == 2 && std::strcmp(argv[1], "control") == 0;
     const bool concurrent = argc == 2 && std::strcmp(argv[1], "concurrent") == 0;
-    if (!hooked && !control && !concurrent) {
-        std::fprintf(stderr, "usage: process_scope hooked|control|concurrent\n");
+    const bool managed = argc == 2 && std::strcmp(argv[1], "managed") == 0;
+    const bool managed_control = argc == 2 && std::strcmp(argv[1], "managed-control") == 0;
+    if (!hooked && !control && !concurrent && !managed && !managed_control) {
+        std::fprintf(stderr, "usage: process_scope hooked|control|concurrent|managed|managed-control\n");
         return 2;
+    }
+    if (managed || managed_control) {
+        if (managed) {
+            stx_skia::ProcessScopeHooks hooks{};
+            hooks.open = open_managed_scope;
+            hooks.close = close_managed_scope;
+            stx_skia::set_process_scope_hooks(hooks);
+        }
+        const long long arena_left = arena_left_by_managed_worker(managed_control);
+        if (arena_left < 0) {
+            std::fprintf(stderr, "process_scope: the managed run could not be made or did not end\n");
+            return 1;
+        }
+        const std::size_t records_left = live_records();
+        if (records_overflowed()) {
+            std::fprintf(stderr, "process_scope: the record table filled\n");
+            return 1;
+        }
+        std::printf("process_scope %s: %lld arena bytes and %zu allocations outside a scope outlived the run\n",
+                    managed ? "managed" : "managed-control", arena_left, records_left);
+        if (managed && (arena_left != 0 || records_left != 0U)) {
+            std::fprintf(stderr, "process_scope: Skia kept process state filled outside the process scope\n");
+            return 1;
+        }
+        if (managed_control && arena_left == 0) {
+            std::fprintf(stderr, "process_scope: the run's arena did not show a kept sk_ block; the managed run "
+                                 "proves nothing\n");
+            return 1;
+        }
+        sk_free(kept_sk_block);
+        return 0;
     }
     if (hooked || concurrent) {
         stx_skia::ProcessScopeHooks hooks{};

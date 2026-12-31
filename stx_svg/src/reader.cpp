@@ -651,9 +651,12 @@ struct StyleMemo final {
 
 struct ReaderTables final {
     std::span<Tag> tags{};
-    // One a node when elements are visited more than once a walk (a use or
-    // a mask); empty otherwise, where each visit computes.
+    // One a node that a walk can visit more than once (inside an element a
+    // use can name, or inside a mask: memo_revisited), when the document has
+    // a use or a mask; empty otherwise, where each visit computes.
+    // style_slots holds, one a node, the node's memo or no_index.
     std::span<StyleMemo> styles{};
+    std::span<std::uint32_t> style_slots{};
     // One a node when text is laid out (TextLists); empty otherwise.
     std::span<TextLists> text_lists{};
     // SVG font indexes (read_fonts): each font's glyphs sorted by the
@@ -1085,11 +1088,12 @@ private:
     // unstyled use) costs no reading of the node's declarations. What the
     // computation skipped is counted again at each visit, as before.
     void compute_style(const std::uint32_t node, const Style& parent, Style& style) noexcept {
-        if (node >= tables_.styles.size()) {
+        const std::uint32_t slot = node < tables_.style_slots.size() ? tables_.style_slots[node] : no_index;
+        if (slot == no_index) {
             compute_style_once(node, parent, style);
             return;
         }
-        StyleMemo& memo = tables_.styles[node];
+        StyleMemo& memo = tables_.styles[slot];
         if (!memo.computed || !same_style(memo.parent, parent)) {
             const Diagnostics before = diagnostics_;
             compute_style_once(node, parent, memo.style);
@@ -4522,6 +4526,45 @@ bool holds_text(const detail::Nodes& nodes, const std::uint32_t element, const s
     return root != no_index;
 }
 
+// The first node past `element`'s content (nodes are in document order, an
+// element before its content), or `count` when nothing follows it.
+std::uint32_t content_end(const detail::Nodes& nodes, const std::uint32_t element, const std::size_t count) noexcept {
+    for (std::uint32_t at = element; at != no_index; at = nodes.parent(at)) {
+        const std::uint32_t sibling = nodes.next_sibling(at);
+        if (sibling != 0U) return sibling;
+    }
+    return static_cast<std::uint32_t>(count);
+}
+
+// The nodes a walk can visit more than once, which alone need a style memo:
+// those inside an element a use can name (one with an id, the root apart,
+// which holds every use and so cannot be one's target) or inside a mask.
+// Every other node is visited once and computes its style once. Answers how
+// many there are; with `slots` one a node, gives each of them its memo
+// index in document order and every other node no_index. The census counts
+// with no slots and inspect() assigns with them, so the two agree by
+// construction.
+std::size_t memo_revisited(const detail::Nodes& nodes, const std::size_t count,
+                           const std::span<std::uint32_t> slots) noexcept {
+    std::size_t memos = 0U;
+    bool open = false;
+    std::uint32_t open_end = 0U;
+    for (std::uint32_t node = 0U; node < count; ++node) {
+        if (open && node >= open_end) open = false;
+        if (!open && node != 0U && nodes.element(node)) {
+            bool has_id = false;
+            (void)nodes.attribute(node, "id", has_id);
+            if (has_id || detail::classify(nodes.name(node)) == Tag::mask) {
+                open = true;
+                open_end = content_end(nodes, node, count);
+            }
+        }
+        if (!slots.empty()) slots[node] = open ? static_cast<std::uint32_t>(memos) : no_index;
+        if (open) ++memos;
+    }
+    return memos;
+}
+
 // What the work block holds for this document. With no text provider
 // (`text` false) the walk skips all text, so nothing is held for it.
 Census census_of(const stxlib::xml::Document& document, const Limits& limits, const bool text,
@@ -4708,7 +4751,7 @@ Census census_of(const stxlib::xml::Document& document, const Limits& limits, co
     if (!expands) {
         census.frames = std::min(census.frames, std::min<std::size_t>(census.nodes, limits.depth) + 2U);
     } else {
-        census.styles = census.nodes;
+        census.styles = memo_revisited(nodes, census.nodes, std::span<std::uint32_t>());
     }
     return census;
 }
@@ -4717,6 +4760,7 @@ struct WorkLayout final {
     std::size_t tables{0U};
     std::size_t tags{0U};
     std::size_t styles{0U};
+    std::size_t style_slots{0U};
     std::size_t text_lists{0U};
     std::size_t glyph_order{0U};
     std::size_t kern_keys{0U};
@@ -4791,6 +4835,8 @@ WorkLayout layout_of(const Census& census) noexcept {
     at += detail::rounded16(census.nodes * sizeof(Tag));
     layout.styles = at;
     at += detail::rounded16(census.styles * sizeof(detail::StyleMemo));
+    layout.style_slots = at;
+    at += detail::rounded16((census.styles != 0U ? census.nodes : 0U) * sizeof(std::uint32_t));
     layout.text_lists = at;
     at += detail::rounded16((census.chunks != 0U ? census.nodes : 0U) * sizeof(detail::TextLists));
     layout.ids = at;
@@ -4926,6 +4972,8 @@ ReadFailure Reader::inspect(const std::span<std::byte> work_block) noexcept {
     tables.kern_ranges = carve<detail::KernRange>(work_block, layout.kern_ranges, census.kern_entries);
     tables.tags = carve<Tag>(work_block, layout.tags, census.nodes);
     tables.styles = carve<detail::StyleMemo>(work_block, layout.styles, census.styles);
+    tables.style_slots =
+        carve<std::uint32_t>(work_block, layout.style_slots, census.styles != 0U ? census.nodes : 0U);
     tables.text_lists =
         carve<detail::TextLists>(work_block, layout.text_lists, census.chunks != 0U ? census.nodes : 0U);
     tables.ids = carve<IdEntry>(work_block, layout.ids, census.ids);
@@ -4936,6 +4984,10 @@ ReadFailure Reader::inspect(const std::span<std::byte> work_block) noexcept {
     tables.scratch_verbs = carve<stxlib::path_data::Verb>(work_block, layout.verbs, census.path_verbs);
     tables.scratch_points = carve<stxlib::path_data::Point>(work_block, layout.points, census.path_points);
     const detail::Nodes nodes(*document_);
+    if (!tables.style_slots.empty()) {
+        const std::size_t memos = memo_revisited(nodes, census.nodes, tables.style_slots);
+        if (memos != tables.styles.size()) return failure_of(ReadError::internal);
+    }
     std::size_t ids = 0U;
     std::size_t shapes = 0U;
     std::size_t gradients = 0U;
