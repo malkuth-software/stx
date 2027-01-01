@@ -190,4 +190,5 @@
 [stxlib]
 repository = "malkuth-software/stxlib"
 # 463c77e4 is STXlib main: the audit fold (#64), with the audit's held items, S3 fixes, caller survival, the host-red and POSIX peer fixes, lane C of the 12-29 audit, the managed-thread follow-up and the D-Bus, children and TSan fixes.
-commit = "463c77e4c6bd74832888167d81ecab87f8ab9762"
+# 3bd2c18f is STXlib main (stxlib#65): 463c77e4 with the macOS-from-Linux rules naming the runtime path flag, so a cross-built shared library is @rpath and its consumers get an LC_RPATH.
+commit = "3bd2c18f5def2176f3eead3cc1eff3258d07e55c"
