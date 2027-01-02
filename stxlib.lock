@@ -191,4 +191,5 @@
 repository = "malkuth-software/stxlib"
 # 463c77e4 is STXlib main: the audit fold (#64), with the audit's held items, S3 fixes, caller survival, the host-red and POSIX peer fixes, lane C of the 12-29 audit, the managed-thread follow-up and the D-Bus, children and TSan fixes.
 # 3bd2c18f is STXlib main (stxlib#65): 463c77e4 with the macOS-from-Linux rules naming the runtime path flag, so a cross-built shared library is @rpath and its consumers get an LC_RPATH.
-commit = "3bd2c18f5def2176f3eead3cc1eff3258d07e55c"
+# d9860873 is STXlib main (stxlib#66): 3bd2c18f with the macOS declarations regenerated from the whole census (every consumer's repository, tests included, and gui_forms_tests), the os_signpost family, MIN and MAX as each SDK header writes them, and the Protocol fix; facts identical to the SDK's on both architectures.
+commit = "d986087348f2cd66928273644c16f8f9954311f5"
