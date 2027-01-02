@@ -184,7 +184,7 @@ jobs:
           cmake -S . -B .build/stx-root-tests $common -DSTX_BUILD_TESTS=ON -DSTX_WITH_SKIA=OFF -DSTX_WITH_VORBIS=OFF
           cmake --build .build/stx-root-tests --parallel 4
           ctest --test-dir .build/stx-root-tests --output-on-failure --timeout 300 \
-            -R '^stx_(svg|json|map|fontpack|raster3d)'
+            -R '^stx_(svg|json|map|fontpack|raster3d|program_dlls)'
       - name: Consume the relocated installation
         run: |
           set -eu

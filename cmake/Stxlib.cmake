@@ -82,12 +82,9 @@ FetchContent_Declare(stxlib
     GIT_REPOSITORY https://github.com/${_stx_stxlib_repository}.git
     GIT_TAG ${_stx_stxlib_commit})
 FetchContent_MakeAvailable(stxlib)
-# Windows finds a DLL beside the program: in a build that runs its own
-# programs (stx's tests) the shared state is written where they are, unless
-# the consumer chose a runtime directory for every target already.
-if(WIN32 AND STXLIB_STATE_SHARED AND NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
-    set_target_properties(stxlib_state PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
-endif()
+# Windows finds a DLL beside the program: the stx root writes every program
+# and stxlib_state.dll to one directory (CMAKE_RUNTIME_OUTPUT_DIRECTORY,
+# CMakeLists.txt), and checks it (cmake/ProgramDlls.cmake).
 set(_stx_stxlib_source "${stxlib_SOURCE_DIR}")
 if(NOT EXISTS "${_stx_stxlib_source}/include/stxlib/simd.hpp" OR NOT TARGET stxlib::algorithms)
     message(FATAL_ERROR "the STXlib source at ${_stx_stxlib_source} has no SIMD level "

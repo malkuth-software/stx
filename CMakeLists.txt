@@ -41,6 +41,16 @@ if(STX_BUILD_TESTS)
     enable_testing()
 endif()
 
+# Every program and DLL of this build in one directory, as STXlib's own
+# build has them: Windows loads a program's DLLs (stxlib_state.dll) from the
+# program's directory, with no rpath. A program in its package's directory
+# with stxlib_state.dll in bin/ cannot start, and where a desktop is shown
+# the loader's "DLL not found" box holds it until ctest's timeout, a hang
+# in place of a failure. A consumer's own choice is kept.
+if(NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
+    set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+endif()
+
 # Stack canaries on every stx target, every OS: -fstack-protector-strong, as
 # GUI.Forms gives its own targets (cmake/Hardening.cmake) and STXlib its own
 # (its CMakeLists.txt). Without it macOS took clang's plain -fstack-protector
@@ -130,4 +140,11 @@ endif()
 # stx_skia's transcendental functions are STXlib's (stxlib::algorithms, stxlib::math).
 if(STX_WITH_SKIA AND STX_WITH_STXLIB)
     add_subdirectory(stx_skia)
+endif()
+
+# Every program this build makes finds its DLLs beside it
+# (cmake/ProgramDlls.cmake), checked before any test runs.
+if(WIN32 AND STX_BUILD_TESTS)
+    include(cmake/ProgramDlls.cmake)
+    stx_check_program_dlls()
 endif()
